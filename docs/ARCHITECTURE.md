@@ -48,9 +48,12 @@ sRGB and stored linear. Light intensities have three.js's meaning.
    (non-finite matrices, too many lights) is an error here, before the GPU is involved.
 2. **Upload.** Write uniforms. Upload geometries not seen before, and build pipelines for
    new combinations of topology, blending, culling and winding.
-3. **Draw** in one render pass with 4x multisampling and a depth buffer. There is one
+3. **Shadows**, if a light casts them: draw the distance from the light to opaque meshes into a 2048 x 2048
+   shadow map, fitted to their bounds. There is nothing to configure, unlike in three.js. Lookups are moved a
+   little along the surface normal, and depths are biased by slope, so that surfaces do not shadow themselves.
+4. **Draw** in one render pass with 4x multisampling and a depth buffer. There is one
    shader for all materials. An sRGB target format encodes the output.
-4. **Finish.** Present if there is a window. Free geometries the program has dropped.
+5. **Finish.** Present if there is a window. Free geometries the program has dropped.
    Return any error wgpu reported; it never panics.
 
 GPU copies of geometry are found by the address of the shared allocation. Each entry holds

@@ -1,16 +1,17 @@
 # Roadmap
 
-Order matters, dates do not. Nothing below exists yet.
+Order matters, dates do not. Nothing below exists yet unless it says so.
 
 ## 0.1: a foundation (done)
 
 See [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
-## 0.2: scenes worth looking at
+## 0.2: scenes worth looking at (in progress)
+
+Done: shadows for one directional light; a gallery with approved pictures.
 
 - Textures, with a colour space per texture
 - glTF and GLB import (meshes, materials, hierarchy)
-- Shadows for directional lights
 - Tone mapping, as a choice
 
 ## 0.3: interaction

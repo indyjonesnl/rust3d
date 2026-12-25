@@ -12,7 +12,6 @@ use rust3d::render::Image;
 use serde_json::Value;
 
 const SCENE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/scenes/table.json");
-const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/table.png");
 
 fn rust3d(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_rust3d")).args(args).output().unwrap()
@@ -28,26 +27,64 @@ fn temporary(name: &str) -> PathBuf {
     Path::new(env!("CARGO_TARGET_TMPDIR")).join(name)
 }
 
-fn render(output: &Path) -> Value {
-    let output = output.to_str().unwrap();
-    let result = rust3d(&["render", SCENE, "-o", output, "--width", "480", "--height", "270"]);
-    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
-    json(&result)
+/// Compares every example scene with its approved picture. After an intended
+/// change, approve the new pictures as described in `docs/development`.
+#[test]
+fn the_example_scenes_look_as_they_should() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let (scenes, expected) = (root.join("scenes"), root.join("expected"));
+    let output = temporary("gallery");
+    let result = rust3d(&[
+        "gallery",
+        scenes.to_str().unwrap(),
+        "--expected",
+        expected.to_str().unwrap(),
+        "--output",
+        output.to_str().unwrap(),
+    ]);
+    let summary = json(&result);
+    assert!(result.status.success(), "{summary:#}\nsee {}", output.join("index.html").display());
+    for scene in summary["scenes"].as_array().unwrap() {
+        assert_eq!(scene["warnings"], serde_json::json!([]), "{}", scene["name"]);
+    }
 }
 
-/// Set `UPDATE_GOLDEN=1` to accept the current picture, then look at it.
 #[test]
-fn the_example_scene_looks_as_it_should() {
-    let path = temporary("golden.png");
-    let summary = render(&path);
-    assert_eq!(summary["warnings"], serde_json::json!([]));
-    if std::env::var_os("UPDATE_GOLDEN").is_some() {
-        fs::copy(&path, GOLDEN).unwrap();
-    }
-    let args =
-        ["diff", path.to_str().unwrap(), GOLDEN, "--threshold", "8", "--max-fraction", "0.002"];
-    let diff = rust3d(&args);
-    assert!(diff.status.success(), "{}", String::from_utf8_lossy(&diff.stdout));
+fn gallery_reports_what_changed_and_carries_on_after_errors() {
+    let root = temporary("changing");
+    let (scenes, expected, output) = (root.join("scenes"), root.join("expected"), root.join("out"));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&scenes).unwrap();
+    let scene = |background: &str| {
+        format!(
+            r##"{{"version": 1, "background": "{background}",
+                 "camera": {{"type": "perspective", "position": [0, 0, 1]}}}}"##
+        )
+    };
+    let run = |extra: &[&str]| {
+        let paths = [&scenes, &expected, &output].map(|p| p.to_str().unwrap());
+        let size = ["--width", "8", "--height", "8"];
+        let args = ["gallery", paths[0], "--expected", paths[1], "--output", paths[2]];
+        let result = rust3d(&[&args[..], &size, extra].concat());
+        let summary = json(&result);
+        let scenes = summary["scenes"].as_array().unwrap().iter();
+        let statuses: Vec<_> = scenes.map(|s| s["status"].as_str().unwrap().to_owned()).collect();
+        (result.status.success(), statuses.join(" "))
+    };
+
+    fs::write(scenes.join("a.json"), scene("#336699")).unwrap();
+    assert_eq!(run(&[]), (false, "new".to_owned()));
+    assert_eq!(run(&["--update"]), (true, "updated".to_owned()));
+    assert_eq!(run(&[]), (true, "same".to_owned()));
+
+    fs::write(scenes.join("a.json"), scene("#996633")).unwrap();
+    fs::write(scenes.join("b.json"), "{").unwrap();
+    assert_eq!(run(&[]), (false, "different failed".to_owned()));
+    // Every pixel changed, so all are marked.
+    let marked = Image::load_png(output.join("a.diff.png")).unwrap();
+    assert!(marked.pixels().iter().all(|p| *p == [255, 0, 0, 255]));
+    let page = fs::read_to_string(output.join("index.html")).unwrap();
+    assert!(page.contains("2 need attention") && page.contains("a.expected.png"));
 }
 
 /// The report and the renderer project vertices independently, so this would

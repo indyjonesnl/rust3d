@@ -4,6 +4,8 @@
 //! status is 0 on success, 1 if the answer is "no" or something failed, and 2 if
 //! the arguments make no sense.
 
+mod gallery;
+
 use std::{
     error::Error,
     io::{self, Read, Write},
@@ -73,6 +75,9 @@ enum Command {
         #[arg(long, default_value_t = 0.0)]
         max_fraction: f64,
     },
+    /// Render every scene in a directory, compare with approved pictures, and
+    /// write a page showing them; exits with 1 if any is not as expected
+    Gallery(gallery::Gallery),
     /// List graphics drivers
     Adapters,
 }
@@ -166,6 +171,7 @@ fn run(command: Command) -> Result<(bool, Value), Box<dyn Error>> {
                 }),
             )
         }
+        Command::Gallery(args) => gallery::run(&args)?,
         Command::Adapters => {
             let adapters = list_adapters();
             let list: Vec<_> = adapters

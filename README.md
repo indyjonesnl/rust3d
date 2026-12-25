@@ -9,7 +9,9 @@ It is a library, not a game engine: no ECS, no editor, no application lifecycle.
 > **Status: early.** The core works and is tested, but the API will change and
 > much is missing. See [what works](#what-works).
 
-![Spheres of varying roughness and metalness](docs/images/lighting.png)
+![A castle with shadows, drawn on a CPU](examples/expected/castle.png)
+
+This picture is [a JSON file](examples/scenes/castle.json), drawn without a GPU.
 
 ## Quick start
 
@@ -59,7 +61,7 @@ Only Linux on x86-64 has been tested so far.
 | --- | --- |
 | `cargo run --example rotating_cube` | A cube turning in a window |
 | `cargo run --example headless -- out` | The same cube, written to PNGs |
-| `cargo run --example lighting` | Materials and lights (picture above) |
+| `cargo run --example lighting` | Materials and lights |
 | `cargo run --example procedural_geometry` | Terrain from a function, with transparent water |
 
 ## For AI agents and scripts
@@ -73,6 +75,15 @@ $ cargo run -p rust3d-cli -- render examples/scenes/table.json -o table.png
 $ cargo run -p rust3d-cli -- inspect examples/scenes/table.json
 $ cargo run -p rust3d-cli -- diff before.png after.png --threshold 8
 ```
+
+To see all example scenes on one page, run `gallery` and open `out/gallery/index.html`:
+
+```console
+$ cargo run -p rust3d-cli -- gallery examples/scenes -o out/gallery --expected examples/expected
+```
+
+It also compares each picture with an approved one and fails if something changed, which
+makes it a visual regression test for your own scenes too.
 
 `validate` lists every bad value with its path. `inspect` tells where each
 object is in the world *and on screen*, and warns about likely mistakes such as
@@ -91,11 +102,12 @@ programs are in [docs/rendering-backends.md](docs/rendering-backends.md).
 
 | | |
 | --- | --- |
-| **Works, tested** | Scene graph; box, sphere, plane, cylinder, cone, torus and custom geometry; unlit and metallic-roughness materials; opacity; wireframe; ambient, directional and point lights; perspective and orthographic cameras; offscreen rendering; PNG; JSON scenes; scene reports; image comparison |
+| **Works, tested** | Scene graph; box, sphere, plane, cylinder, cone, torus and custom geometry; unlit and metallic-roughness materials; opacity; wireframe; ambient, directional and point lights; shadows from one directional light; perspective and orthographic cameras; offscreen rendering; PNG; JSON scenes; scene reports; image comparison; gallery page |
 | **Experimental** | Windows (tested by hand on Linux only); VROOOM, which is weeks old |
-| **Planned, not started** | Shadows, textures, glTF, picking, orbit controls, animation, instancing, environment maps, browsers. See the [roadmap](docs/ROADMAP.md) |
+| **Planned, not started** | Textures, glTF, picking, orbit controls, animation, instancing, environment maps, browsers. See the [roadmap](docs/ROADMAP.md) |
 
-Known limitations: at most 16 directional and point lights, no tone mapping
+Known limitations: at most 16 directional and point lights, of which one directional light can cast
+shadows, no tone mapping
 (bright areas clip, as in three.js by default), no culling of objects out of
 view, and metals look dark because there is nothing to reflect.
 

@@ -54,7 +54,7 @@
       "name": "sun",
       "position": [3, 5, 4],
       "look_at": [0, 0, 0],
-      "light": { "type": "directional", "color": "#fff4e0", "intensity": 3 }
+      "light": { "type": "directional", "color": "#fff4e0", "intensity": 3, "cast_shadow": true }
     }
   ]
 }

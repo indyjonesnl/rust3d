@@ -95,6 +95,10 @@ All fields are **required** except `segments` and those marked optional. Shapes 
 `intensity` (**required**) and `color` (`"#ffffff"`). As in three.js, an ambient intensity of about 3.14
 shows surfaces in their own colour.
 
+A `directional` light can also have `cast_shadow` (`false`). Only one light in a scene can. Opaque meshes then
+block it; transparent and wireframe ones do not. The shadow map covers everything opaque, so a very large floor
+makes shadows coarser.
+
 ## The command
 
 | Command | Prints | Exit status 1 if |
@@ -103,6 +107,7 @@ shows surfaces in their own colour.
 | `render SCENE -o PNG` | driver used and warnings | it failed |
 | `inspect SCENE` | the report below | the scene is invalid |
 | `diff A B` | how many pixels differ and by how much | they differ more than allowed |
+| `gallery DIR -o DIR` | what became of each scene, and writes `index.html` | with `--expected DIR`, a picture is not as approved; always, a scene failed |
 | `adapters` | graphics drivers | there are none |
 
 `-` reads the scene from standard input. Use the same `--width` and `--height` for `render` and `inspect`:

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Everything continuous integration checks, so that it can be run anywhere.
+# Leaves a page with all example scenes in out/gallery/index.html.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# The approved pictures were drawn on the CPU, so compare like with like.
+export RUST3D_ADAPTER=${RUST3D_ADAPTER:-software}
+
+step() { printf '\n== %s\n' "$*"; "$@"; }
+
+step cargo fmt --all -- --check
+step cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+# Before the tests, so that there are pictures to look at if they fail.
+gallery=0
+step cargo run --locked -p rust3d-cli -- gallery examples/scenes \
+    --expected examples/expected --output out/gallery || gallery=$?
+
+step cargo test --workspace --all-features --locked
+RUSTDOCFLAGS="-D warnings" step cargo doc --workspace --all-features --no-deps --locked
+
+if [[ $gallery -ne 0 ]]; then
+    echo "error: scenes do not look as approved; see out/gallery/index.html" >&2
+    exit "$gallery"
+fi
+printf '\nAll checks passed. Pictures: out/gallery/index.html\n'

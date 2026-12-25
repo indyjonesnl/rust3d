@@ -22,19 +22,23 @@ since silently skipped tests prove nothing.
 - **Core** (`rust3d-core`): mathematics and data. Solids are checked against their analytic volume, which also
   proves that they are closed and wound outwards.
 - **Pixels** (`rust3d-render/tests/render.rs`): small scenes whose pixels are compared to values derived by hand.
-- **Command** (`rust3d-cli/tests/cli.rs`): runs the program. Includes a golden image, and a check that the
+- **Command** (`rust3d-cli/tests/cli.rs`): runs the program. Includes the approved pictures below, and a check that the
   report and the renderer agree about where things are on screen.
 
-### The golden image
+### Approved pictures
 
-`crates/rust3d-cli/tests/golden/table.png` was made with lavapipe. The test tolerates 0.2% of pixels differing
-by more than 8/255; four drivers pass. To accept an intended change:
+Each scene in `examples/scenes` has an approved picture in `examples/expected`, drawn with lavapipe. Tests tolerate
+0.2% of pixels differing by more than 8/255; lavapipe, VROOOM, NVIDIA and Intel all pass. Most differences are in
+wireframes, because drivers may choose different pixels for lines.
+
+If a picture changes, look at `out/gallery/index.html`, which shows both pictures and marks the differences. To accept:
 
 ```console
-UPDATE_GOLDEN=1 RUST3D_ADAPTER=software cargo test -p rust3d-cli
+cargo run -p rust3d-cli -- gallery examples/scenes -o out/gallery \
+    --expected examples/expected --adapter software --update
 ```
 
-then open the file and look at it.
+To add a scene, put it in `examples/scenes` and do the same.
 
 ## Conventions
 
@@ -44,5 +48,8 @@ then open the file and look at it.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs the same commands on lavapipe. It has never run, because the project is not
-hosted yet.
+`scripts/ci.sh` runs every check, on the CPU. `.github/workflows/ci.yml` only installs a driver, calls that script and
+keeps the gallery as a downloadable artifact, also when a check fails.
+
+The script has been run in a clean Ubuntu 24.04 container without a GPU, where it takes about a minute and a half
+on 24 threads. The workflow itself has never run, because the project is not hosted yet.

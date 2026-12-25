@@ -7,6 +7,7 @@ Start with `docs/PROJECT_STATUS.md` (what is done, what is next) and
 ## Commands
 
 ```console
+scripts/ci.sh                                                   # everything CI checks
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
@@ -21,6 +22,8 @@ Testing one crate without `--all-features` (`-p rust3d-core`) skips the JSON cod
 
 - A rendering change is not done until you have rendered something and looked at the
   picture: `cargo run -p rust3d-cli -- render examples/scenes/table.json -o out/t.png`.
+- If approved pictures in `examples/expected` change, look at `out/gallery/index.html`
+  before using `gallery --update`, and tell the user what changed.
 - Compute expected pixel values by hand in tests. Do not paste in what the renderer
   happened to produce.
 - `rust3d-core` must not depend on wgpu, winit or anything else that draws.

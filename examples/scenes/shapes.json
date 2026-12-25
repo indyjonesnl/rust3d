@@ -1,0 +1,380 @@
+{
+  "version": 1,
+  "background": "#d8dde3",
+  "camera": {
+    "type": "perspective",
+    "fov": 32,
+    "position": [0, 4.2, 9.6],
+    "look_at": [0, 0.7, 0]
+  },
+  "objects": [
+    {
+      "name": "floor",
+      "rotation": [-90, 0, 0],
+      "mesh": {
+        "geometry": {
+          "type": "plane",
+          "size": [40, 40]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#cfd4da"
+        }
+      }
+    },
+    {
+      "name": "box",
+      "position": [-3, 0, -1.1],
+      "children": [
+        {
+          "name": "plinth",
+          "position": [0, 0.25, 0],
+          "mesh": {
+            "geometry": {
+              "type": "cylinder",
+              "radius_top": 0.75,
+              "radius_bottom": 0.8,
+              "height": 0.5,
+              "segments": 48
+            },
+            "material": {
+              "type": "standard",
+              "color": "#e8e4dc"
+            }
+          }
+        },
+        {
+          "name": "shape",
+          "position": [0, 0.93, 0],
+          "rotation": [0, 30, 0],
+          "mesh": {
+            "geometry": {
+              "type": "box",
+              "size": [0.85, 0.85, 0.85]
+            },
+            "material": {
+              "type": "standard",
+              "color": "#e4572e",
+              "roughness": 0.5
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "sphere",
+      "position": [-1, 0, -1.1],
+      "children": [
+        {
+          "name": "plinth",
+          "position": [0, 0.25, 0],
+          "mesh": {
+            "geometry": {
+              "type": "cylinder",
+              "radius_top": 0.75,
+              "radius_bottom": 0.8,
+              "height": 0.5,
+              "segments": 48
+            },
+            "material": {
+              "type": "standard",
+              "color": "#e8e4dc"
+            }
+          }
+        },
+        {
+          "name": "shape",
+          "position": [0, 1, 0],
+          "rotation": [0, 0, 0],
+          "mesh": {
+            "geometry": {
+              "type": "sphere",
+              "radius": 0.5,
+              "segments": [48, 24]
+            },
+            "material": {
+              "type": "standard",
+              "color": "#2e86ab",
+              "roughness": 0.25
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "cylinder",
+      "position": [1, 0, -1.1],
+      "children": [
+        {
+          "name": "plinth",
+          "position": [0, 0.25, 0],
+          "mesh": {
+            "geometry": {
+              "type": "cylinder",
+              "radius_top": 0.75,
+              "radius_bottom": 0.8,
+              "height": 0.5,
+              "segments": 48
+            },
+            "material": {
+              "type": "standard",
+              "color": "#e8e4dc"
+            }
+          }
+        },
+        {
+          "name": "shape",
+          "position": [0, 0.975, 0],
+          "rotation": [0, 0, 0],
+          "mesh": {
+            "geometry": {
+              "type": "cylinder",
+              "radius_top": 0.4,
+              "radius_bottom": 0.4,
+              "height": 0.95,
+              "segments": 48
+            },
+            "material": {
+              "type": "standard",
+              "color": "#f3a712",
+              "roughness": 0.5
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "cone",
+      "position": [3, 0, -1.1],
+      "children": [
+        {
+          "name": "plinth",
+          "position": [0, 0.25, 0],
+          "mesh": {
+            "geometry": {
+              "type": "cylinder",
+              "radius_top": 0.75,
+              "radius_bottom": 0.8,
+              "height": 0.5,
+              "segments": 48
+            },
+            "material": {
+              "type": "standard",
+              "color": "#e8e4dc"
+            }
+          }
+        },
+        {
+          "name": "shape",
+          "position": [0, 1.025, 0],
+          "rotation": [0, 0, 0],
+          "mesh": {
+            "geometry": {
+              "type": "cone",
+              "radius": 0.5,
+              "height": 1.05,
+              "segments": 48
+            },
+            "material": {
+              "type": "standard",
+              "color": "#5b8e7d",
+              "roughness": 0.5
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "torus",
+      "position": [-3, 0, 1.3],
+      "children": [
+        {
+          "name": "plinth",
+          "position": [0, 0.25, 0],
+          "mesh": {
+            "geometry": {
+              "type": "cylinder",
+              "radius_top": 0.75,
+              "radius_bottom": 0.8,
+              "height": 0.5,
+              "segments": 48
+            },
+            "material": {
+              "type": "standard",
+              "color": "#e8e4dc"
+            }
+          }
+        },
+        {
+          "name": "shape",
+          "position": [0, 1.05, 0],
+          "rotation": [0, 25, 0],
+          "mesh": {
+            "geometry": {
+              "type": "torus",
+              "radius": 0.4,
+              "tube": 0.15,
+              "segments": [24, 64]
+            },
+            "material": {
+              "type": "standard",
+              "color": "#a23b72",
+              "roughness": 0.3
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "pyramid-from-vertices",
+      "position": [-1, 0, 1.3],
+      "children": [
+        {
+          "name": "plinth",
+          "position": [0, 0.25, 0],
+          "mesh": {
+            "geometry": {
+              "type": "cylinder",
+              "radius_top": 0.75,
+              "radius_bottom": 0.8,
+              "height": 0.5,
+              "segments": 48
+            },
+            "material": {
+              "type": "standard",
+              "color": "#e8e4dc"
+            }
+          }
+        },
+        {
+          "name": "shape",
+          "position": [0, 0.5, 0],
+          "rotation": [0, 20, 0],
+          "mesh": {
+            "geometry": {
+              "type": "buffer",
+              "positions": [
+                [-0.5, 0, 0.5],
+                [0.5, 0, 0.5],
+                [0, 0.95, 0],
+                [0.5, 0, 0.5],
+                [0.5, 0, -0.5],
+                [0, 0.95, 0],
+                [0.5, 0, -0.5],
+                [-0.5, 0, -0.5],
+                [0, 0.95, 0],
+                [-0.5, 0, -0.5],
+                [-0.5, 0, 0.5],
+                [0, 0.95, 0]
+              ]
+            },
+            "material": {
+              "type": "standard",
+              "color": "#6a4c93",
+              "roughness": 0.6,
+              "double_sided": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "wireframe",
+      "position": [1, 0, 1.3],
+      "children": [
+        {
+          "name": "plinth",
+          "position": [0, 0.25, 0],
+          "mesh": {
+            "geometry": {
+              "type": "cylinder",
+              "radius_top": 0.75,
+              "radius_bottom": 0.8,
+              "height": 0.5,
+              "segments": 48
+            },
+            "material": {
+              "type": "standard",
+              "color": "#e8e4dc"
+            }
+          }
+        },
+        {
+          "name": "shape",
+          "position": [0, 1, 0],
+          "rotation": [0, 0, 0],
+          "mesh": {
+            "geometry": {
+              "type": "sphere",
+              "radius": 0.5,
+              "segments": [12, 8]
+            },
+            "material": {
+              "type": "basic",
+              "color": "#1b263b",
+              "wireframe": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "glass",
+      "position": [3, 0, 1.3],
+      "children": [
+        {
+          "name": "plinth",
+          "position": [0, 0.25, 0],
+          "mesh": {
+            "geometry": {
+              "type": "cylinder",
+              "radius_top": 0.75,
+              "radius_bottom": 0.8,
+              "height": 0.5,
+              "segments": 48
+            },
+            "material": {
+              "type": "standard",
+              "color": "#e8e4dc"
+            }
+          }
+        },
+        {
+          "name": "shape",
+          "position": [0, 0.9, 0],
+          "rotation": [0, 30, 0],
+          "mesh": {
+            "geometry": {
+              "type": "box",
+              "size": [0.8, 0.8, 0.8]
+            },
+            "material": {
+              "type": "standard",
+              "color": "#3aa7c9",
+              "opacity": 0.45,
+              "roughness": 0.15
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "sky",
+      "light": {
+        "type": "ambient",
+        "intensity": 1.1
+      }
+    },
+    {
+      "name": "sun",
+      "position": [-4, 8, 5],
+      "look_at": [0, 0, 0],
+      "light": {
+        "type": "directional",
+        "color": "#fff6e8",
+        "intensity": 2.6,
+        "cast_shadow": true
+      }
+    }
+  ]
+}
