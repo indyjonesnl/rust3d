@@ -113,6 +113,76 @@ fn point_light_falls_off_with_distance_squared() {
     }
 }
 
+/// A white 2 x 2 wall that fills the view, dim ambient light, and a light that
+/// comes from the right at 45 degrees.
+fn wall_with_light(cast_shadow: bool) -> Scene {
+    let mut scene = Scene::new();
+    scene.add(Mesh::new(PlaneGeometry::new(2.0, 2.0), StandardMaterial::new()));
+    scene.add(AmbientLight::new(0xffffff, 0.5));
+    let light = DirectionalLight::new(0xffffff, 2.0).cast_shadow(cast_shadow);
+    scene.add(light.at(1.0, 0.0, 1.0).looking_at(0.0, 0.0, 0.0));
+    scene
+}
+
+#[test]
+fn shadows_fall_where_geometry_says() {
+    let unshadowed = render(&wall_with_light(false));
+    let mut scene = wall_with_light(true);
+    // One unit in front of the wall, so its shadow is one unit to the left:
+    // x from -0.75 to -0.25 and y from 0.0 to 0.5.
+    let caster = Mesh::new(PlaneGeometry::new(0.5, 0.5), BasicMaterial::new());
+    scene.add(caster.at(0.5, 0.25, 1.0));
+    let image = render(&scene);
+    let ambient_only = Color::linear(0.5 / PI, 0.5 / PI, 0.5 / PI);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let world = |i: u32| (i as f32 + 0.5) / 32.0 - 1.0;
+            let (wx, wy) = (world(x), -world(y));
+            // Signed distance outside the shadow; its edge is soft.
+            let outside = ((wx + 0.5).abs() - 0.25).max((wy - 0.25).abs() - 0.25);
+            let on_caster = (0.2..0.8).contains(&wx) && (-0.05..0.55).contains(&wy);
+            let pixel = image.pixel(x, y).unwrap();
+            if outside < -0.04 {
+                assert_close(pixel, ambient_only);
+            } else if outside > 0.04 && !on_caster {
+                assert_eq!(Some(pixel), unshadowed.pixel(x, y), "at {x}, {y}");
+            }
+        }
+    }
+}
+
+#[test]
+fn surfaces_do_not_shadow_themselves() {
+    for angle in [0.0, 30.0, 60.0, 80.0, 85.0] {
+        let lit = |cast_shadow| {
+            let mut scene = Scene::new();
+            scene.add(Mesh::new(PlaneGeometry::new(2.0, 2.0), StandardMaterial::new()));
+            let light = DirectionalLight::new(0xffffff, 3.0).cast_shadow(cast_shadow);
+            scene.add(light.rotated(angle, angle / 2.0, 0.0));
+            render(&scene)
+        };
+        assert_eq!(lit(true), lit(false), "at {angle} degrees");
+    }
+}
+
+#[test]
+fn transparent_and_wireframe_meshes_cast_no_shadow() {
+    let expected = render(&wall_with_light(false)).pixel(16, 32);
+    for material in [BasicMaterial::new().opacity(0.5), BasicMaterial::new().wireframe(true)] {
+        let mut scene = wall_with_light(true);
+        scene.add(Mesh::new(PlaneGeometry::new(0.5, 0.5), material).at(0.5, 0.0, 1.0));
+        assert_eq!(render(&scene).pixel(16, 32), expected);
+    }
+}
+
+#[test]
+fn only_one_light_can_cast_shadows() {
+    let mut scene = wall_with_light(true);
+    scene.add(DirectionalLight::new(0xffffff, 1.0).cast_shadow(true));
+    let error = Renderer::new(SIZE, SIZE).unwrap().render(&scene, &camera());
+    assert!(matches!(error, Err(RenderError::TooManyShadows { count: 2 })));
+}
+
 #[test]
 fn light_from_behind_does_nothing() {
     let mut scene = Scene::new();

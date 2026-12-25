@@ -16,8 +16,11 @@ struct Frame {
     // xyz: camera position (w = 1), or towards an orthographic camera (w = 0).
     eye: vec4f,
     ambient: vec4f,
-    // x: number of lights.
+    // x: number of lights, y: which of them casts shadows (or -1),
+    // z: how far to move along the normal before looking up a shadow.
     counts: vec4f,
+    // To the shadow map's clip space.
+    shadow_from_world: mat4x4f,
     lights: array<Light, MAX_LIGHTS>,
 }
 
@@ -37,6 +40,9 @@ struct Object {
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(1) @binding(0) var<uniform> object: Object;
 
+@group(2) @binding(0) var shadow_map: texture_depth_2d;
+@group(2) @binding(1) var shadow_sampler: sampler_comparison;
+
 struct Varyings {
     @builtin(position) clip: vec4f,
     @location(0) world: vec3f,
@@ -48,6 +54,31 @@ fn vertex(@location(0) position: vec3f, @location(1) normal: vec3f) -> Varyings 
     let world = object.world_from_local * vec4f(position, 1.0);
     let normal_matrix = mat3x3f(object.normal_x.xyz, object.normal_y.xyz, object.normal_z.xyz);
     return Varyings(frame.clip_from_world * world, world.xyz, normal_matrix * normal);
+}
+
+@vertex
+fn vertex_shadow(@location(0) position: vec3f) -> @builtin(position) vec4f {
+    return frame.shadow_from_world * object.world_from_local * vec4f(position, 1.0);
+}
+
+// The fraction of the shadow-casting light that arrives, averaged over 3 x 3
+// texels for soft edges.
+fn shadow(world: vec3f, n: vec3f) -> f32 {
+    let p = frame.shadow_from_world * vec4f(world + n * frame.counts.z, 1.0);
+    // The map covers everything that casts a shadow.
+    if any(abs(p.xy) > vec2f(1.0)) {
+        return 1.0;
+    }
+    let uv = p.xy * vec2f(0.5, -0.5) + 0.5;
+    let texel = 1.0 / vec2f(textureDimensions(shadow_map));
+    var light = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let offset = vec2f(f32(x), f32(y)) * texel;
+            light += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + offset, saturate(p.z));
+        }
+    }
+    return light / 9.0;
 }
 
 fn direct_light(n: vec3f, v: vec3f, l: vec3f, albedo: vec3f, f0: vec3f, alpha: f32) -> vec3f {
@@ -90,7 +121,11 @@ fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) ve
         let distance_squared = dot(to_light, to_light);
         let falloff = select(1.0, 1.0 / max(distance_squared, 0.01), light.position.w > 0.5);
         let l = to_light / sqrt(max(distance_squared, 1e-12));
-        radiance += light.color.rgb * falloff * direct_light(n, v, l, albedo, f0, roughness * roughness);
+        var visible = 1.0;
+        if i32(i) == i32(frame.counts.y) {
+            visible = shadow(in.world, n);
+        }
+        radiance += light.color.rgb * falloff * visible * direct_light(n, v, l, albedo, f0, roughness * roughness);
     }
     return vec4f(radiance, object.color.a);
 }

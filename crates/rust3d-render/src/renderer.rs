@@ -4,8 +4,8 @@ use std::{
 };
 
 use rust3d_core::{
-    Camera, Color, Geometry, Light, Material, Mesh, ObjectKind, Scene,
-    math::{Mat4, Vec3},
+    Aabb, Camera, Color, Geometry, Light, Material, Mesh, ObjectKind, Scene,
+    math::{Mat4, Vec3, Vec4},
 };
 use wgpu::util::DeviceExt;
 
@@ -21,12 +21,14 @@ const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// `Frame` in the shader, in floats.
-const FRAME_FLOATS: usize = 16 + 4 + 4 + 4 + MAX_LIGHTS * 8;
+const FRAME_FLOATS: usize = 16 + 4 + 4 + 4 + 16 + MAX_LIGHTS * 8;
 /// `Object` in the shader, in floats.
 const OBJECT_FLOATS: usize = 16 + 12 + 12;
 /// Distance between `Object`s, in floats: 256 bytes, the largest alignment any
 /// adapter may require of dynamic offsets.
 const OBJECT_STRIDE: usize = 64;
+/// Width and height of the shadow map in texels.
+const SHADOW_SIZE: u32 = 2048;
 
 /// Configures a [`Renderer`].
 #[derive(Clone, Debug)]
@@ -136,6 +138,8 @@ impl RendererBuilder {
             samples: self.samples,
             max_size,
             geometries: HashMap::new(),
+            // Always bound, so it must exist; full size only once it is used.
+            shadow_map: ShadowMap::new(&device, &pipelines.shadow_layout, 1),
             pipelines,
             frame_uniforms,
             object_uniforms,
@@ -176,6 +180,7 @@ pub struct Renderer {
     pipelines: Pipelines,
     frame_uniforms: Uniforms,
     object_uniforms: Uniforms,
+    shadow_map: ShadowMap,
     /// Uploaded geometries by address. The `Weak` inside keeps the address from
     /// being reused while the entry exists.
     geometries: HashMap<usize, GpuGeometry>,
@@ -236,7 +241,7 @@ impl Renderer {
     ///
     /// # Errors
     ///
-    /// Fails if the scene has too many lights, the camera or a transform is not
+    /// Fails if the scene has too many lights or shadow-casting lights, the camera or a transform is not
     /// finite, or the driver reports an error.
     pub fn render(&mut self, scene: &Scene, camera: &dyn Camera) -> Result<(), RenderError> {
         let frame = FrameData::collect(scene, camera)?;
@@ -364,11 +369,14 @@ impl Renderer {
                 .prepare(&self.device, &draw.mesh.geometry, draw.pipeline.lines);
         }
 
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        if frame.casts_shadows {
+            self.draw_shadows(frame, &mut encoder);
+        }
         let (target, resolve_target) = match &self.attachments.multisampled {
             Some(multisampled) => (multisampled, Some(view)),
             None => (view, None),
         };
-        let mut encoder = self.device.create_command_encoder(&Default::default());
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("rust3d scene"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -399,19 +407,51 @@ impl Renderer {
             ..Default::default()
         });
         pass.set_bind_group(0, &self.frame_uniforms.bind_group, &[0]);
+        pass.set_bind_group(2, &self.shadow_map.bind_group, &[]);
         for draw in &frame.draws {
-            let geometry = &self.geometries[&address(&draw.mesh.geometry)];
-            let indices = if draw.pipeline.lines { &geometry.lines } else { &geometry.triangles };
-            let Some((indices, count)) = indices else { continue };
             pass.set_pipeline(&self.pipelines.cache[&draw.pipeline]);
-            let offset = draw.object * OBJECT_STRIDE * size_of::<f32>();
-            pass.set_bind_group(1, &self.object_uniforms.bind_group, &[offset as u32]);
-            pass.set_vertex_buffer(0, geometry.vertices.slice(..));
-            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..*count, 0, 0..1);
+            self.draw_mesh(&mut pass, draw);
         }
         drop(pass);
         self.queue.submit([encoder.finish()]);
+    }
+
+    /// Fills the shadow map with the distance from the light to whatever it
+    /// reaches first.
+    fn draw_shadows(&mut self, frame: &FrameData<'_>, encoder: &mut wgpu::CommandEncoder) {
+        if self.shadow_map.size != SHADOW_SIZE {
+            self.shadow_map =
+                ShadowMap::new(&self.device, &self.pipelines.shadow_layout, SHADOW_SIZE);
+        }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("rust3d shadows"),
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.shadow_map.view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipelines.shadow);
+        pass.set_bind_group(0, &self.frame_uniforms.bind_group, &[0]);
+        for draw in frame.draws.iter().filter(|draw| draw.pipeline.casts_shadow()) {
+            self.draw_mesh(&mut pass, draw);
+        }
+    }
+
+    /// Draws one mesh with whichever pipeline is set.
+    fn draw_mesh(&self, pass: &mut wgpu::RenderPass<'_>, draw: &Draw<'_>) {
+        let geometry = &self.geometries[&address(&draw.mesh.geometry)];
+        let indices = if draw.pipeline.lines { &geometry.lines } else { &geometry.triangles };
+        let Some((indices, count)) = indices else { return };
+        let offset = draw.object * OBJECT_STRIDE * size_of::<f32>();
+        pass.set_bind_group(1, &self.object_uniforms.bind_group, &[offset as u32]);
+        pass.set_vertex_buffer(0, geometry.vertices.slice(..));
+        pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..*count, 0, 0..1);
     }
 }
 
@@ -488,6 +528,77 @@ impl Attachments {
                 .then(|| create("rust3d multisampled", output.view_format())),
         }
     }
+}
+
+/// Distances from the shadow-casting light.
+#[derive(Debug)]
+struct ShadowMap {
+    view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+    size: u32,
+}
+
+impl ShadowMap {
+    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, size: u32) -> Self {
+        let view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("rust3d shadow map"),
+                size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                texture_binding_view_dimension: None,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("rust3d shadow map"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("rust3d shadow map"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+        Self { view, bind_group, size }
+    }
+}
+
+/// Fits the shadow map around everything that casts shadows. Returns the matrix
+/// to its clip space and the size of a texel in the world.
+fn fit_shadow(towards_light: Vec3, casters: &[Aabb]) -> Option<(Mat4, f32)> {
+    let forward = -towards_light.try_normalize()?;
+    let (right, up) = forward.any_orthonormal_pair();
+    let axes = Mat4::from_cols(right.extend(0.0), up.extend(0.0), forward.extend(0.0), Vec4::W);
+    let light_from_world = axes.transpose();
+    let bounds = casters
+        .iter()
+        .map(|bounds| bounds.transformed(light_from_world))
+        .reduce(|a, b| a.union(&b))?;
+    // A margin keeps the outermost texels empty, and flat scenes from having
+    // no depth.
+    let size = (bounds.max - bounds.min) * 1.02 + 1e-3;
+    let extent = size.x.max(size.y);
+    let scale = Vec3::new(2.0 / extent, 2.0 / extent, 1.0 / size.z);
+    let centre = (bounds.min + bounds.max) * 0.5;
+    let offset = Vec3::new(0.0, 0.0, 0.5) - centre * scale;
+    let clip_from_light = Mat4::from_translation(offset) * Mat4::from_scale(scale);
+    Some((clip_from_light * light_from_world, extent / SHADOW_SIZE as f32))
 }
 
 /// A growable uniform buffer bound at a dynamic offset.
@@ -597,11 +708,26 @@ struct PipelineKey {
     mirrored: bool,
 }
 
+impl PipelineKey {
+    fn casts_shadow(self) -> bool {
+        !self.lines && !self.transparent
+    }
+}
+
+/// Positions and normals, interleaved.
+const VERTEX_LAYOUT: wgpu::VertexBufferLayout<'_> = wgpu::VertexBufferLayout {
+    array_stride: 24,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+};
+
 #[derive(Debug)]
 struct Pipelines {
     shader: wgpu::ShaderModule,
     frame_layout: wgpu::BindGroupLayout,
     object_layout: wgpu::BindGroupLayout,
+    shadow_layout: wgpu::BindGroupLayout,
+    shadow: wgpu::RenderPipeline,
     layout: wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
     samples: u32,
@@ -627,13 +753,45 @@ impl Pipelines {
         };
         let frame_layout = bind_group_layout(FRAME_FLOATS);
         let object_layout = bind_group_layout(OBJECT_FLOATS);
+        let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rust3d shadow map"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+            ],
+        });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("rust3d"),
-            bind_group_layouts: &[Some(&frame_layout), Some(&object_layout)],
+            bind_group_layouts: &[Some(&frame_layout), Some(&object_layout), Some(&shadow_layout)],
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
-        Self { shader, frame_layout, object_layout, layout, format, samples, cache: HashMap::new() }
+        let shadow = shadow_pipeline(device, &shader, &[Some(&frame_layout), Some(&object_layout)]);
+        Self {
+            shader,
+            frame_layout,
+            object_layout,
+            shadow_layout,
+            shadow,
+            layout,
+            format,
+            samples,
+            cache: HashMap::new(),
+        }
     }
 
     fn prepare(&mut self, device: &wgpu::Device, key: PipelineKey) {
@@ -646,11 +804,7 @@ impl Pipelines {
                     module: shader,
                     entry_point: Some("vertex"),
                     compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: 24,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
-                    })],
+                    buffers: &[Some(VERTEX_LAYOUT)],
                 },
                 primitive: wgpu::PrimitiveState {
                     topology: if key.lines {
@@ -692,6 +846,44 @@ impl Pipelines {
     }
 }
 
+/// Draws distances only. Does not bind the shadow map, which it writes to.
+fn shadow_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    bind_group_layouts: &[Option<&wgpu::BindGroupLayout>],
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("rust3d shadows"),
+        bind_group_layouts,
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("rust3d shadows"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vertex_shadow"),
+            compilation_options: Default::default(),
+            buffers: &[Some(VERTEX_LAYOUT)],
+        },
+        // Both sides block light, so that planes and open shapes work.
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: Default::default(),
+            // Lookups reach up to two texels sideways. On a surface at a slant
+            // to the light, the distance there differs by this much.
+            bias: wgpu::DepthBiasState { constant: 0, slope_scale: 2.5, clamp: 0.0 },
+        }),
+        multisample: Default::default(),
+        fragment: None,
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 /// One mesh to draw.
 struct Draw<'a> {
     mesh: &'a Mesh,
@@ -707,6 +899,7 @@ struct FrameData<'a> {
     uniforms: Vec<f32>,
     objects: Vec<f32>,
     draws: Vec<Draw<'a>>,
+    casts_shadows: bool,
 }
 
 impl<'a> FrameData<'a> {
@@ -722,6 +915,9 @@ impl<'a> FrameData<'a> {
         let mut lights: Vec<[f32; 8]> = Vec::new();
         let mut objects = Vec::new();
         let mut draws = Vec::new();
+        // Index of, and direction towards, lights that cast shadows.
+        let mut shadow_lights: Vec<(usize, Vec3)> = Vec::new();
+        let mut casters = Vec::new();
         for visit in scene.traverse().filter(|visit| visit.visible) {
             if !visit.world.is_finite() {
                 return Err(RenderError::Transform { name: visit.object.name.clone() });
@@ -739,6 +935,9 @@ impl<'a> FrameData<'a> {
                         // The light travels along -Z, so +Z leads back to it.
                         _ => visit.world.transform_vector3(Vec3::Z).normalize_or_zero().extend(0.0),
                     };
+                    if matches!(light, Light::Directional(l) if l.cast_shadow) {
+                        shadow_lights.push((lights.len(), position.truncate()));
+                    }
                     let mut packed = [0.0; 8];
                     packed[..4].copy_from_slice(&position.to_array());
                     packed[4..7].copy_from_slice(&color.to_array());
@@ -749,14 +948,18 @@ impl<'a> FrameData<'a> {
                     push_object(&mut objects, visit.world, &mesh.material);
                     let bounds = mesh.geometry.bounds();
                     let centre = visit.world.transform_point3((bounds.min + bounds.max) * 0.5);
+                    let pipeline = PipelineKey {
+                        lines: mesh.material.is_wireframe(),
+                        transparent: mesh.material.opacity() < 1.0,
+                        double_sided: mesh.material.is_double_sided(),
+                        mirrored: visit.world.determinant() < 0.0,
+                    };
+                    if pipeline.casts_shadow() {
+                        casters.push(bounds.transformed(visit.world));
+                    }
                     draws.push(Draw {
                         mesh,
-                        pipeline: PipelineKey {
-                            lines: mesh.material.is_wireframe(),
-                            transparent: mesh.material.opacity() < 1.0,
-                            double_sided: mesh.material.is_double_sided(),
-                            mirrored: visit.world.determinant() < 0.0,
-                        },
+                        pipeline,
                         object,
                         depth: -view.transform_point3(centre).z,
                     });
@@ -767,6 +970,12 @@ impl<'a> FrameData<'a> {
         if lights.len() > MAX_LIGHTS {
             return Err(RenderError::TooManyLights { count: lights.len(), max: MAX_LIGHTS });
         }
+        if shadow_lights.len() > 1 {
+            return Err(RenderError::TooManyShadows { count: shadow_lights.len() });
+        }
+        let shadow = shadow_lights
+            .first()
+            .and_then(|&(light, towards)| Some((light, fit_shadow(towards, &casters)?)));
         // Opaque meshes in scene order, then transparent ones from back to front.
         draws.sort_by(|a, b| match (a.pipeline.transparent, b.pipeline.transparent) {
             (true, true) => b.depth.total_cmp(&a.depth),
@@ -784,10 +993,13 @@ impl<'a> FrameData<'a> {
         uniforms.extend(clip_from_world.to_cols_array());
         uniforms.extend(eye.to_array());
         uniforms.extend(ambient.extend(0.0).to_array());
-        uniforms.extend([lights.len() as f32, 0.0, 0.0, 0.0]);
+        let (shadow_light, (shadow_from_world, texel)) =
+            shadow.map_or((-1.0, (Mat4::IDENTITY, 0.0)), |(light, fit)| (light as f32, fit));
+        uniforms.extend([lights.len() as f32, shadow_light, texel * 2.0, 0.0]);
+        uniforms.extend(shadow_from_world.to_cols_array());
         uniforms.extend(lights.as_flattened());
         uniforms.resize(FRAME_FLOATS, 0.0);
-        Ok(Self { uniforms, objects, draws })
+        Ok(Self { uniforms, objects, draws, casts_shadows: shadow.is_some() })
     }
 }
 

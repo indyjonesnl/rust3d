@@ -141,6 +141,8 @@ pub struct LightReport {
     /// World-space unit vector the light travels along, if directional.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub direction: Option<Vec3Array>,
+    /// Whether meshes block the light.
+    pub cast_shadow: bool,
 }
 
 /// A likely mistake.
@@ -237,7 +239,9 @@ impl SceneReport {
                         }
                         Light::Point(_) => ("point", None),
                     };
-                    light_report = Some(LightReport { kind, color, intensity, direction });
+                    let cast_shadow = matches!(light, Light::Directional(l) if l.cast_shadow);
+                    light_report =
+                        Some(LightReport { kind, color, intensity, direction, cast_shadow });
                     "light"
                 }
             };

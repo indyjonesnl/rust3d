@@ -221,6 +221,8 @@ pub enum LightSpec {
         #[serde(default = "defaults::white")]
         color: Color,
         intensity: f32,
+        #[serde(default)]
+        cast_shadow: bool,
     },
     /// See [`PointLight`].
     Point {
@@ -644,7 +646,9 @@ impl LightSpec {
     fn build(&self) -> Light {
         match *self {
             Self::Ambient { color, intensity } => AmbientLight { color, intensity }.into(),
-            Self::Directional { color, intensity } => DirectionalLight { color, intensity }.into(),
+            Self::Directional { color, intensity, cast_shadow } => {
+                DirectionalLight { color, intensity, cast_shadow }.into()
+            }
             Self::Point { color, intensity } => PointLight { color, intensity }.into(),
         }
     }

@@ -55,6 +55,12 @@ pub enum RenderError {
         /// The limit.
         max: usize,
     },
+    /// More shadow-casting lights than supported.
+    #[error("{count} lights cast shadows, but only one can: turn off `cast_shadow` on the others")]
+    TooManyShadows {
+        /// Lights that cast shadows.
+        count: usize,
+    },
     /// Pixels can only be read from an offscreen renderer.
     #[error("this renderer draws to a window, so its pixels cannot be read")]
     NotOffscreen,

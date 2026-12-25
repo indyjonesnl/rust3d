@@ -34,6 +34,8 @@ pub struct DirectionalLight {
     pub color: Color,
     /// Brightness multiplier.
     pub intensity: f32,
+    /// Whether opaque meshes block this light. One light per scene can do this.
+    pub cast_shadow: bool,
 }
 
 /// Light radiating from the object's position with inverse-square falloff.
@@ -46,11 +48,11 @@ pub struct PointLight {
 }
 
 macro_rules! light {
-    ($type:ident, $variant:ident) => {
+    ($type:ident, $variant:ident $(, $field:ident: $default:expr)*) => {
         impl $type {
             /// Creates the light.
             pub fn new(color: impl Into<Color>, intensity: f32) -> Self {
-                Self { color: color.into(), intensity }
+                Self { color: color.into(), intensity $(, $field: $default)* }
             }
         }
 
@@ -63,8 +65,18 @@ macro_rules! light {
 }
 
 light!(AmbientLight, Ambient);
-light!(DirectionalLight, Directional);
+light!(DirectionalLight, Directional, cast_shadow: false);
 light!(PointLight, Point);
+
+impl DirectionalLight {
+    /// Sets whether opaque meshes block this light. The shadowed volume is
+    /// fitted to the scene, so there is nothing else to configure.
+    #[must_use]
+    pub fn cast_shadow(mut self, cast_shadow: bool) -> Self {
+        self.cast_shadow = cast_shadow;
+        self
+    }
+}
 
 impl Light {
     /// The light's colour and intensity.
