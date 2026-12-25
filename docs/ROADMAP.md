@@ -1,0 +1,35 @@
+# Roadmap
+
+Order matters, dates do not. Nothing below exists yet.
+
+## 0.1: a foundation (done)
+
+See [PROJECT_STATUS.md](PROJECT_STATUS.md).
+
+## 0.2: scenes worth looking at
+
+- Textures, with a colour space per texture
+- glTF and GLB import (meshes, materials, hierarchy)
+- Shadows for directional lights
+- Tone mapping, as a choice
+
+## 0.3: interaction
+
+- Raycasting and picking
+- Orbit controls
+- Browsers through WebAssembly, WebGPU first
+
+## 0.4: motion and scale
+
+- Keyframe animation and a mixer; then skeletal animation from glTF
+- Instancing and culling
+
+## Later
+
+Spotlights and other shadows, environment maps, physical material extensions, custom shaders, post-processing, particles,
+transform controls. Physics as an example of integration rather than a feature.
+
+## Not planned
+
+An ECS, an editor, audio, networking, a scripting language, or an agent protocol. The CLI and JSON cover agents until
+there is evidence that they do not.

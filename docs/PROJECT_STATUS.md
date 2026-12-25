@@ -1,0 +1,55 @@
+# Project status
+
+Last updated: 2026-12-25. Milestone 0.1 of the [roadmap](ROADMAP.md) is complete. Not published anywhere.
+
+## Implemented
+
+- **Scene**: graph with groups, meshes and lights; transforms; perspective and orthographic cameras
+- **Geometry**: box, sphere, plane, cylinder, cone, torus, custom buffers with computed normals
+- **Materials**: basic and standard (metallic-roughness), opacity, wireframe, double-sided
+- **Lights**: ambient, directional, point; at most 16 directional and point lights together
+- **Rendering**: offscreen and in windows, 4x multisampling, choice of driver, PNG, image comparison
+- **For agents**: JSON scenes, validation, reports, the `rust3d` command
+
+Experimental: windows, and rendering on VROOOM.
+
+## Verified, and how
+
+| What | Where |
+| --- | --- |
+| All tests, with all features | lavapipe, VROOOM `cf2c4ab`, NVIDIA RTX 5070, Intel integrated; Linux x86-64 |
+| Pictures looked at by eye | `lighting`, `procedural_geometry`, `headless`, `table.json` |
+| `rotating_cube` | X11 (through Xwayland): two screenshots show it turning. Wayland: ran without errors, picture not captured |
+| No GPU at all | Ubuntu 24.04 container without `/dev/dri`, with lavapipe |
+| Minimum Rust version | `cargo +1.98 check` |
+
+**Not tested**: Windows, macOS, browsers, aarch64, resizing a window by hand, CI (it has never run).
+
+## Known issues
+
+- Bright areas clip to white; there is no tone mapping.
+- Metals look dark, because there are no environment maps.
+- Transparent objects are sorted by their centres, so intersecting ones can blend wrongly.
+- Every object is drawn, even out of view, with one draw call each.
+- Wireframe lines are one pixel wide.
+- `out-of-view` uses bounding boxes, so an object just outside a corner may go unreported.
+- The code of conduct and security policy need a contact address before publication.
+
+## Failed experiments
+
+- **OpenGL as a fallback.** It ignored the choice of a software Vulkan driver, picked the GPU and lost the device. Removed; see
+  [ADR 3](decisions/0003-software-rendering-through-vulkan-drivers.md).
+- **VROOOM with wgpu's defaults.** wgpu hides it, for lack of a conformance version. rust3d now opts in as a second attempt.
+
+## Discoveries
+
+- Drivers agree closely, but not exactly. A tolerance of 8/255 on 0.2% of pixels is ample.
+
+## Next tasks
+
+1. **Textures** (core type, sRGB and linear, mipmaps, JSON): needed by glTF and most real scenes.
+2. **glTF import**, in a new `rust3d-assets` crate, tested with Khronos' sample models.
+3. **Directional shadows**: the largest gain in how readable a picture is, for people and agents.
+4. **Raycasting and orbit controls**: raycasting belongs in core and needs no GPU.
+
+Before publishing: run CI once, test Windows and macOS, add contact addresses.
