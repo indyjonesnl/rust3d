@@ -1,0 +1,113 @@
+# rust3d
+
+An approachable 3D framework for Rust, inspired by three.js. Make a scene, add
+objects and lights, point a camera, get a picture, **with or without a GPU, a
+window or a display server**.
+
+It is a library, not a game engine: no ECS, no editor, no application lifecycle.
+
+> **Status: early.** The core works and is tested, but the API will change and
+> much is missing. See [what works](#what-works).
+
+![Spheres of varying roughness and metalness](docs/images/lighting.png)
+
+## Quick start
+
+rust3d is not on crates.io yet. Clone this repository and depend on it by path:
+
+```toml
+[dependencies]
+rust3d = { path = "../rust3d/crates/rust3d" }
+```
+
+```rust,no_run
+use rust3d::prelude::*;
+
+fn main() -> rust3d::Result<()> {
+    let mut scene = Scene::new();
+    scene.add(Mesh::new(
+        BoxGeometry::new(1.0, 1.0, 1.0),
+        StandardMaterial::new().color(0x44aa88).roughness(0.5),
+    ));
+    scene.add(AmbientLight::new(0xffffff, 0.5));
+    scene.add(DirectionalLight::new(0xffffff, 3.0).at(2.0, 3.0, 4.0).looking_at(0.0, 0.0, 0.0));
+
+    let camera = PerspectiveCamera::new(50.0, 16.0 / 9.0, 0.1, 100.0)
+        .at(1.5, 1.2, 2.5)
+        .looking_at(0.0, 0.0, 0.0);
+
+    let mut renderer = Renderer::new(1280, 720)?;
+    renderer.render_image(&scene, &camera)?.save_png("cube.png")?;
+    Ok(())
+}
+```
+
+To animate, keep the id that `scene.add` returns and change the object through
+it: `scene[cube].transform.rotate_y(0.01)`.
+
+### Requirements
+
+- Rust 1.98 or newer.
+- A Vulkan, Metal or Direct3D 12 driver. **Without a GPU**, install a software
+  Vulkan driver; on Debian and Ubuntu: `apt install libvulkan1 mesa-vulkan-drivers`.
+
+Only Linux on x86-64 has been tested so far.
+
+## Examples
+
+| Command | Shows |
+| --- | --- |
+| `cargo run --example rotating_cube` | A cube turning in a window |
+| `cargo run --example headless -- out` | The same cube, written to PNGs |
+| `cargo run --example lighting` | Materials and lights (picture above) |
+| `cargo run --example procedural_geometry` | Terrain from a function, with transparent water |
+
+## For AI agents and scripts
+
+Scenes can also be JSON, and the `rust3d` program closes the loop of making a
+scene, looking at it and improving it. It prints JSON and needs no display:
+
+```console
+$ cargo run -p rust3d-cli -- validate examples/scenes/table.json
+$ cargo run -p rust3d-cli -- render examples/scenes/table.json -o table.png
+$ cargo run -p rust3d-cli -- inspect examples/scenes/table.json
+$ cargo run -p rust3d-cli -- diff before.png after.png --threshold 8
+```
+
+`validate` lists every bad value with its path. `inspect` tells where each
+object is in the world *and on screen*, and warns about likely mistakes such as
+objects out of view or missing lights. The format is described in
+[docs/scene-format.md](docs/scene-format.md).
+
+## Rendering without a GPU
+
+If a software Vulkan driver is all there is, it is used automatically. Set
+`RUST3D_ADAPTER=software` to use one even if there is a GPU. Tested with
+Mesa's lavapipe and with [VROOOM](https://github.com/google/vrooom), Google's
+new driver written in Rust. Details, measurements and advice for other wgpu
+programs are in [docs/rendering-backends.md](docs/rendering-backends.md).
+
+## What works
+
+| | |
+| --- | --- |
+| **Works, tested** | Scene graph; box, sphere, plane, cylinder, cone, torus and custom geometry; unlit and metallic-roughness materials; opacity; wireframe; ambient, directional and point lights; perspective and orthographic cameras; offscreen rendering; PNG; JSON scenes; scene reports; image comparison |
+| **Experimental** | Windows (tested by hand on Linux only); VROOOM, which is weeks old |
+| **Planned, not started** | Shadows, textures, glTF, picking, orbit controls, animation, instancing, environment maps, browsers. See the [roadmap](docs/ROADMAP.md) |
+
+Known limitations: at most 16 directional and point lights, no tone mapping
+(bright areas clip, as in three.js by default), no culling of objects out of
+view, and metals look dark because there is nothing to reflect.
+
+## Documentation
+
+- [Architecture](docs/ARCHITECTURE.md) and [decisions](docs/decisions/)
+- [Research](docs/RESEARCH.md): how rust3d relates to three.js, Bevy, three-d, threers, three-rs and others
+- [Development](docs/development/README.md) and [contributing](CONTRIBUTING.md)
+- [Project status](docs/PROJECT_STATUS.md)
+- API: `cargo doc --workspace --all-features --no-deps --open`
+
+## License
+
+[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), at your option.
+Contributions are accepted under the same terms.

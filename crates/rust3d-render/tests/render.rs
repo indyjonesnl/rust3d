@@ -1,0 +1,279 @@
+//! Draws small scenes and checks the pixels against values worked out by hand.
+//!
+//! These need a graphics driver, but not a GPU: install `mesa-vulkan-drivers`.
+//! Set `RUST3D_ADAPTER` or `VK_DRIVER_FILES` to test a particular one.
+
+#![allow(clippy::unwrap_used, reason = "tests should fail loudly")]
+
+use std::f32::consts::PI;
+
+use rust3d_core::{math::Vec3, *};
+use rust3d_render::{Image, MAX_LIGHTS, RenderError, Renderer};
+
+const SIZE: u32 = 64;
+
+/// Sees 2 x 2 world units around the origin, so a pixel is 1/32 wide.
+fn camera() -> OrthographicCamera {
+    OrthographicCamera::new(2.0, 1.0, 0.1, 10.0).at(0.0, 0.0, 5.0)
+}
+
+fn render(scene: &Scene) -> Image {
+    Renderer::new(SIZE, SIZE).unwrap().render_image(scene, &camera()).unwrap()
+}
+
+fn centre(image: &Image) -> [u8; 4] {
+    image.pixel(SIZE / 2, SIZE / 2).unwrap()
+}
+
+fn assert_close(actual: [u8; 4], expected: Color) {
+    let [r, g, b] = expected.to_srgb8();
+    let close = actual.iter().zip([r, g, b, 255]).all(|(a, e)| a.abs_diff(e) <= 1);
+    assert!(close, "got {actual:?}, expected {expected}");
+}
+
+fn square(material: impl Into<Material>) -> Mesh {
+    Mesh::new(PlaneGeometry::new(1.0, 1.0), material)
+}
+
+#[test]
+fn an_empty_scene_is_all_background() {
+    let mut scene = Scene::new();
+    scene.background = Color::hex(0x336699);
+    let image = render(&scene);
+    assert!(image.pixels().iter().all(|p| *p == [0x33, 0x66, 0x99, 255]));
+}
+
+#[test]
+fn a_square_covers_exactly_its_pixels() {
+    let mut scene = Scene::new();
+    // Off centre, so that a flipped or transposed image would be noticed.
+    scene.add(square(BasicMaterial::new().color(0x44aa88)).at(0.5, 0.5, 0.0));
+    let image = render(&scene);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let inside = x >= SIZE / 2 && y < SIZE / 2;
+            let expected = if inside { [0x44, 0xaa, 0x88, 255] } else { [0, 0, 0, 255] };
+            assert_eq!(image.pixel(x, y), Some(expected), "at {x}, {y}");
+        }
+    }
+}
+
+#[test]
+fn nearer_objects_hide_farther_ones_in_any_order() {
+    for swap in [false, true] {
+        let mut scene = Scene::new();
+        let mut squares = [
+            square(BasicMaterial::new().color(0xff0000)).at(0.0, 0.0, 1.0),
+            square(BasicMaterial::new().color(0x0000ff)).at(0.0, 0.0, 0.0),
+        ];
+        if swap {
+            squares.reverse();
+        }
+        for square in squares {
+            scene.add(square);
+        }
+        assert_eq!(centre(&render(&scene)), [255, 0, 0, 255]);
+    }
+}
+
+#[test]
+fn ambient_light_is_reflected_uniformly() {
+    let color = Color::hex(0x44aa88);
+    let mut scene = Scene::new();
+    scene.add(square(StandardMaterial::new().color(color)));
+    // Irradiance pi on a Lambertian surface gives back its colour.
+    scene.add(AmbientLight::new(Color::WHITE, PI));
+    assert_close(centre(&render(&scene)), color);
+}
+
+/// Outgoing light at normal incidence with roughness 1, where D = 1/pi,
+/// V = 1/4 and F = 0.04.
+fn head_on(albedo: f32, irradiance: f32) -> f32 {
+    irradiance * (albedo / PI + 0.04 * 0.25 / PI)
+}
+
+#[test]
+fn directional_light_matches_the_brdf() {
+    let mut scene = Scene::new();
+    scene.add(square(StandardMaterial::new().color(Color::linear(0.5, 0.2, 0.0))));
+    scene.add(DirectionalLight::new(0xffffff, 2.0).at(0.0, 0.0, 9.0).looking_at(0.0, 0.0, 0.0));
+    let expected = Color::linear(head_on(0.5, 2.0), head_on(0.2, 2.0), head_on(0.0, 2.0));
+    assert_close(centre(&render(&scene)), expected);
+}
+
+#[test]
+fn point_light_falls_off_with_distance_squared() {
+    for distance in [1.0, 2.0, 3.0] {
+        let mut scene = Scene::new();
+        // Tiny, so that the light is overhead everywhere in the centre pixel.
+        scene.add(square(StandardMaterial::new().color(Color::linear(0.5, 0.5, 0.5))));
+        scene.add(PointLight::new(0xffffff, 3.0).at(0.0, 0.0, distance));
+        let value = head_on(0.5, 3.0 / (distance * distance));
+        assert_close(centre(&render(&scene)), Color::linear(value, value, value));
+    }
+}
+
+#[test]
+fn light_from_behind_does_nothing() {
+    let mut scene = Scene::new();
+    scene.add(square(StandardMaterial::new()));
+    scene.add(DirectionalLight::new(0xffffff, 5.0).at(0.0, 0.0, -9.0).looking_at(0.0, 0.0, 0.0));
+    assert_eq!(centre(&render(&scene)), [0, 0, 0, 255]);
+}
+
+#[test]
+fn lights_follow_their_parents_and_hidden_lights_are_off() {
+    let mut scene = Scene::new();
+    scene.add(square(StandardMaterial::new()));
+    // Shines along -Z, but the parent turns it around.
+    let parent = scene.add(Object3D::group());
+    scene.add_child(parent, DirectionalLight::new(0xffffff, 2.0)).unwrap();
+    assert!(centre(&render(&scene))[0] > 100);
+    scene[parent].transform.set_euler(0.0, PI, 0.0);
+    assert_eq!(centre(&render(&scene))[0], 0);
+    scene[parent].transform = Transform::IDENTITY;
+    scene[parent].visible = false;
+    assert_eq!(centre(&render(&scene))[0], 0);
+}
+
+#[test]
+fn back_faces_are_culled_unless_double_sided() {
+    let back = |material: BasicMaterial| {
+        let mut scene = Scene::new();
+        scene.add(square(material).rotated(0.0, 180.0, 0.0));
+        centre(&render(&scene))
+    };
+    assert_eq!(back(BasicMaterial::new()), [0, 0, 0, 255]);
+    assert_eq!(back(BasicMaterial::new().double_sided(true)), [255; 4]);
+}
+
+#[test]
+fn mirrored_and_double_sided_surfaces_are_lit_like_ordinary_ones() {
+    let lit = |object: Object3D| {
+        let mut scene = Scene::new();
+        scene.add(object);
+        let light = DirectionalLight::new(0xffffff, 2.0);
+        scene.add(light.at(1.0, 0.0, 9.0).looking_at(0.0, 0.0, 0.0));
+        centre(&render(&scene))
+    };
+    let material = StandardMaterial::new().color(Color::linear(0.5, 0.5, 0.5));
+    let expected = lit(square(material).into());
+    assert!(expected[0] > 100);
+    assert_eq!(lit(square(material).scaled(-1.0, 1.0, 1.0)), expected);
+    assert_eq!(lit(square(material.double_sided(true)).rotated(0.0, 180.0, 0.0)), expected);
+}
+
+#[test]
+fn transparency_blends_linearly_and_from_back_to_front() {
+    for swap in [false, true] {
+        let mut scene = Scene::new();
+        let mut layers = [
+            square(BasicMaterial::new().color(0xff0000).opacity(0.5)).at(0.0, 0.0, 1.0),
+            square(BasicMaterial::new().color(0x00ff00).opacity(0.5)).at(0.0, 0.0, 0.5),
+            square(BasicMaterial::new().color(0x0000ff)).at(0.0, 0.0, 0.0),
+        ];
+        if swap {
+            layers.reverse();
+        }
+        for layer in layers {
+            scene.add(layer);
+        }
+        assert_close(centre(&render(&scene)), Color::linear(0.5, 0.25, 0.25));
+    }
+}
+
+#[test]
+fn wireframe_leaves_faces_open() {
+    let mut scene = Scene::new();
+    scene.add(square(BasicMaterial::new().wireframe(true)));
+    let image = render(&scene);
+    let lit = image.pixels().iter().filter(|p| p[0] > 0).count();
+    // Four sides of 32 pixels and a diagonal, each a pixel or two wide.
+    assert!((100..500).contains(&lit), "{lit} pixels");
+    assert_eq!(image.pixel(SIZE / 2 + 8, SIZE / 2 + 2), Some([0, 0, 0, 255]));
+}
+
+#[test]
+fn edges_are_smooth_only_with_multisampling() {
+    let mut scene = Scene::new();
+    scene.add(square(BasicMaterial::new()).rotated(0.0, 0.0, 30.0));
+    let shades = |samples| {
+        let mut renderer = Renderer::builder(SIZE, SIZE).samples(samples).build().unwrap();
+        let image = renderer.render_image(&scene, &camera()).unwrap();
+        image.pixels().iter().filter(|p| !matches!(p[0], 0 | 255)).count()
+    };
+    assert_eq!(shades(1), 0);
+    assert!(shades(4) > 20);
+}
+
+#[test]
+fn the_same_scene_gives_the_same_bytes() {
+    let mut scene = Scene::new();
+    let ball = Mesh::new(SphereGeometry::new(0.8), StandardMaterial::new().roughness(0.3));
+    scene.add(ball);
+    scene.add(PointLight::new(0xffeedd, 9.0).at(1.0, 2.0, 3.0));
+    let first = render(&scene);
+    assert_eq!(render(&scene), first);
+}
+
+#[test]
+fn a_renderer_can_be_resized_and_reused() {
+    let mut scene = Scene::new();
+    let id = scene.add(square(BasicMaterial::new()));
+    let mut renderer = Renderer::new(SIZE, SIZE).unwrap();
+    renderer.render(&scene, &camera()).unwrap();
+    // Not a multiple of the 64-pixel row alignment that readback needs.
+    renderer.resize(100, 50).unwrap();
+    scene.remove(id);
+    scene.background = Color::WHITE;
+    let image = renderer.render_image(&scene, &camera()).unwrap();
+    assert_eq!((image.width(), image.height()), (100, 50));
+    assert!(image.pixels().iter().all(|p| *p == [255; 4]));
+}
+
+#[test]
+fn many_objects_fit() {
+    let mut scene = Scene::new();
+    let geometry = Geometry::from(PlaneGeometry::new(1.0 / 32.0, 1.0 / 32.0));
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let at = |i: u32| (i as f32 + 0.5) / 32.0 - 1.0;
+            scene.add(Mesh::new(geometry.clone(), BasicMaterial::new()).at(at(x), at(y), 0.0));
+        }
+    }
+    assert!(render(&scene).pixels().iter().all(|p| *p == [255; 4]));
+}
+
+#[test]
+fn unusable_input_is_an_error() {
+    assert!(matches!(Renderer::new(0, 10), Err(RenderError::Size { .. })));
+    assert!(matches!(Renderer::new(10, u32::MAX), Err(RenderError::Size { .. })));
+    assert!(matches!(Renderer::builder(1, 1).samples(3).build(), Err(RenderError::Samples(3))));
+
+    let mut renderer = Renderer::new(SIZE, SIZE).unwrap();
+    let mut scene = Scene::new();
+    let flat = PerspectiveCamera::new(50.0, 0.0, 0.1, 10.0);
+    assert!(matches!(renderer.render(&scene, &flat), Err(RenderError::Camera)));
+
+    for _ in 0..=MAX_LIGHTS {
+        scene.add(PointLight::new(0xffffff, 1.0));
+    }
+    let error = renderer.render(&scene, &camera());
+    assert!(
+        matches!(error, Err(RenderError::TooManyLights { count, .. }) if count == MAX_LIGHTS + 1)
+    );
+
+    let mut scene = Scene::new();
+    let lost = scene.add(square(BasicMaterial::new()).named("lost"));
+    scene[lost].transform.position = Vec3::NAN;
+    let error = renderer.render(&scene, &camera());
+    assert!(matches!(error, Err(RenderError::Transform { name }) if name == "lost"));
+}
+
+#[test]
+fn an_unknown_adapter_is_reported_with_the_alternatives() {
+    let adapter = "no such adapter".parse().unwrap();
+    let error = Renderer::builder(1, 1).adapter(adapter).build().unwrap_err();
+    let RenderError::NoAdapter { available, .. } = error else { panic!("{error}") };
+    assert!(!available.is_empty());
+}

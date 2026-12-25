@@ -1,0 +1,19 @@
+[package]
+name = "rust3d-render"
+description = "wgpu renderer for rust3d scenes: offscreen or to a window, on a GPU or a software Vulkan driver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+log.workspace = true
+png.workspace = true
+pollster.workspace = true
+rust3d-core.workspace = true
+thiserror.workspace = true
+wgpu.workspace = true
+
+[lints]
+workspace = true

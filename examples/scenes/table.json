@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "background": "#20242c",
+  "camera": { "type": "perspective", "fov": 40, "position": [4, 3, 6], "look_at": [0, 0.8, 0] },
+  "objects": [
+    {
+      "name": "floor",
+      "rotation": [-90, 0, 0],
+      "mesh": {
+        "geometry": { "type": "plane", "size": [10, 10] },
+        "material": { "type": "standard", "color": "#777f8c" }
+      }
+    },
+    {
+      "name": "table",
+      "children": [
+        {
+          "name": "top",
+          "position": [0, 1, 0],
+          "mesh": {
+            "geometry": { "type": "box", "size": [2.4, 0.1, 1.4] },
+            "material": { "type": "standard", "color": "#a9713f", "roughness": 0.6 }
+          }
+        },
+        {
+          "name": "leg",
+          "position": [0, 0.475, 0],
+          "mesh": {
+            "geometry": { "type": "cylinder", "radius_top": 0.1, "radius_bottom": 0.4, "height": 0.95 },
+            "material": { "type": "standard", "color": "#6b4a2b" }
+          }
+        },
+        {
+          "name": "ball",
+          "position": [-0.6, 1.35, 0.1],
+          "mesh": {
+            "geometry": { "type": "sphere", "radius": 0.3 },
+            "material": { "type": "standard", "color": "#cc3344", "roughness": 0.25 }
+          }
+        },
+        {
+          "name": "ring",
+          "position": [0.5, 1.45, 0],
+          "rotation": [0, 30, 0],
+          "mesh": {
+            "geometry": { "type": "torus", "radius": 0.3, "tube": 0.1 },
+            "material": { "type": "standard", "color": "#ddaa33", "roughness": 0.35 }
+          }
+        }
+      ]
+    },
+    { "name": "sky", "light": { "type": "ambient", "intensity": 0.6 } },
+    {
+      "name": "sun",
+      "position": [3, 5, 4],
+      "look_at": [0, 0, 0],
+      "light": { "type": "directional", "color": "#fff4e0", "intensity": 3 }
+    }
+  ]
+}

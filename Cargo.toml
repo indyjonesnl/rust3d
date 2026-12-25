@@ -1,0 +1,46 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "examples"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+# Oldest toolchain the workspace is checked with; see docs/development/README.md.
+rust-version = "1.98"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+rust3d = { path = "crates/rust3d", version = "0.1.0" }
+rust3d-core = { path = "crates/rust3d-core", version = "0.1.0" }
+rust3d-render = { path = "crates/rust3d-render", version = "0.1.0" }
+
+bytemuck = "1.25"
+clap = { version = "4.5", features = ["derive"] }
+glam = "0.34"
+log = "0.4"
+png = "0.18"
+pollster = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+# No `gles`: it ignores Vulkan's driver selection, so it would offer the GPU even
+# when a software driver was asked for. See docs/decisions/0003.
+wgpu = { version = "31.0", default-features = false, features = [
+    "std",
+    "wgsl",
+    "vulkan",
+    "metal",
+    "dx12",
+] }
+winit = "0.30"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+dbg_macro = "warn"
+todo = "warn"

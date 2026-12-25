@@ -1,0 +1,64 @@
+use crate::adapter::AdapterPreference;
+
+/// Rendering failed.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum RenderError {
+    /// No graphics driver matched the request.
+    #[error(
+        "no adapter matches {wanted:?}; available: {}. Without a GPU, install a software \
+         Vulkan driver (Debian/Ubuntu: mesa-vulkan-drivers)",
+        if available.is_empty() { "none".to_owned() } else { available.join(", ") }
+    )]
+    NoAdapter {
+        /// What was asked for.
+        wanted: AdapterPreference,
+        /// Names of the adapters that do exist.
+        available: Vec<String>,
+    },
+    /// The driver refused to create a device.
+    #[error("cannot create a device: {0}")]
+    Device(#[from] wgpu::RequestDeviceError),
+    /// The window cannot be drawn to.
+    #[error("cannot create a surface: {0}")]
+    Surface(#[from] wgpu::CreateSurfaceError),
+    /// The window and the adapter have no colour format in common.
+    #[error("the window supports no sRGB colour format on this adapter")]
+    NoSurfaceFormat,
+    /// The output size is zero or too large.
+    #[error("cannot render at {width}x{height}: each side must be between 1 and {max}")]
+    Size {
+        /// Requested width.
+        width: u32,
+        /// Requested height.
+        height: u32,
+        /// Largest side the adapter supports.
+        max: u32,
+    },
+    /// Unsupported multisampling.
+    #[error("cannot use {0} samples per pixel: only 1 and 4 are supported")]
+    Samples(u32),
+    /// The camera's matrices contain NaN or infinity.
+    #[error("the camera is unusable: check that aspect, fov and near/far are positive and finite")]
+    Camera,
+    /// An object's world matrix contains NaN or infinity.
+    #[error("object {name:?} has a transform that is not finite")]
+    Transform {
+        /// The object's name.
+        name: String,
+    },
+    /// More lights than the shader supports.
+    #[error("the scene has {count} directional and point lights, but at most {max} are supported")]
+    TooManyLights {
+        /// Lights in the scene.
+        count: usize,
+        /// The limit.
+        max: usize,
+    },
+    /// Pixels can only be read from an offscreen renderer.
+    #[error("this renderer draws to a window, so its pixels cannot be read")]
+    NotOffscreen,
+    /// The graphics driver reported a problem.
+    #[error("graphics error: {0}")]
+    Gpu(String),
+}

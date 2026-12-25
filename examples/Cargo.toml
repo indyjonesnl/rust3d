@@ -1,0 +1,29 @@
+[package]
+name = "rust3d-examples"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+rust3d = { workspace = true, features = ["window"] }
+
+[[example]]
+name = "rotating_cube"
+path = "rotating_cube.rs"
+
+[[example]]
+name = "headless"
+path = "headless.rs"
+
+[[example]]
+name = "lighting"
+path = "lighting.rs"
+
+[[example]]
+name = "procedural_geometry"
+path = "procedural_geometry.rs"
+
+[lints.rust]
+unsafe_code = "forbid"

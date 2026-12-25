@@ -1,0 +1,401 @@
+//! A machine-readable description of what a camera sees.
+//!
+//! [`SceneReport`] answers the questions someone staring at a wrong picture
+//! asks: what is in the scene, where did it end up in the world, where is it on
+//! screen, and is there an obvious reason it cannot be seen?
+
+use glam::{Mat4, Vec3, Vec4};
+use serde::Serialize;
+
+use crate::{Aabb, Camera, Color, Light, Material, ObjectKind, Scene, Visit};
+
+/// A scene as seen by one camera. Serialises to JSON.
+#[derive(Clone, Debug, Serialize)]
+pub struct SceneReport {
+    /// Background colour.
+    pub background: Color,
+    /// Totals over the whole scene.
+    pub totals: Totals,
+    /// World-space bounds of all visible meshes.
+    pub bounds: Option<BoundsReport>,
+    /// The viewpoint.
+    pub camera: CameraReport,
+    /// Every object, parents before children.
+    pub objects: Vec<ObjectReport>,
+    /// Likely mistakes.
+    pub warnings: Vec<Warning>,
+}
+
+/// Totals over the whole scene.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct Totals {
+    /// All objects.
+    pub objects: usize,
+    /// Meshes, visible or not.
+    pub meshes: usize,
+    /// Lights, visible or not.
+    pub lights: usize,
+    /// Triangles in visible meshes.
+    pub triangles: usize,
+}
+
+/// The viewpoint.
+#[derive(Clone, Debug, Serialize)]
+pub struct CameraReport {
+    /// World position.
+    pub position: Vec3Array,
+    /// Unit vector the camera looks along.
+    pub forward: Vec3Array,
+}
+
+/// Three numbers, serialised as an array.
+pub type Vec3Array = [f32; 3];
+
+/// A bounding box.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct BoundsReport {
+    /// Smallest corner.
+    pub min: Vec3Array,
+    /// Largest corner.
+    pub max: Vec3Array,
+}
+
+impl From<Aabb> for BoundsReport {
+    fn from(b: Aabb) -> Self {
+        Self { min: b.min.to_array(), max: b.max.to_array() }
+    }
+}
+
+/// One object.
+#[derive(Clone, Debug, Serialize)]
+pub struct ObjectReport {
+    /// Names from the top level down, e.g. `"car/wheel"`; unnamed objects appear
+    /// as `#n`, their position among their siblings.
+    pub path: String,
+    /// `group`, `mesh` or `light`.
+    pub kind: &'static str,
+    /// Whether the object and all its ancestors are visible.
+    pub visible: bool,
+    /// Position relative to the parent.
+    pub position: Vec3Array,
+    /// XYZ Euler angles relative to the parent, in degrees.
+    pub rotation: Vec3Array,
+    /// Scale relative to the parent.
+    pub scale: Vec3Array,
+    /// Position in the world.
+    pub world_position: Vec3Array,
+    /// Present for meshes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<MeshReport>,
+    /// Present for lights.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub light: Option<LightReport>,
+}
+
+/// A mesh.
+#[derive(Clone, Debug, Serialize)]
+pub struct MeshReport {
+    /// Kind of geometry, e.g. `box`.
+    pub geometry: &'static str,
+    /// Vertex count.
+    pub vertices: usize,
+    /// Triangle count.
+    pub triangles: usize,
+    /// `basic` or `standard`.
+    pub material: &'static str,
+    /// Base colour.
+    pub color: Color,
+    /// Opacity.
+    pub opacity: f32,
+    /// World-space bounds.
+    pub world_bounds: BoundsReport,
+    /// Where the bounds land on screen, or `null` if entirely out of view.
+    /// Occlusion by other objects is not considered.
+    pub screen: Option<ScreenRect>,
+}
+
+/// A rectangle on screen, as fractions of the image: `(0, 0)` is the top left
+/// and `(1, 1)` the bottom right.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct ScreenRect {
+    /// Left edge.
+    pub left: f32,
+    /// Top edge.
+    pub top: f32,
+    /// Right edge.
+    pub right: f32,
+    /// Bottom edge.
+    pub bottom: f32,
+}
+
+/// A light.
+#[derive(Clone, Debug, Serialize)]
+pub struct LightReport {
+    /// `ambient`, `directional` or `point`.
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    /// Colour.
+    pub color: Color,
+    /// Intensity.
+    pub intensity: f32,
+    /// World-space unit vector the light travels along, if directional.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direction: Option<Vec3Array>,
+}
+
+/// A likely mistake.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Warning {
+    /// Stable identifier, e.g. `out-of-view`.
+    pub code: &'static str,
+    /// The object concerned, or `null` for the whole scene.
+    pub object: Option<String>,
+    /// Explanation.
+    pub message: String,
+}
+
+impl SceneReport {
+    /// Examines a scene from a camera's point of view.
+    pub fn new(scene: &Scene, camera: &dyn Camera) -> Self {
+        let clip_from_world = camera.projection_matrix() * camera.view_matrix();
+        let eye = camera.transform();
+        let mut report = Self {
+            background: scene.background,
+            totals: Totals::default(),
+            bounds: None,
+            camera: CameraReport {
+                position: eye.position.to_array(),
+                forward: (eye.rotation * Vec3::NEG_Z).to_array(),
+            },
+            objects: Vec::with_capacity(scene.len()),
+            warnings: Vec::new(),
+        };
+        let mut world_bounds: Option<Aabb> = None;
+        let mut any_light = false;
+        let mut any_lit = false;
+        let mut path: Vec<String> = Vec::new();
+        for visit in scene.traverse() {
+            path.truncate(visit.depth);
+            path.push(segment(scene, &visit));
+            let path = path.join("/");
+            report.totals.objects += 1;
+
+            let mut warn = |code, message: String| {
+                report.warnings.push(Warning { code, object: Some(path.clone()), message });
+            };
+            if !visit.object.transform.is_finite() {
+                warn("not-finite", "transform contains NaN or infinity".to_owned());
+            } else if visit.object.transform.scale.min_element() == 0.0
+                && visit.object.transform.scale.max_element() == 0.0
+            {
+                warn("zero-scale", "scale is 0, so the object has no size".to_owned());
+            }
+
+            let mut mesh_report = None;
+            let mut light_report = None;
+            let kind = match &visit.object.kind {
+                ObjectKind::Group => "group",
+                ObjectKind::Mesh(mesh) => {
+                    report.totals.meshes += 1;
+                    let bounds = mesh.geometry.bounds().transformed(visit.world);
+                    let screen = screen_rect(mesh.geometry.bounds(), clip_from_world * visit.world);
+                    if visit.visible {
+                        report.totals.triangles += mesh.geometry.triangle_count();
+                        world_bounds = Some(world_bounds.map_or(bounds, |b| b.union(&bounds)));
+                        any_lit |= matches!(mesh.material, Material::Standard(_));
+                        if screen.is_none() {
+                            warn(
+                                "out-of-view",
+                                "mesh is entirely outside the camera's view".to_owned(),
+                            );
+                        }
+                    }
+                    mesh_report = Some(MeshReport {
+                        geometry: mesh.geometry.kind(),
+                        vertices: mesh.geometry.positions().len(),
+                        triangles: mesh.geometry.triangle_count(),
+                        material: match mesh.material {
+                            Material::Basic(_) => "basic",
+                            Material::Standard(_) => "standard",
+                        },
+                        color: mesh.material.color(),
+                        opacity: mesh.material.opacity(),
+                        world_bounds: bounds.into(),
+                        screen,
+                    });
+                    "mesh"
+                }
+                ObjectKind::Light(light) => {
+                    report.totals.lights += 1;
+                    let (color, intensity) = light.color_and_intensity();
+                    any_light |= visit.visible && intensity > 0.0 && color != Color::BLACK;
+                    let (kind, direction) = match light {
+                        Light::Ambient(_) => ("ambient", None),
+                        Light::Directional(_) => {
+                            let direction = visit.world.transform_vector3(Vec3::NEG_Z);
+                            ("directional", Some(direction.normalize_or_zero().to_array()))
+                        }
+                        Light::Point(_) => ("point", None),
+                    };
+                    light_report = Some(LightReport { kind, color, intensity, direction });
+                    "light"
+                }
+            };
+            let transform = &visit.object.transform;
+            report.objects.push(ObjectReport {
+                path,
+                kind,
+                visible: visit.visible,
+                position: transform.position.to_array(),
+                rotation: transform.euler_degrees().to_array(),
+                scale: transform.scale.to_array(),
+                world_position: visit.world.w_axis.truncate().to_array(),
+                mesh: mesh_report,
+                light: light_report,
+            });
+        }
+        report.bounds = world_bounds.map(Into::into);
+        if any_lit && !any_light {
+            report.warnings.push(Warning {
+                code: "no-light",
+                object: None,
+                message: "standard materials need a light; without one they render black"
+                    .to_owned(),
+            });
+        }
+        if report.totals.triangles == 0 {
+            report.warnings.push(Warning {
+                code: "nothing-visible",
+                object: None,
+                message: "there are no visible meshes".to_owned(),
+            });
+        }
+        report
+    }
+}
+
+/// One step of an object's path. Slashes in names would be ambiguous, but names
+/// are free text, so they are left alone.
+fn segment(scene: &Scene, visit: &Visit<'_>) -> String {
+    if !visit.object.name.is_empty() {
+        return visit.object.name.clone();
+    }
+    let siblings = scene.parent(visit.id).map_or(scene.roots(), |p| scene.children(p));
+    let index = siblings.iter().position(|&id| id == visit.id).unwrap_or_default();
+    format!("#{index}")
+}
+
+/// The part of the screen a box covers. Clips the box's edges against the near
+/// and far planes, so boxes that reach behind the camera are handled.
+fn screen_rect(bounds: Aabb, clip_from_local: Mat4) -> Option<ScreenRect> {
+    let corners = bounds.corners().map(|c| clip_from_local * c.extend(1.0));
+    let mut points: Vec<Vec4> = Vec::with_capacity(32);
+    for (i, &a) in corners.iter().enumerate() {
+        for bit in [1, 2, 4] {
+            if i & bit == 0 {
+                points.extend(clip_depth(a, corners[i | bit]).into_iter().flatten());
+            }
+        }
+    }
+    let ndc = Aabb::from_points(points.iter().filter(|p| p.w > 0.0).map(|p| p.truncate() / p.w))?;
+    let rect = ScreenRect {
+        left: (ndc.min.x * 0.5 + 0.5).max(0.0),
+        top: (0.5 - ndc.max.y * 0.5).max(0.0),
+        right: (ndc.max.x * 0.5 + 0.5).min(1.0),
+        bottom: (0.5 - ndc.min.y * 0.5).min(1.0),
+    };
+    (rect.left < rect.right && rect.top < rect.bottom).then_some(rect)
+}
+
+/// The part of a clip-space segment between the near (z = 0) and far (z = w)
+/// planes.
+fn clip_depth(a: Vec4, b: Vec4) -> Option<[Vec4; 2]> {
+    let (mut start, mut end) = (0.0f32, 1.0f32);
+    for (da, db) in [(a.z, b.z), (a.w - a.z, b.w - b.z)] {
+        if da < 0.0 && db < 0.0 {
+            return None;
+        }
+        if da < 0.0 {
+            start = start.max(da / (da - db));
+        } else if db < 0.0 {
+            end = end.min(da / (da - db));
+        }
+    }
+    (start <= end).then(|| [a.lerp(b, start), a.lerp(b, end)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::*;
+
+    fn cube(material: impl Into<Material>) -> Mesh {
+        Mesh::new(BoxGeometry::new(1.0, 1.0, 1.0), material)
+    }
+
+    fn camera() -> PerspectiveCamera {
+        PerspectiveCamera::new(90.0, 1.0, 0.1, 100.0).at(0.0, 0.0, 5.0)
+    }
+
+    fn codes(scene: &Scene) -> Vec<&'static str> {
+        SceneReport::new(scene, &camera()).warnings.iter().map(|w| w.code).collect()
+    }
+
+    #[test]
+    fn a_healthy_scene_has_no_warnings() {
+        let mut scene = Scene::new();
+        scene.add(cube(StandardMaterial::new()));
+        scene.add(AmbientLight::new(Color::WHITE, 1.0));
+        assert!(codes(&scene).is_empty());
+    }
+
+    #[test]
+    fn common_mistakes_are_reported() {
+        let mut scene = Scene::new();
+        assert_eq!(codes(&scene), ["nothing-visible"]);
+        let id = scene.add(cube(StandardMaterial::new()));
+        assert_eq!(codes(&scene), ["no-light"]);
+        scene[id].transform.position.z = 50.0;
+        assert_eq!(codes(&scene), ["out-of-view", "no-light"]);
+        scene[id].visible = false;
+        assert_eq!(codes(&scene), ["nothing-visible"]);
+    }
+
+    #[test]
+    fn screen_rect_matches_hand_projection() {
+        let mut scene = Scene::new();
+        scene.add(cube(BasicMaterial::new()));
+        let report = SceneReport::new(&scene, &camera());
+        // The front face is 4.5 away; at 90 degrees the view is 9 units across.
+        let rect = report.objects[0].mesh.as_ref().unwrap().screen.unwrap();
+        let half = 0.5 / 9.0;
+        assert!(
+            (rect.left - (0.5 - half)).abs() < 1e-5 && (rect.bottom - (0.5 + half)).abs() < 1e-5
+        );
+    }
+
+    #[test]
+    fn a_floor_passing_under_the_camera_is_in_view() {
+        let mut scene = Scene::new();
+        scene.add(
+            Mesh::new(PlaneGeometry::new(100.0, 100.0), BasicMaterial::new())
+                .rotated(-90.0, 0.0, 0.0)
+                .at(0.0, -1.0, 0.0),
+        );
+        let report = SceneReport::new(&scene, &camera());
+        let rect = report.objects[0].mesh.as_ref().unwrap().screen.unwrap();
+        assert!(rect.bottom == 1.0 && rect.top > 0.5, "{rect:?}");
+    }
+
+    #[test]
+    fn paths_follow_the_hierarchy() {
+        let mut scene = Scene::new();
+        let car = scene.add(Object3D::group().named("car"));
+        scene.add_child(car, Object3D::group().named("body")).unwrap();
+        let wheel = scene.add_child(car, Object3D::group()).unwrap();
+        scene.add_child(wheel, Object3D::group().named("tyre")).unwrap();
+        let report = SceneReport::new(&scene, &camera());
+        let paths: Vec<_> = report.objects.iter().map(|o| o.path.as_str()).collect();
+        assert_eq!(paths, ["car", "car/body", "car/#1", "car/#1/tyre"]);
+    }
+}

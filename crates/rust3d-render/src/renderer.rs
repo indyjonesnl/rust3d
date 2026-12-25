@@ -1,0 +1,867 @@
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex, PoisonError, Weak},
+};
+
+use rust3d_core::{
+    Camera, Color, Geometry, Light, Material, Mesh, ObjectKind, Scene,
+    math::{Mat4, Vec3},
+};
+use wgpu::util::DeviceExt;
+
+use crate::{
+    Image, RenderError,
+    adapter::{self, AdapterInfo, AdapterPreference},
+};
+
+/// Most directional and point lights a scene can have. Must match the shader.
+pub const MAX_LIGHTS: usize = 16;
+
+const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// `Frame` in the shader, in floats.
+const FRAME_FLOATS: usize = 16 + 4 + 4 + 4 + MAX_LIGHTS * 8;
+/// `Object` in the shader, in floats.
+const OBJECT_FLOATS: usize = 16 + 12 + 12;
+/// Distance between `Object`s, in floats: 256 bytes, the largest alignment any
+/// adapter may require of dynamic offsets.
+const OBJECT_STRIDE: usize = 64;
+
+/// Configures a [`Renderer`].
+#[derive(Clone, Debug)]
+#[must_use]
+pub struct RendererBuilder {
+    width: u32,
+    height: u32,
+    samples: u32,
+    adapter: AdapterPreference,
+}
+
+impl RendererBuilder {
+    /// Sets samples per pixel: 4 for smooth edges (the default) or 1.
+    pub fn samples(mut self, samples: u32) -> Self {
+        self.samples = samples;
+        self
+    }
+
+    /// Sets which graphics driver to use.
+    pub fn adapter(mut self, adapter: AdapterPreference) -> Self {
+        self.adapter = adapter;
+        self
+    }
+
+    /// Creates a renderer that draws into memory.
+    ///
+    /// # Errors
+    ///
+    /// Fails if there is no suitable driver or the size is unusable.
+    pub fn build(self) -> Result<Renderer, RenderError> {
+        self.build_with(&|_| Ok(None))
+    }
+
+    /// Creates a renderer that draws to a window, such as an
+    /// `Arc<winit::window::Window>`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if there is no driver that can draw to the window.
+    pub fn build_for_window<W>(self, window: W) -> Result<Renderer, RenderError>
+    where
+        W: Into<wgpu::SurfaceTarget<'static>> + Clone,
+    {
+        self.build_with(&|instance| Ok(Some(instance.create_surface(window.clone())?)))
+    }
+
+    fn build_with(
+        self,
+        create_surface: &dyn Fn(
+            &wgpu::Instance,
+        ) -> Result<Option<wgpu::Surface<'static>>, RenderError>,
+    ) -> Result<Renderer, RenderError> {
+        if !matches!(self.samples, 1 | 4) {
+            return Err(RenderError::Samples(self.samples));
+        }
+        let selection = adapter::select(&self.adapter, create_surface)?;
+        let limits =
+            wgpu::Limits::downlevel_defaults().using_resolution(selection.adapter.limits());
+        let max_size = limits.max_texture_dimension_2d;
+        check_size(self.width, self.height, max_size)?;
+        let (device, queue) =
+            pollster::block_on(selection.adapter.request_device(&wgpu::DeviceDescriptor {
+                label: Some("rust3d"),
+                required_limits: limits,
+                ..Default::default()
+            }))?;
+
+        // wgpu's default is to panic. Keep the first error for `check` instead.
+        let error = Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&error);
+        device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
+            slot.lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_or_insert_with(|| e.to_string());
+        }));
+
+        let output = match selection.surface {
+            None => Output::Offscreen(offscreen_texture(&device, self.width, self.height)),
+            Some(surface) => {
+                let formats = surface.get_capabilities(&selection.adapter).formats;
+                let format = formats.iter().copied().find(|&f| is_srgb(f));
+                let format = format
+                    .or_else(|| formats.into_iter().find(|f| is_srgb(f.add_srgb_suffix())))
+                    .ok_or(RenderError::NoSurfaceFormat)?;
+                let config = wgpu::SurfaceConfiguration {
+                    format,
+                    present_mode: wgpu::PresentMode::AutoVsync,
+                    view_formats: vec![format.add_srgb_suffix()],
+                    ..surface
+                        .get_default_config(&selection.adapter, self.width, self.height)
+                        .ok_or(RenderError::NoSurfaceFormat)?
+                };
+                surface.configure(&device, &config);
+                Output::Window { surface, config }
+            }
+        };
+
+        let pipelines = Pipelines::new(&device, output.view_format(), self.samples);
+        let frame_uniforms =
+            Uniforms::new(&device, &pipelines.frame_layout, FRAME_FLOATS, FRAME_FLOATS);
+        let object_uniforms =
+            Uniforms::new(&device, &pipelines.object_layout, OBJECT_STRIDE * 64, OBJECT_FLOATS);
+        let renderer = Renderer {
+            attachments: Attachments::new(&device, &output, self.width, self.height, self.samples),
+            adapter: selection.info,
+            size: (self.width, self.height),
+            samples: self.samples,
+            max_size,
+            geometries: HashMap::new(),
+            pipelines,
+            frame_uniforms,
+            object_uniforms,
+            output,
+            error,
+            queue,
+            device,
+        };
+        renderer.check()?;
+        Ok(renderer)
+    }
+}
+
+/// Draws scenes, into memory or to a window.
+///
+/// ```no_run
+/// use rust3d_core::*;
+/// use rust3d_render::Renderer;
+///
+/// let mut scene = Scene::new();
+/// scene.add(Mesh::new(BoxGeometry::new(1.0, 1.0, 1.0), BasicMaterial::new()));
+/// let camera = PerspectiveCamera::new(50.0, 16.0 / 9.0, 0.1, 100.0).at(0.0, 0.0, 3.0);
+///
+/// let mut renderer = Renderer::new(1280, 720)?;
+/// renderer.render_image(&scene, &camera)?.save_png("box.png")?;
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug)]
+pub struct Renderer {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    adapter: AdapterInfo,
+    output: Output,
+    attachments: Attachments,
+    size: (u32, u32),
+    samples: u32,
+    max_size: u32,
+    pipelines: Pipelines,
+    frame_uniforms: Uniforms,
+    object_uniforms: Uniforms,
+    /// Uploaded geometries by address. The `Weak` inside keeps the address from
+    /// being reused while the entry exists.
+    geometries: HashMap<usize, GpuGeometry>,
+    error: Arc<Mutex<Option<String>>>,
+}
+
+impl Renderer {
+    /// Creates a renderer that draws into memory, with default settings.
+    ///
+    /// # Errors
+    ///
+    /// See [`RendererBuilder::build`].
+    pub fn new(width: u32, height: u32) -> Result<Self, RenderError> {
+        Self::builder(width, height).build()
+    }
+
+    /// Starts configuring a renderer.
+    pub fn builder(width: u32, height: u32) -> RendererBuilder {
+        RendererBuilder { width, height, samples: 4, adapter: AdapterPreference::Auto }
+    }
+
+    /// The graphics driver in use.
+    pub fn adapter(&self) -> &AdapterInfo {
+        &self.adapter
+    }
+
+    /// Output width and height in pixels.
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// Changes the output size. Remember to update the camera's aspect ratio.
+    ///
+    /// # Errors
+    ///
+    /// Fails if either side is zero or larger than the adapter supports.
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<(), RenderError> {
+        check_size(width, height, self.max_size)?;
+        if (width, height) == self.size {
+            return Ok(());
+        }
+        match &mut self.output {
+            Output::Offscreen(texture) => *texture = offscreen_texture(&self.device, width, height),
+            Output::Window { surface, config } => {
+                (config.width, config.height) = (width, height);
+                surface.configure(&self.device, config);
+            }
+        }
+        self.size = (width, height);
+        self.attachments =
+            Attachments::new(&self.device, &self.output, width, height, self.samples);
+        self.check()
+    }
+
+    /// Draws a frame. In a window it is also presented; if the window cannot
+    /// currently be drawn to, for example because it is hidden, the frame is
+    /// skipped.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the scene has too many lights, the camera or a transform is not
+    /// finite, or the driver reports an error.
+    pub fn render(&mut self, scene: &Scene, camera: &dyn Camera) -> Result<(), RenderError> {
+        let frame = FrameData::collect(scene, camera)?;
+        let (surface_texture, view) = match &self.output {
+            Output::Offscreen(texture) => (None, texture.create_view(&Default::default())),
+            Output::Window { surface, config } => match surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(t)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
+                    let view = t.texture.create_view(&wgpu::TextureViewDescriptor {
+                        format: Some(self.output.view_format()),
+                        ..Default::default()
+                    });
+                    (Some(t), view)
+                }
+                wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                    surface.configure(&self.device, config);
+                    return self.check();
+                }
+                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                    return Ok(());
+                }
+                wgpu::CurrentSurfaceTexture::Validation => return self.check(),
+            },
+        };
+        self.draw(scene.background, &frame, &view);
+        if let Some(texture) = surface_texture {
+            self.queue.present(texture);
+        }
+        self.geometries.retain(|_, g| g.source.strong_count() > 0);
+        self.check()
+    }
+
+    /// Draws a frame and returns it.
+    ///
+    /// # Errors
+    ///
+    /// As [`render`](Self::render) and [`read_image`](Self::read_image).
+    pub fn render_image(
+        &mut self,
+        scene: &Scene,
+        camera: &dyn Camera,
+    ) -> Result<Image, RenderError> {
+        self.render(scene, camera)?;
+        self.read_image()
+    }
+
+    /// Copies the last frame out of graphics memory. Before the first frame the
+    /// image is transparent black.
+    ///
+    /// # Errors
+    ///
+    /// Fails if this renderer draws to a window or the driver reports an error.
+    pub fn read_image(&self) -> Result<Image, RenderError> {
+        let Output::Offscreen(texture) = &self.output else {
+            return Err(RenderError::NotOffscreen);
+        };
+        let (width, height) = self.size;
+        let row = width as usize * 4;
+        let padded_row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rust3d readback"),
+            size: u64::from(padded_row) * u64::from(height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded_row),
+                    rows_per_image: None,
+                },
+            },
+            texture.size(),
+        );
+        self.queue.submit([encoder.finish()]);
+        // `get_mapped_range` below reports whether mapping worked.
+        buffer.map_async(wgpu::MapMode::Read, .., |_| {});
+        self.device
+            .poll(wgpu::PollType::Wait { submission_index: None, timeout: None })
+            .map_err(|e| RenderError::Gpu(e.to_string()))?;
+        self.check()?;
+        let data = buffer.get_mapped_range(..).map_err(|e| RenderError::Gpu(e.to_string()))?;
+        let pixels: Vec<[u8; 4]> = data
+            .chunks_exact(padded_row as usize)
+            .flat_map(|padded| padded[..row].as_chunks::<4>().0.iter().copied())
+            .collect();
+        Image::from_pixels(width, height, pixels).ok_or_else(|| {
+            RenderError::Gpu("readback returned the wrong amount of data".to_owned())
+        })
+    }
+
+    /// Returns the first error wgpu has reported since the last check.
+    fn check(&self) -> Result<(), RenderError> {
+        match self.error.lock().unwrap_or_else(PoisonError::into_inner).take() {
+            Some(message) => Err(RenderError::Gpu(message)),
+            None => Ok(()),
+        }
+    }
+
+    fn draw(&mut self, background: Color, frame: &FrameData<'_>, view: &wgpu::TextureView) {
+        self.queue.write_buffer(
+            &self.frame_uniforms.buffer,
+            0,
+            bytemuck::cast_slice(&frame.uniforms),
+        );
+        self.object_uniforms.reserve(
+            &self.device,
+            &self.pipelines.object_layout,
+            frame.objects.len(),
+        );
+        self.queue.write_buffer(
+            &self.object_uniforms.buffer,
+            0,
+            bytemuck::cast_slice(&frame.objects),
+        );
+        for draw in &frame.draws {
+            self.pipelines.prepare(&self.device, draw.pipeline);
+            self.geometries
+                .entry(address(&draw.mesh.geometry))
+                .or_insert_with(|| GpuGeometry::new(&self.device, &draw.mesh.geometry))
+                .prepare(&self.device, &draw.mesh.geometry, draw.pipeline.lines);
+        }
+
+        let (target, resolve_target) = match &self.attachments.multisampled {
+            Some(multisampled) => (multisampled, Some(view)),
+            None => (view, None),
+        };
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("rust3d scene"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: background.r.into(),
+                        g: background.g.into(),
+                        b: background.b.into(),
+                        a: 1.0,
+                    }),
+                    store: match resolve_target {
+                        Some(_) => wgpu::StoreOp::Discard,
+                        None => wgpu::StoreOp::Store,
+                    },
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.attachments.depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Discard,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_bind_group(0, &self.frame_uniforms.bind_group, &[0]);
+        for draw in &frame.draws {
+            let geometry = &self.geometries[&address(&draw.mesh.geometry)];
+            let indices = if draw.pipeline.lines { &geometry.lines } else { &geometry.triangles };
+            let Some((indices, count)) = indices else { continue };
+            pass.set_pipeline(&self.pipelines.cache[&draw.pipeline]);
+            let offset = draw.object * OBJECT_STRIDE * size_of::<f32>();
+            pass.set_bind_group(1, &self.object_uniforms.bind_group, &[offset as u32]);
+            pass.set_vertex_buffer(0, geometry.vertices.slice(..));
+            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..*count, 0, 0..1);
+        }
+        drop(pass);
+        self.queue.submit([encoder.finish()]);
+    }
+}
+
+fn check_size(width: u32, height: u32, max: u32) -> Result<(), RenderError> {
+    if (1..=max).contains(&width) && (1..=max).contains(&height) {
+        Ok(())
+    } else {
+        Err(RenderError::Size { width, height, max })
+    }
+}
+
+fn is_srgb(format: wgpu::TextureFormat) -> bool {
+    format != format.remove_srgb_suffix()
+}
+
+/// Where finished frames go.
+#[derive(Debug)]
+enum Output {
+    Offscreen(wgpu::Texture),
+    Window { surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfiguration },
+}
+
+impl Output {
+    /// Always an sRGB format, so that the hardware encodes linear colours.
+    fn view_format(&self) -> wgpu::TextureFormat {
+        match self {
+            Self::Offscreen(_) => COLOR_FORMAT,
+            Self::Window { config, .. } => config.format.add_srgb_suffix(),
+        }
+    }
+}
+
+fn offscreen_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("rust3d output"),
+        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: COLOR_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        texture_binding_view_dimension: None,
+        view_formats: &[],
+    })
+}
+
+/// Per-size textures that are not kept after a frame.
+#[derive(Debug)]
+struct Attachments {
+    depth: wgpu::TextureView,
+    multisampled: Option<wgpu::TextureView>,
+}
+
+impl Attachments {
+    fn new(device: &wgpu::Device, output: &Output, width: u32, height: u32, samples: u32) -> Self {
+        let create = |label, format| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: samples,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    texture_binding_view_dimension: None,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        Self {
+            depth: create("rust3d depth", DEPTH_FORMAT),
+            multisampled: (samples > 1)
+                .then(|| create("rust3d multisampled", output.view_format())),
+        }
+    }
+}
+
+/// A growable uniform buffer bound at a dynamic offset.
+#[derive(Debug)]
+struct Uniforms {
+    buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    binding_floats: usize,
+}
+
+impl Uniforms {
+    fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        floats: usize,
+        binding_floats: usize,
+    ) -> Self {
+        let bytes = |floats: usize| (floats * size_of::<f32>()) as u64;
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rust3d uniforms"),
+            size: bytes(floats),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("rust3d uniforms"),
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &buffer,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(bytes(binding_floats)),
+                }),
+            }],
+        });
+        Self { buffer, bind_group, binding_floats }
+    }
+
+    fn reserve(&mut self, device: &wgpu::Device, layout: &wgpu::BindGroupLayout, floats: usize) {
+        if (floats * size_of::<f32>()) as u64 > self.buffer.size() {
+            *self = Self::new(device, layout, floats.next_power_of_two(), self.binding_floats);
+        }
+    }
+}
+
+/// Vertex data in graphics memory. Index buffers are made when first needed.
+#[derive(Debug)]
+struct GpuGeometry {
+    source: Weak<rust3d_core::GeometryData>,
+    vertices: wgpu::Buffer,
+    triangles: Option<(wgpu::Buffer, u32)>,
+    lines: Option<(wgpu::Buffer, u32)>,
+}
+
+fn address(geometry: &Geometry) -> usize {
+    Arc::as_ptr(geometry.as_arc()).addr()
+}
+
+impl GpuGeometry {
+    fn new(device: &wgpu::Device, geometry: &Geometry) -> Self {
+        let vertices: Vec<[[f32; 3]; 2]> =
+            geometry.positions().iter().zip(geometry.normals()).map(|(&p, &n)| [p, n]).collect();
+        let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("rust3d vertices"),
+            contents: bytemuck::cast_slice(&vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        Self { source: Arc::downgrade(geometry.as_arc()), vertices, triangles: None, lines: None }
+    }
+
+    fn prepare(&mut self, device: &wgpu::Device, geometry: &Geometry, lines: bool) {
+        let upload = |indices: &[u32]| {
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("rust3d indices"),
+                contents: bytemuck::cast_slice(indices),
+                usage: wgpu::BufferUsages::INDEX,
+            });
+            (buffer, indices.len() as u32)
+        };
+        if lines {
+            self.lines.get_or_insert_with(|| upload(edges(geometry.indices()).as_flattened()));
+        } else {
+            self.triangles.get_or_insert_with(|| upload(geometry.indices()));
+        }
+    }
+}
+
+/// Every edge of every triangle once.
+fn edges(indices: &[u32]) -> Vec<[u32; 2]> {
+    let mut seen = HashSet::new();
+    let triangles = indices.as_chunks::<3>().0.iter();
+    triangles
+        .flat_map(|&[a, b, c]| [[a, b], [b, c], [c, a]])
+        .map(|[a, b]| [a.min(b), a.max(b)])
+        .filter(|&edge| seen.insert(edge))
+        .collect()
+}
+
+/// Fixed-function state that varies between draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct PipelineKey {
+    lines: bool,
+    transparent: bool,
+    double_sided: bool,
+    /// The transform mirrors, which reverses the winding.
+    mirrored: bool,
+}
+
+#[derive(Debug)]
+struct Pipelines {
+    shader: wgpu::ShaderModule,
+    frame_layout: wgpu::BindGroupLayout,
+    object_layout: wgpu::BindGroupLayout,
+    layout: wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    samples: u32,
+    cache: HashMap<PipelineKey, wgpu::RenderPipeline>,
+}
+
+impl Pipelines {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) -> Self {
+        let bind_group_layout = |floats: usize| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("rust3d uniforms"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: wgpu::BufferSize::new((floats * size_of::<f32>()) as u64),
+                    },
+                    count: None,
+                }],
+            })
+        };
+        let frame_layout = bind_group_layout(FRAME_FLOATS);
+        let object_layout = bind_group_layout(OBJECT_FLOATS);
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("rust3d"),
+            bind_group_layouts: &[Some(&frame_layout), Some(&object_layout)],
+            immediate_size: 0,
+        });
+        let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
+        Self { shader, frame_layout, object_layout, layout, format, samples, cache: HashMap::new() }
+    }
+
+    fn prepare(&mut self, device: &wgpu::Device, key: PipelineKey) {
+        let Self { shader, layout, format, samples, cache, .. } = self;
+        cache.entry(key).or_insert_with(|| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("rust3d mesh"),
+                layout: Some(layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some("vertex"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: 24,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+                    })],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: if key.lines {
+                        wgpu::PrimitiveTopology::LineList
+                    } else {
+                        wgpu::PrimitiveTopology::TriangleList
+                    },
+                    front_face: if key.mirrored {
+                        wgpu::FrontFace::Cw
+                    } else {
+                        wgpu::FrontFace::Ccw
+                    },
+                    cull_mode: (!key.double_sided && !key.lines).then_some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    // Transparent surfaces must not hide each other.
+                    depth_write_enabled: Some(!key.transparent),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState { count: *samples, ..Default::default() },
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some("fragment"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: *format,
+                        blend: key.transparent.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
+    }
+}
+
+/// One mesh to draw.
+struct Draw<'a> {
+    mesh: &'a Mesh,
+    pipeline: PipelineKey,
+    /// Index into `FrameData::objects`, in strides.
+    object: usize,
+    /// Distance in front of the camera.
+    depth: f32,
+}
+
+/// Everything the GPU needs to know about a frame.
+struct FrameData<'a> {
+    uniforms: Vec<f32>,
+    objects: Vec<f32>,
+    draws: Vec<Draw<'a>>,
+}
+
+impl<'a> FrameData<'a> {
+    fn collect(scene: &'a Scene, camera: &dyn Camera) -> Result<Self, RenderError> {
+        let view = camera.view_matrix();
+        let projection = camera.projection_matrix();
+        let clip_from_world = projection * view;
+        if !clip_from_world.is_finite() {
+            return Err(RenderError::Camera);
+        }
+
+        let mut ambient = Vec3::ZERO;
+        let mut lights: Vec<[f32; 8]> = Vec::new();
+        let mut objects = Vec::new();
+        let mut draws = Vec::new();
+        for visit in scene.traverse().filter(|visit| visit.visible) {
+            if !visit.world.is_finite() {
+                return Err(RenderError::Transform { name: visit.object.name.clone() });
+            }
+            match &visit.object.kind {
+                ObjectKind::Light(light) => {
+                    let (color, intensity) = light.color_and_intensity();
+                    let color = Vec3::new(color.r, color.g, color.b) * intensity;
+                    let position = match light {
+                        Light::Ambient(_) => {
+                            ambient += color;
+                            continue;
+                        }
+                        Light::Point(_) => visit.world.w_axis.truncate().extend(1.0),
+                        // The light travels along -Z, so +Z leads back to it.
+                        _ => visit.world.transform_vector3(Vec3::Z).normalize_or_zero().extend(0.0),
+                    };
+                    let mut packed = [0.0; 8];
+                    packed[..4].copy_from_slice(&position.to_array());
+                    packed[4..7].copy_from_slice(&color.to_array());
+                    lights.push(packed);
+                }
+                ObjectKind::Mesh(mesh) => {
+                    let object = objects.len() / OBJECT_STRIDE;
+                    push_object(&mut objects, visit.world, &mesh.material);
+                    let bounds = mesh.geometry.bounds();
+                    let centre = visit.world.transform_point3((bounds.min + bounds.max) * 0.5);
+                    draws.push(Draw {
+                        mesh,
+                        pipeline: PipelineKey {
+                            lines: mesh.material.is_wireframe(),
+                            transparent: mesh.material.opacity() < 1.0,
+                            double_sided: mesh.material.is_double_sided(),
+                            mirrored: visit.world.determinant() < 0.0,
+                        },
+                        object,
+                        depth: -view.transform_point3(centre).z,
+                    });
+                }
+                _ => {}
+            }
+        }
+        if lights.len() > MAX_LIGHTS {
+            return Err(RenderError::TooManyLights { count: lights.len(), max: MAX_LIGHTS });
+        }
+        // Opaque meshes in scene order, then transparent ones from back to front.
+        draws.sort_by(|a, b| match (a.pipeline.transparent, b.pipeline.transparent) {
+            (true, true) => b.depth.total_cmp(&a.depth),
+            (a, b) => a.cmp(&b),
+        });
+
+        // Perspective cameras see each point from a different direction;
+        // orthographic ones see every point from the same direction.
+        let eye = if projection.w_axis.w == 0.0 {
+            camera.transform().position.extend(1.0)
+        } else {
+            (camera.transform().rotation * Vec3::Z).extend(0.0)
+        };
+        let mut uniforms = Vec::with_capacity(FRAME_FLOATS);
+        uniforms.extend(clip_from_world.to_cols_array());
+        uniforms.extend(eye.to_array());
+        uniforms.extend(ambient.extend(0.0).to_array());
+        uniforms.extend([lights.len() as f32, 0.0, 0.0, 0.0]);
+        uniforms.extend(lights.as_flattened());
+        uniforms.resize(FRAME_FLOATS, 0.0);
+        Ok(Self { uniforms, objects, draws })
+    }
+}
+
+/// Appends an `Object` for the shader, padded to the stride.
+fn push_object(objects: &mut Vec<f32>, world: Mat4, material: &Material) {
+    let end = objects.len() + OBJECT_STRIDE;
+    let (roughness, metalness, emissive, unlit) = match material {
+        Material::Standard(m) => (m.roughness, m.metalness, m.emissive, 0.0),
+        _ => (1.0, 0.0, Color::BLACK, 1.0),
+    };
+    let color = material.color();
+    objects.extend(world.to_cols_array());
+    for column in normal_matrix(world) {
+        objects.extend(column.extend(0.0).to_array());
+    }
+    objects.extend([color.r, color.g, color.b, material.opacity()]);
+    objects.extend([emissive.r, emissive.g, emissive.b, unlit]);
+    objects.extend([roughness, metalness]);
+    objects.resize(end, 0.0);
+}
+
+/// Columns of a matrix that keeps normals perpendicular to surfaces, up to
+/// length. This is the cofactor matrix: the usual inverse transpose, but also
+/// defined for objects flattened by a zero scale.
+fn normal_matrix(world: Mat4) -> [Vec3; 3] {
+    let [x, y, z] = [world.x_axis, world.y_axis, world.z_axis].map(|c| c.truncate());
+    let sign = if x.dot(y.cross(z)) < 0.0 { -1.0 } else { 1.0 };
+    [y.cross(z) * sign, z.cross(x) * sign, x.cross(y) * sign]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rust3d_core::math::{Mat3, Quat};
+
+    #[test]
+    fn normal_matrix_is_parallel_to_the_inverse_transpose() {
+        for scale in [Vec3::new(1.0, 2.0, 3.0), Vec3::new(-1.0, 2.0, 0.5)] {
+            let world =
+                Mat4::from_scale_rotation_translation(scale, Quat::from_rotation_y(0.7), Vec3::ONE);
+            let expected = Mat3::from_mat4(world).inverse().transpose();
+            let [x, y, z] = normal_matrix(world);
+            let n = Vec3::new(1.0, 2.0, 3.0);
+            let actual = (x * n.x + y * n.y + z * n.z).normalize();
+            assert!(actual.abs_diff_eq((expected * n).normalize(), 1e-5), "{scale}: {actual}");
+        }
+    }
+
+    #[test]
+    fn geometries_are_shared_and_freed_when_dropped() {
+        use rust3d_core::{BasicMaterial, OrthographicCamera, PlaneGeometry};
+
+        let mut renderer = Renderer::new(8, 8).unwrap();
+        let camera = OrthographicCamera::new(2.0, 1.0, 0.1, 10.0).at(0.0, 0.0, 5.0);
+        let mut scene = Scene::new();
+        let geometry = Geometry::from(PlaneGeometry::new(1.0, 1.0));
+        let a = scene.add(Mesh::new(geometry.clone(), BasicMaterial::new()));
+        let b = scene.add(Mesh::new(geometry, BasicMaterial::new()));
+        renderer.render(&scene, &camera).unwrap();
+        assert_eq!(renderer.geometries.len(), 1);
+        scene.remove(a);
+        scene.remove(b);
+        renderer.render(&scene, &camera).unwrap();
+        assert!(renderer.geometries.is_empty());
+    }
+
+    #[test]
+    fn shared_edges_are_listed_once() {
+        assert_eq!(edges(&[0, 1, 2, 2, 1, 3]).len(), 5);
+    }
+
+    #[test]
+    fn shader_and_renderer_agree_on_the_light_limit() {
+        let declaration = format!("const MAX_LIGHTS = {MAX_LIGHTS}u;");
+        assert!(include_str!("shader.wgsl").contains(&declaration));
+    }
+}

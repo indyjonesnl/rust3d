@@ -1,0 +1,569 @@
+use std::ops::{Index, IndexMut};
+
+use glam::{EulerRot, Mat4, Quat, Vec3};
+
+use crate::{Color, Geometry, Light, Material, Transform};
+
+/// A shape with a surface.
+#[derive(Clone, Debug)]
+pub struct Mesh {
+    /// The shape. Clones are cheap and share vertices.
+    pub geometry: Geometry,
+    /// The surface.
+    pub material: Material,
+}
+
+impl Mesh {
+    /// Combines a geometry and a material.
+    pub fn new(geometry: impl Into<Geometry>, material: impl Into<Material>) -> Self {
+        Self { geometry: geometry.into(), material: material.into() }
+    }
+}
+
+/// What an [`Object3D`] is.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub enum ObjectKind {
+    /// Nothing visible; useful as a parent.
+    #[default]
+    Group,
+    /// A drawable shape.
+    Mesh(Mesh),
+    /// A light source.
+    Light(Light),
+}
+
+/// One node of the scene graph.
+#[derive(Clone, Debug)]
+pub struct Object3D {
+    /// Name for people and tools. Need not be unique; may be empty.
+    pub name: String,
+    /// Placement relative to the parent.
+    pub transform: Transform,
+    /// Whether this object and everything below it is drawn.
+    pub visible: bool,
+    /// What the object is.
+    pub kind: ObjectKind,
+}
+
+impl Object3D {
+    /// An empty object, useful as a parent.
+    pub fn group() -> Self {
+        ObjectKind::Group.into()
+    }
+
+    /// The mesh, if this is one.
+    pub fn mesh(&self) -> Option<&Mesh> {
+        match &self.kind {
+            ObjectKind::Mesh(mesh) => Some(mesh),
+            _ => None,
+        }
+    }
+
+    /// The mesh, if this is one.
+    pub fn mesh_mut(&mut self) -> Option<&mut Mesh> {
+        match &mut self.kind {
+            ObjectKind::Mesh(mesh) => Some(mesh),
+            _ => None,
+        }
+    }
+
+    /// The light, if this is one.
+    pub fn light(&self) -> Option<&Light> {
+        match &self.kind {
+            ObjectKind::Light(light) => Some(light),
+            _ => None,
+        }
+    }
+
+    /// The light, if this is one.
+    pub fn light_mut(&mut self) -> Option<&mut Light> {
+        match &mut self.kind {
+            ObjectKind::Light(light) => Some(light),
+            _ => None,
+        }
+    }
+}
+
+impl From<ObjectKind> for Object3D {
+    fn from(kind: ObjectKind) -> Self {
+        Self { name: String::new(), transform: Transform::IDENTITY, visible: true, kind }
+    }
+}
+
+impl From<Mesh> for Object3D {
+    fn from(mesh: Mesh) -> Self {
+        ObjectKind::Mesh(mesh).into()
+    }
+}
+
+impl<L: Into<Light>> From<L> for Object3D {
+    fn from(light: L) -> Self {
+        ObjectKind::Light(light.into()).into()
+    }
+}
+
+/// Placement methods for anything that can become an [`Object3D`].
+///
+/// ```
+/// use rust3d_core::{BoxGeometry, IntoObject, Mesh, Scene, StandardMaterial};
+///
+/// let mut scene = Scene::new();
+/// let cube = scene.add(
+///     Mesh::new(BoxGeometry::new(1.0, 1.0, 1.0), StandardMaterial::new())
+///         .named("cube")
+///         .at(0.0, 1.0, 0.0),
+/// );
+/// assert_eq!(scene[cube].name, "cube");
+/// ```
+pub trait IntoObject: Into<Object3D> {
+    /// Sets the name.
+    #[must_use]
+    fn named(self, name: impl Into<String>) -> Object3D {
+        Object3D { name: name.into(), ..self.into() }
+    }
+
+    /// Sets the position.
+    #[must_use]
+    fn at(self, x: f32, y: f32, z: f32) -> Object3D {
+        let mut object = self.into();
+        object.transform.position = Vec3::new(x, y, z);
+        object
+    }
+
+    /// Sets the rotation from XYZ Euler angles in degrees.
+    #[must_use]
+    fn rotated(self, x: f32, y: f32, z: f32) -> Object3D {
+        let mut object = self.into();
+        object.transform.set_euler(x.to_radians(), y.to_radians(), z.to_radians());
+        object
+    }
+
+    /// Sets the per-axis scale.
+    #[must_use]
+    fn scaled(self, x: f32, y: f32, z: f32) -> Object3D {
+        let mut object = self.into();
+        object.transform.scale = Vec3::new(x, y, z);
+        object
+    }
+
+    /// Points local -Z at a position in the parent's space. Call after
+    /// [`at`](Self::at). This is how directional lights are aimed.
+    #[must_use]
+    fn looking_at(self, x: f32, y: f32, z: f32) -> Object3D {
+        let mut object = self.into();
+        object.transform.look_at(Vec3::new(x, y, z));
+        object
+    }
+}
+
+impl<T: Into<Object3D>> IntoObject for T {}
+
+/// Identifies an object in the [`Scene`] that returned it.
+///
+/// Ids are never reused: once the object is removed, lookups return `None`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ObjectId {
+    index: u32,
+    generation: u32,
+}
+
+/// A scene graph operation was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum SceneError {
+    /// The object was removed, or belongs to another scene.
+    #[error("object {0:?} is not in this scene")]
+    NotFound(ObjectId),
+    /// Attaching would make an object its own ancestor.
+    #[error("cannot attach {child:?} to {parent:?}, which is itself or one of its descendants")]
+    Cycle {
+        /// The object being moved.
+        child: ObjectId,
+        /// The requested parent.
+        parent: ObjectId,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct Node {
+    object: Object3D,
+    parent: Option<ObjectId>,
+    children: Vec<ObjectId>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Slot {
+    generation: u32,
+    node: Option<Node>,
+}
+
+/// A tree of objects, plus a background colour.
+///
+/// The scene owns its objects. Adding one returns an [`ObjectId`], which stays
+/// valid until the object is removed; use `scene[id]` to reach the object, or
+/// [`get`](Self::get) if it might be gone.
+#[derive(Clone, Debug, Default)]
+pub struct Scene {
+    /// What is drawn where there are no objects.
+    pub background: Color,
+    slots: Vec<Slot>,
+    free: Vec<u32>,
+    roots: Vec<ObjectId>,
+}
+
+impl Default for Color {
+    fn default() -> Self {
+        Self::BLACK
+    }
+}
+
+impl Scene {
+    /// An empty scene with a black background.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds an object at the top level.
+    pub fn add(&mut self, object: impl Into<Object3D>) -> ObjectId {
+        let id = self.insert(object.into(), None);
+        self.roots.push(id);
+        id
+    }
+
+    /// Adds an object below `parent`, whose transform it inherits.
+    ///
+    /// # Errors
+    ///
+    /// Fails if `parent` is not in the scene.
+    pub fn add_child(
+        &mut self,
+        parent: ObjectId,
+        object: impl Into<Object3D>,
+    ) -> Result<ObjectId, SceneError> {
+        if !self.contains(parent) {
+            return Err(SceneError::NotFound(parent));
+        }
+        let id = self.insert(object.into(), Some(parent));
+        self.siblings_mut(Some(parent)).push(id);
+        Ok(id)
+    }
+
+    /// Moves an object below another, or to the top level with `None`. Its local
+    /// transform is kept, so it usually moves in the world.
+    ///
+    /// # Errors
+    ///
+    /// Fails if either object is missing or the move would create a cycle.
+    pub fn set_parent(
+        &mut self,
+        child: ObjectId,
+        parent: Option<ObjectId>,
+    ) -> Result<(), SceneError> {
+        let old_parent = self.node(child).ok_or(SceneError::NotFound(child))?.parent;
+        if let Some(parent) = parent {
+            if !self.contains(parent) {
+                return Err(SceneError::NotFound(parent));
+            }
+            if self.ancestors(parent).any(|a| a == child) {
+                return Err(SceneError::Cycle { child, parent });
+            }
+        }
+        self.siblings_mut(old_parent).retain(|&id| id != child);
+        self.siblings_mut(parent).push(child);
+        if let Some(node) = self.node_mut(child) {
+            node.parent = parent;
+        }
+        Ok(())
+    }
+
+    /// Removes an object and everything below it. Returns the object, or `None`
+    /// if it was already gone.
+    pub fn remove(&mut self, id: ObjectId) -> Option<Object3D> {
+        let parent = self.node(id)?.parent;
+        self.siblings_mut(parent).retain(|&other| other != id);
+        let mut removed = None;
+        let mut pending = vec![id];
+        while let Some(id) = pending.pop() {
+            let slot = &mut self.slots[id.index as usize];
+            if let Some(node) = slot.node.take() {
+                pending.extend(node.children);
+                removed.get_or_insert(node.object);
+                // A slot whose generations have run out is retired, so that an
+                // old id can never point at a new object.
+                if let Some(next) = slot.generation.checked_add(1) {
+                    slot.generation = next;
+                    self.free.push(id.index);
+                }
+            }
+        }
+        removed
+    }
+
+    /// Whether the object is still in the scene.
+    pub fn contains(&self, id: ObjectId) -> bool {
+        self.node(id).is_some()
+    }
+
+    /// The object, or `None` if it was removed.
+    pub fn get(&self, id: ObjectId) -> Option<&Object3D> {
+        self.node(id).map(|node| &node.object)
+    }
+
+    /// The object, or `None` if it was removed.
+    pub fn get_mut(&mut self, id: ObjectId) -> Option<&mut Object3D> {
+        self.node_mut(id).map(|node| &mut node.object)
+    }
+
+    /// The first object with this name, in traversal order.
+    pub fn find(&self, name: &str) -> Option<ObjectId> {
+        self.traverse().find(|visit| visit.object.name == name).map(|visit| visit.id)
+    }
+
+    /// The object's parent; `None` at the top level or if it was removed.
+    pub fn parent(&self, id: ObjectId) -> Option<ObjectId> {
+        self.node(id)?.parent
+    }
+
+    /// The object's direct children, in insertion order.
+    pub fn children(&self, id: ObjectId) -> &[ObjectId] {
+        self.node(id).map_or(&[], |node| &node.children)
+    }
+
+    /// Top-level objects, in insertion order.
+    pub fn roots(&self) -> &[ObjectId] {
+        &self.roots
+    }
+
+    /// Number of objects at every level.
+    pub fn len(&self) -> usize {
+        self.slots.iter().filter(|slot| slot.node.is_some()).count()
+    }
+
+    /// Whether there are no objects.
+    pub fn is_empty(&self) -> bool {
+        self.roots.is_empty()
+    }
+
+    /// Object space to world space, or `None` if the object was removed.
+    pub fn world_matrix(&self, id: ObjectId) -> Option<Mat4> {
+        self.contains(id).then(|| {
+            self.ancestors(id)
+                .filter_map(|a| self.get(a))
+                .fold(Mat4::IDENTITY, |matrix, object| object.transform.matrix() * matrix)
+        })
+    }
+
+    /// Visits every object, parents before children, with its world matrix.
+    pub fn traverse(&self) -> Traverse<'_> {
+        Traverse {
+            scene: self,
+            pending: self.roots.iter().rev().map(|&id| (id, Mat4::IDENTITY, true, 0)).collect(),
+        }
+    }
+
+    /// `id` and its parents, up to the top level.
+    fn ancestors(&self, id: ObjectId) -> impl Iterator<Item = ObjectId> + '_ {
+        std::iter::successors(Some(id), |&id| self.parent(id))
+    }
+
+    fn insert(&mut self, object: Object3D, parent: Option<ObjectId>) -> ObjectId {
+        let index = self.free.pop().unwrap_or_else(|| {
+            self.slots.push(Slot::default());
+            self.slots.len() as u32 - 1
+        });
+        let slot = &mut self.slots[index as usize];
+        slot.node = Some(Node { object, parent, children: Vec::new() });
+        ObjectId { index, generation: slot.generation }
+    }
+
+    fn node(&self, id: ObjectId) -> Option<&Node> {
+        let slot = self.slots.get(id.index as usize)?;
+        slot.node.as_ref().filter(|_| slot.generation == id.generation)
+    }
+
+    fn node_mut(&mut self, id: ObjectId) -> Option<&mut Node> {
+        let slot = self.slots.get_mut(id.index as usize)?;
+        slot.node.as_mut().filter(|_| slot.generation == id.generation)
+    }
+
+    /// The list holding `parent`'s children. `parent` must be in the scene.
+    fn siblings_mut(&mut self, parent: Option<ObjectId>) -> &mut Vec<ObjectId> {
+        match parent {
+            Some(parent) => {
+                let node = self.slots[parent.index as usize].node.as_mut();
+                &mut node.expect("parent links point at live objects").children
+            }
+            None => &mut self.roots,
+        }
+    }
+}
+
+impl Index<ObjectId> for Scene {
+    type Output = Object3D;
+
+    /// # Panics
+    ///
+    /// Panics if the object was removed; see [`Scene::get`].
+    fn index(&self, id: ObjectId) -> &Object3D {
+        self.get(id).unwrap_or_else(|| panic!("{}", SceneError::NotFound(id)))
+    }
+}
+
+impl IndexMut<ObjectId> for Scene {
+    /// # Panics
+    ///
+    /// Panics if the object was removed; see [`Scene::get_mut`].
+    fn index_mut(&mut self, id: ObjectId) -> &mut Object3D {
+        self.get_mut(id).unwrap_or_else(|| panic!("{}", SceneError::NotFound(id)))
+    }
+}
+
+/// One step of [`Scene::traverse`].
+#[derive(Clone, Copy, Debug)]
+pub struct Visit<'a> {
+    /// The object's id.
+    pub id: ObjectId,
+    /// The object.
+    pub object: &'a Object3D,
+    /// Object space to world space.
+    pub world: Mat4,
+    /// Whether the object and all its ancestors are visible.
+    pub visible: bool,
+    /// Number of ancestors.
+    pub depth: usize,
+}
+
+/// Iterator returned by [`Scene::traverse`].
+#[derive(Clone, Debug)]
+pub struct Traverse<'a> {
+    scene: &'a Scene,
+    pending: Vec<(ObjectId, Mat4, bool, usize)>,
+}
+
+impl<'a> Iterator for Traverse<'a> {
+    type Item = Visit<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (id, parent_world, parent_visible, depth) = self.pending.pop()?;
+        let node = self.scene.node(id)?;
+        let world = parent_world * node.object.transform.matrix();
+        let visible = parent_visible && node.object.visible;
+        self.pending.extend(node.children.iter().rev().map(|&c| (c, world, visible, depth + 1)));
+        Some(Visit { id, object: &node.object, world, visible, depth })
+    }
+}
+
+/// Kept next to the graph because it is how Euler angles are reported.
+impl Transform {
+    /// The rotation as three.js-style XYZ Euler angles in degrees.
+    pub fn euler_degrees(&self) -> Vec3 {
+        let (x, y, z) = Quat::to_euler(self.rotation, EulerRot::XYZ);
+        Vec3::new(x.to_degrees(), y.to_degrees(), z.to_degrees())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(scene: &Scene) -> Vec<&str> {
+        scene.traverse().map(|v| v.object.name.as_str()).collect()
+    }
+
+    #[test]
+    fn children_inherit_transforms() {
+        let mut scene = Scene::new();
+        let sun = scene.add(Object3D::group().rotated(0.0, 90.0, 0.0));
+        let earth = scene
+            .add_child(sun, Object3D::group().at(10.0, 0.0, 0.0).scaled(2.0, 2.0, 2.0))
+            .unwrap();
+        let moon = scene.add_child(earth, Object3D::group().at(1.0, 0.0, 0.0)).unwrap();
+        // +X turned 90 degrees about Y is -Z.
+        let p = scene.world_matrix(moon).unwrap().transform_point3(Vec3::ZERO);
+        assert!(p.abs_diff_eq(Vec3::new(0.0, 0.0, -12.0), 1e-5), "{p}");
+        let visited = scene.traverse().find(|v| v.id == moon).unwrap();
+        assert!(visited.world.abs_diff_eq(scene.world_matrix(moon).unwrap(), 1e-5));
+        assert_eq!(visited.depth, 2);
+    }
+
+    #[test]
+    fn traversal_is_depth_first_in_insertion_order() {
+        let mut scene = Scene::new();
+        let a = scene.add(Object3D::group().named("a"));
+        scene.add(Object3D::group().named("b"));
+        let a1 = scene.add_child(a, Object3D::group().named("a1")).unwrap();
+        scene.add_child(a, Object3D::group().named("a2")).unwrap();
+        scene.add_child(a1, Object3D::group().named("a1x")).unwrap();
+        assert_eq!(names(&scene), ["a", "a1", "a1x", "a2", "b"]);
+    }
+
+    #[test]
+    fn removal_takes_descendants_and_invalidates_ids() {
+        let mut scene = Scene::new();
+        let a = scene.add(Object3D::group().named("a"));
+        let b = scene.add_child(a, Object3D::group().named("b")).unwrap();
+        assert_eq!(scene.remove(a).unwrap().name, "a");
+        assert!(scene.is_empty());
+        assert_eq!(scene.traverse().count(), 0);
+        let c = scene.add(Object3D::group().named("c"));
+        let d = scene.add(Object3D::group().named("d"));
+        assert!(scene.get(a).is_none() && scene.get(b).is_none() && scene.remove(a).is_none());
+        assert_eq!((scene[c].name.as_str(), scene[d].name.as_str()), ("c", "d"));
+    }
+
+    #[test]
+    fn reparenting_moves_between_lists() {
+        let mut scene = Scene::new();
+        let a = scene.add(Object3D::group().named("a"));
+        let b = scene.add(Object3D::group().named("b"));
+        scene.set_parent(b, Some(a)).unwrap();
+        assert_eq!(
+            (scene.roots(), scene.children(a), scene.parent(b)),
+            (&[a][..], &[b][..], Some(a))
+        );
+        scene.set_parent(b, None).unwrap();
+        assert_eq!(
+            (scene.roots(), scene.children(a), scene.parent(b)),
+            (&[a, b][..], &[][..], None)
+        );
+    }
+
+    #[test]
+    fn cycles_are_refused_and_change_nothing() {
+        let mut scene = Scene::new();
+        let a = scene.add(Object3D::group());
+        let b = scene.add_child(a, Object3D::group()).unwrap();
+        for parent in [a, b] {
+            assert_eq!(
+                scene.set_parent(a, Some(parent)),
+                Err(SceneError::Cycle { child: a, parent })
+            );
+        }
+        assert_eq!(scene.roots(), [a]);
+    }
+
+    #[test]
+    fn a_removed_parent_is_an_error() {
+        let mut scene = Scene::new();
+        let a = scene.add(Object3D::group());
+        scene.remove(a);
+        assert_eq!(scene.add_child(a, Object3D::group()), Err(SceneError::NotFound(a)));
+        assert!(scene.is_empty());
+    }
+
+    #[test]
+    fn hiding_a_parent_hides_its_children() {
+        let mut scene = Scene::new();
+        let a = scene.add(Object3D::group());
+        scene.add_child(a, Object3D::group()).unwrap();
+        scene[a].visible = false;
+        assert!(scene.traverse().all(|v| !v.visible));
+    }
+
+    #[test]
+    fn euler_degrees_round_trip() {
+        let e = Object3D::group().rotated(10.0, 20.0, 30.0).transform.euler_degrees();
+        assert!(e.abs_diff_eq(Vec3::new(10.0, 20.0, 30.0), 1e-3), "{e}");
+    }
+}

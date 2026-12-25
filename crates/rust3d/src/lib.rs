@@ -1,0 +1,85 @@
+//! An approachable 3D framework, inspired by three.js.
+//!
+//! ```no_run
+//! use rust3d::prelude::*;
+//!
+//! fn main() -> rust3d::Result<()> {
+//!     let mut scene = Scene::new();
+//!     scene.add(Mesh::new(
+//!         BoxGeometry::new(1.0, 1.0, 1.0),
+//!         StandardMaterial::new().color(0x44aa88).roughness(0.5),
+//!     ));
+//!     scene.add(AmbientLight::new(0xffffff, 0.5));
+//!     scene.add(DirectionalLight::new(0xffffff, 3.0).at(2.0, 3.0, 4.0).looking_at(0.0, 0.0, 0.0));
+//!
+//!     let camera = PerspectiveCamera::new(50.0, 16.0 / 9.0, 0.1, 100.0)
+//!         .at(1.5, 1.2, 2.5)
+//!         .looking_at(0.0, 0.0, 0.0);
+//!
+//!     let mut renderer = Renderer::new(1280, 720)?;
+//!     renderer.render_image(&scene, &camera)?.save_png("cube.png")?;
+//!     Ok(())
+//! }
+//! ```
+//!
+//! This crate re-exports the pieces: [`core`] is the scene, [`render`] draws it.
+//! Either can be used alone.
+//!
+//! # Features
+//!
+//! - `window`: `window::run`, which shows a scene in a window.
+//! - `json`: scene files and reports, in [`core`].
+
+/// Compiles the examples in the README.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+struct Readme;
+
+#[cfg(feature = "window")]
+pub mod window;
+
+pub use rust3d_core as core;
+pub use rust3d_render as render;
+
+/// Everything a typical program needs.
+pub mod prelude {
+    pub use rust3d_core::{
+        AmbientLight, BasicMaterial, BoxGeometry, BufferGeometry, Camera, Color, ConeGeometry,
+        CylinderGeometry, DirectionalLight, Geometry, IntoObject, Mesh, Object3D, ObjectId,
+        OrthographicCamera, PerspectiveCamera, PlaneGeometry, PointLight, Scene, SphereGeometry,
+        StandardMaterial, TorusGeometry, Transform, math::Vec3,
+    };
+    pub use rust3d_render::{AdapterPreference, Image, Renderer};
+}
+
+/// Any error from this framework, so that programs can use `?` throughout.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// Drawing failed.
+    #[error(transparent)]
+    Render(#[from] rust3d_render::RenderError),
+    /// Reading or writing an image failed.
+    #[error(transparent)]
+    Image(#[from] rust3d_render::ImageError),
+    /// Vertex data was rejected.
+    #[error(transparent)]
+    Geometry(#[from] rust3d_core::GeometryError),
+    /// A scene graph operation was refused.
+    #[error(transparent)]
+    Scene(#[from] rust3d_core::SceneError),
+    /// A colour string was malformed.
+    #[error(transparent)]
+    Color(#[from] rust3d_core::ParseColorError),
+    /// A scene file could not be used.
+    #[cfg(feature = "json")]
+    #[error(transparent)]
+    SceneFile(#[from] rust3d_core::scene_file::SceneFileError),
+    /// No window could be opened.
+    #[cfg(feature = "window")]
+    #[error("cannot open a window: {0}")]
+    Window(#[from] window::WindowError),
+}
+
+/// A result with this framework's [`Error`].
+pub type Result<T, E = Error> = std::result::Result<T, E>;

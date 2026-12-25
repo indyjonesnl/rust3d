@@ -1,0 +1,35 @@
+//! The renderer-independent half of rust3d: what a scene *is*.
+//!
+//! This crate knows nothing about GPUs, windows or files on disk. A [`Scene`]
+//! is plain data that any renderer can traverse, so it can be built, tested and
+//! inspected on a machine that cannot draw.
+//!
+//! Conventions, shared with three.js: right-handed, +Y up, cameras look along
+//! their local -Z, front faces wind counter-clockwise, distances are metres and
+//! light intensities match three.js values.
+
+mod camera;
+mod color;
+mod geometry;
+mod light;
+mod material;
+#[cfg(feature = "json")]
+pub mod report;
+mod scene;
+#[cfg(feature = "json")]
+pub mod scene_file;
+mod transform;
+
+pub use camera::{Camera, OrthographicCamera, PerspectiveCamera};
+pub use color::{Color, ParseColorError};
+pub use geometry::{
+    Aabb, BoxGeometry, BufferGeometry, ConeGeometry, CylinderGeometry, Geometry, GeometryData,
+    GeometryError, PlaneGeometry, SphereGeometry, TorusGeometry,
+};
+pub use glam as math;
+pub use light::{AmbientLight, DirectionalLight, Light, PointLight};
+pub use material::{BasicMaterial, Material, StandardMaterial};
+pub use scene::{
+    IntoObject, Mesh, Object3D, ObjectId, ObjectKind, Scene, SceneError, Traverse, Visit,
+};
+pub use transform::Transform;

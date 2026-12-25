@@ -1,0 +1,206 @@
+//! `rust3d`: work with scene files from the command line.
+//!
+//! Results are printed to stdout as JSON and errors to stderr as text. The exit
+//! status is 0 on success, 1 if the answer is "no" or something failed, and 2 if
+//! the arguments make no sense.
+
+use std::{
+    error::Error,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+use clap::{Args, Parser, Subcommand};
+use rust3d::{
+    core::{
+        Camera, Scene,
+        report::SceneReport,
+        scene_file::{SceneFile, SceneFileError},
+    },
+    render::{AdapterPreference, Image, Renderer, list_adapters},
+};
+use serde_json::{Value, json};
+
+/// Render, inspect, validate and compare 3D scenes. No window or GPU needed.
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Render a scene file to a PNG
+    Render {
+        /// Scene file, or - for stdin
+        scene: PathBuf,
+        /// PNG to write
+        #[arg(short, long)]
+        output: PathBuf,
+        #[command(flatten)]
+        size: Size,
+        /// Samples per pixel: 1 or 4
+        #[arg(long, default_value_t = 4)]
+        samples: u32,
+        /// Graphics driver: auto, software, or part of an adapter's name
+        #[arg(long, default_value = "auto")]
+        adapter: AdapterPreference,
+    },
+    /// Describe a scene: transforms, bounds, position on screen, likely mistakes
+    Inspect {
+        /// Scene file, or - for stdin
+        scene: PathBuf,
+        #[command(flatten)]
+        size: Size,
+    },
+    /// Check a scene file and list every problem
+    Validate {
+        /// Scene file, or - for stdin
+        scene: PathBuf,
+    },
+    /// Compare two PNGs; exits with 1 if they differ too much
+    Diff {
+        /// First image
+        a: PathBuf,
+        /// Second image
+        b: PathBuf,
+        /// Ignore channel differences up to this
+        #[arg(long, default_value_t = 0)]
+        threshold: u8,
+        /// Fraction of pixels allowed to differ
+        #[arg(long, default_value_t = 0.0)]
+        max_fraction: f64,
+    },
+    /// List graphics drivers
+    Adapters,
+}
+
+#[derive(Args)]
+struct Size {
+    /// Image width in pixels
+    #[arg(long, default_value_t = 1280)]
+    width: u32,
+    /// Image height in pixels
+    #[arg(long, default_value_t = 720)]
+    height: u32,
+}
+
+fn main() -> ExitCode {
+    let result = run(Cli::parse().command).and_then(|(ok, value)| {
+        writeln!(io::stdout(), "{value:#}")?;
+        Ok(ok)
+    });
+    match result {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Runs a command, returning whether the answer is good and what to print.
+fn run(command: Command) -> Result<(bool, Value), Box<dyn Error>> {
+    Ok(match command {
+        Command::Render { scene, output, size, samples, adapter } => {
+            let (scene, camera) = load(&scene, &size)?;
+            let mut renderer = Renderer::builder(size.width, size.height)
+                .samples(samples)
+                .adapter(adapter)
+                .build()?;
+            renderer.render_image(&scene, camera.as_ref())?.save_png(&output)?;
+            let warnings = SceneReport::new(&scene, camera.as_ref()).warnings;
+            let adapter = renderer.adapter();
+            (
+                true,
+                json!({
+                    "output": output,
+                    "width": size.width,
+                    "height": size.height,
+                    "adapter": adapter.name,
+                    "software": adapter.software,
+                    "conformant": adapter.conformant,
+                    "warnings": warnings,
+                }),
+            )
+        }
+        Command::Inspect { scene, size } => {
+            let (scene, camera) = load(&scene, &size)?;
+            (true, serde_json::to_value(SceneReport::new(&scene, camera.as_ref()))?)
+        }
+        Command::Validate { scene } => {
+            let problems = match SceneFile::parse(&read(&scene)?) {
+                Ok(file) => serde_json::to_value(file.problems())?,
+                Err(SceneFileError::Parse(e)) => {
+                    json!([{ "path": null, "message": e.to_string() }])
+                }
+                Err(other) => return Err(other.into()),
+            };
+            let valid = problems.as_array().is_some_and(Vec::is_empty);
+            (valid, json!({ "valid": valid, "problems": problems }))
+        }
+        Command::Diff { a, b, threshold, max_fraction } => {
+            let (a, b) = (Image::load_png(a)?, Image::load_png(b)?);
+            let Some(diff) = a.diff(&b, threshold) else {
+                return Err(format!(
+                    "images differ in size: {}x{} and {}x{}",
+                    a.width(),
+                    a.height(),
+                    b.width(),
+                    b.height()
+                )
+                .into());
+            };
+            let same = diff.fraction() <= max_fraction;
+            (
+                same,
+                json!({
+                    "same": same,
+                    "differing_pixels": diff.differing,
+                    "total_pixels": diff.total,
+                    "fraction": diff.fraction(),
+                    "max_delta": diff.max_delta,
+                }),
+            )
+        }
+        Command::Adapters => {
+            let adapters = list_adapters();
+            let list: Vec<_> = adapters
+                .iter()
+                .map(|a| {
+                    json!({
+                        "name": a.name,
+                        "backend": a.backend,
+                        "driver": a.driver,
+                        "software": a.software,
+                        "conformant": a.conformant,
+                    })
+                })
+                .collect();
+            (!list.is_empty(), Value::Array(list))
+        }
+    })
+}
+
+fn read(path: &Path) -> Result<String, Box<dyn Error>> {
+    let mut text = String::new();
+    if path == Path::new("-") {
+        io::stdin().read_to_string(&mut text)?;
+    } else {
+        text = std::fs::read_to_string(path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    }
+    Ok(text)
+}
+
+fn load(path: &Path, size: &Size) -> Result<(Scene, Box<dyn Camera>), Box<dyn Error>> {
+    if size.width == 0 || size.height == 0 {
+        return Err("width and height must be at least 1".into());
+    }
+    let (scene, mut camera) = SceneFile::parse(&read(path)?)?.build()?;
+    camera.set_aspect(size.width as f32 / size.height as f32);
+    Ok((scene, camera))
+}

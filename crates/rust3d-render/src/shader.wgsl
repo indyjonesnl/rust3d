@@ -1,0 +1,96 @@
+// One shader for every material: metallic-roughness shading with the same
+// formulas and light units as three.js's MeshStandardMaterial, minus
+// environment maps.
+
+const PI = 3.14159265358979;
+const MAX_LIGHTS = 16u;
+
+struct Light {
+    // xyz: towards the light (w = 0) or its position (w = 1).
+    position: vec4f,
+    color: vec4f,
+}
+
+struct Frame {
+    clip_from_world: mat4x4f,
+    // xyz: camera position (w = 1), or towards an orthographic camera (w = 0).
+    eye: vec4f,
+    ambient: vec4f,
+    // x: number of lights.
+    counts: vec4f,
+    lights: array<Light, MAX_LIGHTS>,
+}
+
+struct Object {
+    world_from_local: mat4x4f,
+    normal_x: vec4f,
+    normal_y: vec4f,
+    normal_z: vec4f,
+    // rgb, opacity
+    color: vec4f,
+    // rgb, 1 if unlit
+    emissive: vec4f,
+    // roughness, metalness
+    surface: vec4f,
+}
+
+@group(0) @binding(0) var<uniform> frame: Frame;
+@group(1) @binding(0) var<uniform> object: Object;
+
+struct Varyings {
+    @builtin(position) clip: vec4f,
+    @location(0) world: vec3f,
+    @location(1) normal: vec3f,
+}
+
+@vertex
+fn vertex(@location(0) position: vec3f, @location(1) normal: vec3f) -> Varyings {
+    let world = object.world_from_local * vec4f(position, 1.0);
+    let normal_matrix = mat3x3f(object.normal_x.xyz, object.normal_y.xyz, object.normal_z.xyz);
+    return Varyings(frame.clip_from_world * world, world.xyz, normal_matrix * normal);
+}
+
+fn direct_light(n: vec3f, v: vec3f, l: vec3f, albedo: vec3f, f0: vec3f, alpha: f32) -> vec3f {
+    let n_l = saturate(dot(n, l));
+    let n_v = saturate(dot(n, v));
+    let h = normalize(l + v);
+    let n_h = saturate(dot(n, h));
+    let v_h = saturate(dot(v, h));
+
+    let a2 = alpha * alpha;
+    let d = n_h * n_h * (a2 - 1.0) + 1.0;
+    let distribution = a2 / (PI * d * d);
+    let shadowing_l = n_l * sqrt(a2 + (1.0 - a2) * n_v * n_v);
+    let shadowing_v = n_v * sqrt(a2 + (1.0 - a2) * n_l * n_l);
+    let visibility = 0.5 / max(shadowing_l + shadowing_v, 1e-6);
+    let fresnel = f0 + (1.0 - f0) * pow(1.0 - v_h, 5.0);
+
+    return n_l * (albedo / PI + fresnel * visibility * distribution);
+}
+
+@fragment
+fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    let color = object.color.rgb;
+    if object.emissive.w > 0.5 {
+        return vec4f(color, object.color.a);
+    }
+
+    let n = normalize(select(-in.normal, in.normal, front));
+    let v = normalize(frame.eye.xyz - in.world * frame.eye.w);
+    // Below this roughness, highlights are too small to hit any pixel.
+    let roughness = clamp(object.surface.x, 0.0525, 1.0);
+    let metalness = object.surface.y;
+    let albedo = color * (1.0 - metalness);
+    let f0 = mix(vec3f(0.04), color, metalness);
+
+    var radiance = object.emissive.rgb + frame.ambient.rgb * albedo / PI;
+    for (var i = 0u; i < u32(frame.counts.x); i++) {
+        let light = frame.lights[i];
+        let to_light = light.position.xyz - in.world * light.position.w;
+        let distance_squared = dot(to_light, to_light);
+        let falloff = select(1.0, 1.0 / max(distance_squared, 0.01), light.position.w > 0.5);
+        let l = to_light / sqrt(max(distance_squared, 1e-12));
+        radiance += light.color.rgb * falloff * direct_light(n, v, l, albedo, f0, roughness * roughness);
+    }
+    return vec4f(radiance, object.color.a);
+}

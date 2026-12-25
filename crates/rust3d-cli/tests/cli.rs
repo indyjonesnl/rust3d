@@ -1,0 +1,143 @@
+//! Runs the `rust3d` program the way an agent would.
+
+#![allow(clippy::unwrap_used, reason = "tests should fail loudly")]
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+use rust3d::render::Image;
+use serde_json::Value;
+
+const SCENE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/scenes/table.json");
+const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/table.png");
+
+fn rust3d(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_rust3d")).args(args).output().unwrap()
+}
+
+fn json(output: &Output) -> Value {
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&output.stderr)))
+}
+
+/// A path for a test's output; tests run in parallel, so each needs its own.
+fn temporary(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join(name)
+}
+
+fn render(output: &Path) -> Value {
+    let output = output.to_str().unwrap();
+    let result = rust3d(&["render", SCENE, "-o", output, "--width", "480", "--height", "270"]);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    json(&result)
+}
+
+/// Set `UPDATE_GOLDEN=1` to accept the current picture, then look at it.
+#[test]
+fn the_example_scene_looks_as_it_should() {
+    let path = temporary("golden.png");
+    let summary = render(&path);
+    assert_eq!(summary["warnings"], serde_json::json!([]));
+    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        fs::copy(&path, GOLDEN).unwrap();
+    }
+    let args =
+        ["diff", path.to_str().unwrap(), GOLDEN, "--threshold", "8", "--max-fraction", "0.002"];
+    let diff = rust3d(&args);
+    assert!(diff.status.success(), "{}", String::from_utf8_lossy(&diff.stdout));
+}
+
+/// The report and the renderer project vertices independently, so this would
+/// catch a mistake in either.
+#[test]
+fn inspect_agrees_with_the_picture() {
+    let scene = temporary("box.json");
+    fs::write(
+        &scene,
+        r#"{
+            "version": 1,
+            "camera": {"type": "perspective", "position": [1, 2, 6], "look_at": [0.5, 0, 0]},
+            "objects": [{"position": [1, 0, 0], "children": [{
+                "name": "box", "position": [0, 0.5, 0], "rotation": [20, 30, 40], "scale": [1, 2, 1],
+                "mesh": {"geometry": {"type": "box", "size": [1, 1, 1]}, "material": {"type": "basic"}}
+            }]}]
+        }"#,
+    )
+    .unwrap();
+    let picture = temporary("box.png");
+    let (scene, picture) = (scene.to_str().unwrap(), picture.to_str().unwrap());
+    assert!(rust3d(&["render", scene, "-o", picture]).status.success());
+    let report = json(&rust3d(&["inspect", scene]));
+    assert_eq!(report["objects"][1]["path"], "#0/box");
+
+    let image = Image::load_png(picture).unwrap();
+    let (width, height) = (image.width(), image.height());
+    let drawn: Vec<(u32, u32)> = (0..height)
+        .flat_map(|y| (0..width).map(move |x| (x, y)))
+        .filter(|&(x, y)| image.pixel(x, y).unwrap()[0] > 0)
+        .collect();
+    let (xs, ys) = (drawn.iter().map(|p| p.0), drawn.iter().map(|p| p.1));
+    let extents = [
+        ("left", xs.clone().min().unwrap(), width),
+        ("right", xs.max().unwrap() + 1, width),
+        ("top", ys.clone().min().unwrap(), height),
+        ("bottom", ys.max().unwrap() + 1, height),
+    ];
+    for (side, actual, size) in extents {
+        let reported =
+            report["objects"][1]["mesh"]["screen"][side].as_f64().unwrap() * f64::from(size);
+        assert!(
+            (reported - f64::from(actual)).abs() < 2.0,
+            "{side}: {reported} but drawn at {actual}"
+        );
+    }
+}
+
+#[test]
+fn validate_accepts_the_example() {
+    let output = rust3d(&["validate", SCENE]);
+    assert!(output.status.success());
+    assert_eq!(json(&output)["valid"], true);
+}
+
+#[test]
+fn validate_lists_problems_and_fails() {
+    let path = temporary("broken.json");
+    let broken =
+        fs::read_to_string(SCENE).unwrap().replace("\"radius\": 0.3 }", "\"radius\": -1 }");
+    fs::write(&path, broken).unwrap();
+    let output = rust3d(&["validate", path.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(json(&output)["problems"][0]["path"], "objects[1].children[2].mesh.geometry.radius");
+
+    fs::write(&path, "{").unwrap();
+    let output = rust3d(&["validate", path.to_str().unwrap()]);
+    assert_eq!(
+        (output.status.code(), json(&output)["valid"].clone()),
+        (Some(1), Value::Bool(false))
+    );
+}
+
+#[test]
+fn diff_notices_a_change() {
+    let (a, b) = (temporary("a.png"), temporary("b.png"));
+    Image::from_pixels(2, 1, vec![[0, 0, 0, 255]; 2]).unwrap().save_png(&a).unwrap();
+    Image::from_pixels(2, 1, vec![[0, 0, 0, 255], [9, 0, 0, 255]]).unwrap().save_png(&b).unwrap();
+    let diff = |extra: &[&str]| {
+        rust3d(&[&["diff", a.to_str().unwrap(), b.to_str().unwrap()], extra].concat()).status.code()
+    };
+    assert_eq!(diff(&[]), Some(1));
+    assert_eq!(diff(&["--threshold", "9"]), Some(0));
+    assert_eq!(diff(&["--max-fraction", "0.5"]), Some(0));
+}
+
+#[test]
+fn a_missing_file_is_a_readable_error() {
+    let output = rust3d(&["render", "nowhere.json", "-o", "never.png"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("cannot read nowhere.json"));
+}

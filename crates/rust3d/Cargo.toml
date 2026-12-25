@@ -1,0 +1,23 @@
+[package]
+name = "rust3d"
+description = "An approachable 3D framework for Rust, inspired by three.js, that renders with or without a GPU"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# JSON scene files and machine-readable scene reports.
+json = ["rust3d-core/json"]
+# Show a scene in a window (`window::run`).
+window = ["dep:winit"]
+
+[dependencies]
+rust3d-core.workspace = true
+rust3d-render.workspace = true
+thiserror.workspace = true
+winit = { workspace = true, optional = true }
+
+[lints]
+workspace = true

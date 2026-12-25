@@ -1,0 +1,21 @@
+[package]
+name = "rust3d-cli"
+description = "Render, inspect, validate and compare rust3d scenes from the command line"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rust3d"
+path = "src/main.rs"
+# Shares its name with the library, whose documentation is the interesting one.
+doc = false
+
+[dependencies]
+clap.workspace = true
+rust3d = { workspace = true, features = ["json"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true
