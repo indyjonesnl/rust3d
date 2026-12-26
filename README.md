@@ -73,8 +73,8 @@ Only Linux on x86-64 has been tested so far.
 | `cargo run --example snapshot -- out` | A staircase made by code, with a picture and a description of it |
 | `cargo run --example procedural_geometry` | Terrain from a function, with transparent water |
 
-The same programs run in browsers with WebGPU. This makes a page with all example scenes, to turn
-with the mouse (needs `rustup target add wasm32-unknown-unknown`; see [browsers](docs/browsers.md)):
+The same programs run in browsers with WebGPU: **[look around in the example
+scenes](https://indyjonesnl.github.io/rust3d/)**. To make that page yourself (needs `rustup target add wasm32-unknown-unknown`; see [browsers](docs/browsers.md)):
 
 ```console
 $ scripts/web.sh scenes

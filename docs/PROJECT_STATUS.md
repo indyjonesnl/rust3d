@@ -68,7 +68,7 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 
 ## Next tasks
 
-1. **Browsers, continued**: look at it on real screens, host the page, touch input.
+1. **Browsers, continued**: other systems and browsers, touch input.
 2. **Environment maps and tone mapping**: metal looks dark, and many glTF models are metal.
 3. **Raycasting**: belongs in core and needs no GPU.
 4. **Animation**, first of transforms, then skins; glTF files have both.

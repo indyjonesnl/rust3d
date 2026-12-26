@@ -12,6 +12,8 @@ python3 -m http.server --directory out/web/scenes
 Then open <http://localhost:8000>: all example scenes, to turn with the mouse. `scripts/web.sh rotating_cube` does
 the same for that example. The first run builds `wasm-bindgen`, in the version that `Cargo.lock` asks for, inside `target/`.
 
+CI publishes the same page at <https://indyjonesnl.github.io/rust3d/> after every push to `main` that passes.
+
 ## What is different
 
 | | |
