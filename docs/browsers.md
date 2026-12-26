@@ -25,10 +25,19 @@ the same for that example. The first run builds `wasm-bindgen`, in the version t
 
 ## Tested
 
-Chrome 158 on Linux with an NVIDIA GPU, without a visible window: `rotating_cube` and the castle, models and textures
-scenes, with a simulated mouse and a resized page. The pictures were read from the texture that the program draws to,
-because Chrome could not show WebGPU in its own screenshots on that machine, not even for a page without rust3d.
-**Not tested**: seeing it on a real screen, other browsers, other systems, phones.
+On one Linux laptop with an Intel and an NVIDIA GPU, with a simulated mouse:
+
+- **Firefox 162** (snap, Wayland), with `dom.webgpu.enabled` switched on: the castle and models scenes, in screenshots of the page.
+- **Chrome 158**, without a visible window: `rotating_cube` and the castle, models and textures scenes. The pictures were read
+  from the texture that the program draws to, because Chrome's own screenshots showed no WebGPU there, not even for a page without rust3d.
+
+**Not tested**: other browsers, other systems, phones.
+
+## Which GPU
+
+In browsers, rust3d does not ask for the fast GPU, unlike elsewhere; the browser chooses. On the laptop above, asking for it
+made all of Firefox crash within seconds, also from a page without rust3d. Firefox then draws on one GPU and shows the
+page with the other, and sharing frames between them appears to fail.
 
 SwiftShader, which Chrome uses for WebGPU without a GPU if told to, shows colours too dark. It does not convert to
 sRGB when it resolves multisampling into an sRGB view of a canvas; a page without rust3d has the same problem.

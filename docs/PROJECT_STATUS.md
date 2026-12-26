@@ -32,12 +32,12 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 | `rotating_cube` | X11 (through Xwayland): two screenshots show it turning. Wayland: ran without errors, picture not captured |
 | `rust3d view` | Virtual X11 display with a simulated mouse: turning, zooming, reloading, and surviving a broken file. CI opens a window for 5 frames |
 | GitHub Actions | Passes; the pictures drawn there match the approved ones exactly |
-| Browsers | Chrome with WebGPU on NVIDIA, with a simulated mouse; pictures read from the texture drawn to, not from a screen. CI only compiles |
+| Browsers | Firefox (page screenshots) and Chrome (texture drawn to), with a simulated mouse; see [browsers.md](browsers.md#tested). CI only compiles |
 | No GPU at all | `scripts/ci.sh` in a clean Ubuntu 24.04 container without `/dev/dri` |
 | That CI notices mistakes | Mirroring shadow lookups in the shader made `scripts/ci.sh` fail on all five scenes |
 | Minimum Rust version | `cargo +1.98 check` |
 
-**Not tested**: Windows, macOS, browsers other than Chrome, aarch64, resizing a window by hand.
+**Not tested**: Windows, macOS, browsers other than Chrome and Firefox, aarch64, resizing a window by hand.
 
 ## Known issues
 
@@ -61,6 +61,7 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 
 - NVIDIA's Vulkan driver (580.196.11, with loader 1.3.275) crashes if two threads open it at once. `adapter.rs` holds a lock; `tests/threads.rs` checks it.
 - The `gltf` crate panics on some invalid files even though it validates. `check` in `rust3d-assets/src/gltf.rs` finds those first.
+- Asking for the high-performance GPU crashes Firefox on a laptop with two GPUs, so in browsers rust3d leaves the choice to the browser.
 - SwiftShader does not encode sRGB when it resolves multisampling into an sRGB view of a canvas, so browsers without a GPU show dark colours.
 - winit counts simulated wheel clicks (`xdotool click 4`) twice on X11. Its source treats real wheels differently.
 - Drivers agree closely, but not exactly. A tolerance of 8/255 on 0.2% of pixels is ample.

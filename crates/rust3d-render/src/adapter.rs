@@ -150,7 +150,13 @@ async fn find(
     let matches: Box<dyn Fn(&wgpu::AdapterInfo) -> bool> = match preference {
         AdapterPreference::Auto => {
             let options = wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
+                // Browsers know best which GPU they can show pictures from. Asking for
+                // the fast one crashes Firefox on some laptops with two.
+                power_preference: if cfg!(target_family = "wasm") {
+                    wgpu::PowerPreference::None
+                } else {
+                    wgpu::PowerPreference::HighPerformance
+                },
                 compatible_surface: surface,
                 ..Default::default()
             };
