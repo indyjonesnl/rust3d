@@ -13,6 +13,7 @@ mod color;
 mod geometry;
 mod light;
 mod material;
+mod orbit;
 #[cfg(feature = "json")]
 pub mod report;
 mod scene;
@@ -29,6 +30,7 @@ pub use geometry::{
 pub use glam as math;
 pub use light::{AmbientLight, DirectionalLight, Light, PointLight};
 pub use material::{BasicMaterial, Material, StandardMaterial};
+pub use orbit::OrbitControls;
 pub use scene::{
     IntoObject, Mesh, Object3D, ObjectId, ObjectKind, Scene, SceneError, Traverse, Visit,
 };

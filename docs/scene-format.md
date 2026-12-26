@@ -107,6 +107,7 @@ makes shadows coarser.
 | `render SCENE -o PNG` | driver used and warnings | it failed |
 | `inspect SCENE` | the report below | the scene is invalid |
 | `diff A B` | how many pixels differ and by how much | they differ more than allowed |
+| `view SCENE` | nothing until its window closes; reloads the file when it changes | it failed to start |
 | `gallery DIR -o DIR` | what became of each scene, and writes `index.html` | with `--expected DIR`, a picture is not as approved; always, a scene failed |
 | `adapters` | graphics drivers | there are none |
 

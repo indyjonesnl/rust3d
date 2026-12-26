@@ -19,10 +19,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - name: Install a software Vulkan driver
+      - name: Install a software Vulkan driver and a virtual display
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers
+          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers \
+            xvfb xauth libx11-6 libx11-xcb1 libxcursor1 libxi6 libxkbcommon-x11-0
       - run: scripts/ci.sh
       - name: Keep the pictures
         if: always()

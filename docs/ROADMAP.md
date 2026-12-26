@@ -14,10 +14,11 @@ Done: shadows for one directional light; a gallery with approved pictures.
 - glTF and GLB import (meshes, materials, hierarchy)
 - Tone mapping, as a choice
 
-## 0.3: interaction
+## 0.3: interaction (in progress)
+
+Done: orbit controls, and `rust3d view`, which follows changes to a scene file.
 
 - Raycasting and picking
-- Orbit controls
 - Browsers through WebAssembly, WebGPU first
 
 ## 0.4: motion and scale

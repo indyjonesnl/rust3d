@@ -16,10 +16,44 @@ pub trait Camera {
     /// Matches the projection to an output `width / height`.
     fn set_aspect(&mut self, aspect: f32);
 
+    /// Makes what is at `target` appear larger (`factor` below 1) or smaller, by
+    /// moving closer or away.
+    fn zoom(&mut self, target: Vec3, factor: f32) {
+        let position = &mut self.transform_mut().position;
+        *position = target + (*position - target) * factor;
+    }
+
     /// World space to view space.
     fn view_matrix(&self) -> Mat4 {
         let t = self.transform();
         Mat4::from_rotation_translation(t.rotation, t.position).inverse()
+    }
+}
+
+/// Lets the kind of camera be chosen at run time.
+impl<C: Camera + ?Sized> Camera for Box<C> {
+    fn transform(&self) -> &Transform {
+        (**self).transform()
+    }
+
+    fn transform_mut(&mut self) -> &mut Transform {
+        (**self).transform_mut()
+    }
+
+    fn projection_matrix(&self) -> Mat4 {
+        (**self).projection_matrix()
+    }
+
+    fn set_aspect(&mut self, aspect: f32) {
+        (**self).set_aspect(aspect);
+    }
+
+    fn zoom(&mut self, target: Vec3, factor: f32) {
+        (**self).zoom(target, factor);
+    }
+
+    fn view_matrix(&self) -> Mat4 {
+        (**self).view_matrix()
     }
 }
 
@@ -146,6 +180,11 @@ impl Camera for OrthographicCamera {
 
     fn transform_mut(&mut self) -> &mut Transform {
         &mut self.transform
+    }
+
+    /// Changes the visible height: moving would make no difference.
+    fn zoom(&mut self, _target: Vec3, factor: f32) {
+        self.height *= factor;
     }
 
     fn projection_matrix(&self) -> Mat4 {

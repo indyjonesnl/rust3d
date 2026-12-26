@@ -2,12 +2,12 @@
 
 use std::{sync::Arc, time::Instant};
 
-use rust3d_core::{Camera, Scene};
+use rust3d_core::{Camera, OrbitControls, Scene, math::Vec2};
 use rust3d_render::Renderer;
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalSize},
-    event::WindowEvent,
+    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     window::{Window, WindowId},
 };
@@ -26,13 +26,92 @@ pub enum WindowError {
     Create(#[from] winit::error::OsError),
 }
 
-/// Timing for one frame, passed to the update function.
+/// What the mouse did since the previous frame.
+///
+/// Distances are fractions of the window's height, with X to the right and Y
+/// down.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Input {
+    /// Movement with the left button held.
+    pub left_drag: Vec2,
+    /// Movement with the right or middle button held.
+    pub right_drag: Vec2,
+    /// Notches the wheel was turned, away from the user if positive.
+    pub scroll: f32,
+}
+
+impl Input {
+    /// Lets the user look around: the left button turns, the right or middle
+    /// button moves and the wheel zooms.
+    pub fn orbit(&self, controls: &mut OrbitControls, camera: &mut dyn Camera) {
+        if self.left_drag != Vec2::ZERO {
+            controls.rotate(camera, self.left_drag.x, self.left_drag.y);
+        }
+        if self.right_drag != Vec2::ZERO {
+            controls.pan(camera, self.right_drag.x, self.right_drag.y);
+        }
+        if self.scroll != 0.0 {
+            controls.zoom(camera, 0.9_f32.powf(self.scroll));
+        }
+    }
+}
+
+/// Collects mouse events between frames.
+#[derive(Debug, Default)]
+struct Mouse {
+    position: Option<Vec2>,
+    left: bool,
+    right: bool,
+    middle: bool,
+    input: Input,
+}
+
+impl Mouse {
+    fn event(&mut self, event: &WindowEvent, height: u32) {
+        match *event {
+            WindowEvent::CursorMoved { position, .. } => {
+                let position = Vec2::new(position.x as f32, position.y as f32);
+                let moved = (position - self.position.unwrap_or(position)) / height.max(1) as f32;
+                self.position = Some(position);
+                if self.left {
+                    self.input.left_drag += moved;
+                }
+                if self.right || self.middle {
+                    self.input.right_drag += moved;
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let pressed = state == ElementState::Pressed;
+                match button {
+                    MouseButton::Left => self.left = pressed,
+                    MouseButton::Right => self.right = pressed,
+                    MouseButton::Middle => self.middle = pressed,
+                    _ => {}
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                self.input.scroll += match delta {
+                    MouseScrollDelta::LineDelta(_, lines) => lines,
+                    // Touchpads report pixels; this many feel like a notch.
+                    MouseScrollDelta::PixelDelta(pixels) => pixels.y as f32 / 40.0,
+                };
+            }
+            // A button released elsewhere is not reported.
+            WindowEvent::Focused(false) => *self = Self::default(),
+            _ => {}
+        }
+    }
+}
+
+/// Timing and input for one frame, passed to the update function.
 #[derive(Clone, Copy, Debug)]
 pub struct Frame {
     /// Seconds since the first frame.
     pub time: f32,
     /// Seconds since the previous frame.
     pub delta: f32,
+    /// What the mouse did.
+    pub input: Input,
     exit: bool,
 }
 
@@ -61,6 +140,18 @@ impl Frame {
 /// # Ok::<(), rust3d::Error>(())
 /// ```
 ///
+/// To let the user look around:
+///
+/// ```no_run
+/// # use rust3d::prelude::*;
+/// # let (scene, camera) = (Scene::new(), PerspectiveCamera::new(50.0, 1.0, 0.1, 100.0));
+/// let mut controls = OrbitControls::new(Vec3::ZERO);
+/// rust3d::window::run("Drag me", scene, camera, |_scene, camera, frame| {
+///     frame.input.orbit(&mut controls, camera);
+/// })?;
+/// # Ok::<(), rust3d::Error>(())
+/// ```
+///
 /// # Errors
 ///
 /// Fails if there is no display, or if drawing fails.
@@ -72,7 +163,16 @@ pub fn run<C: Camera>(
 ) -> Result<(), Error> {
     let event_loop = EventLoop::new().map_err(WindowError::from)?;
     event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App { title, scene, camera, update, view: None, clock: None, result: Ok(()) };
+    let mut app = App {
+        title,
+        scene,
+        camera,
+        update,
+        view: None,
+        mouse: Mouse::default(),
+        clock: None,
+        result: Ok(()),
+    };
     event_loop.run_app(&mut app).map_err(WindowError::from)?;
     app.result
 }
@@ -89,6 +189,7 @@ struct App<'a, C, U> {
     camera: C,
     update: U,
     view: Option<View>,
+    mouse: Mouse,
     /// Times of the first and the latest frame.
     clock: Option<(Instant, Instant)>,
     result: Result<(), Error>,
@@ -115,7 +216,8 @@ impl<C: Camera, U: FnMut(&mut Scene, &mut C, &mut Frame)> App<'_, C, U> {
             return Ok(());
         }
         renderer.resize(width, height)?;
-        self.camera.set_aspect(width as f32 / height as f32);
+        let aspect = width as f32 / height as f32;
+        self.camera.set_aspect(aspect);
 
         let now = Instant::now();
         let (first, previous) = self.clock.unwrap_or((now, now));
@@ -123,9 +225,12 @@ impl<C: Camera, U: FnMut(&mut Scene, &mut C, &mut Frame)> App<'_, C, U> {
         let mut frame = Frame {
             time: (now - first).as_secs_f32(),
             delta: (now - previous).as_secs_f32(),
+            input: std::mem::take(&mut self.mouse.input),
             exit: false,
         };
         (self.update)(&mut self.scene, &mut self.camera, &mut frame);
+        // Again, in case the camera was replaced.
+        self.camera.set_aspect(aspect);
         window.pre_present_notify();
         renderer.render(&self.scene, &self.camera)?;
         if frame.exit {
@@ -154,6 +259,9 @@ impl<C: Camera, U: FnMut(&mut Scene, &mut C, &mut Frame)> ApplicationHandler for
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if let Some(view) = &self.view {
+            self.mouse.event(&event, view.window.inner_size().height);
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::RedrawRequested => {
@@ -168,5 +276,50 @@ impl<C: Camera, U: FnMut(&mut Scene, &mut C, &mut Frame)> ApplicationHandler for
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winit::{dpi::PhysicalPosition, event::DeviceId};
+
+    fn moved(x: f64, y: f64) -> WindowEvent {
+        let position = PhysicalPosition::new(x, y);
+        WindowEvent::CursorMoved { device_id: DeviceId::dummy(), position }
+    }
+
+    fn button(button: MouseButton, state: ElementState) -> WindowEvent {
+        WindowEvent::MouseInput { device_id: DeviceId::dummy(), state, button }
+    }
+
+    #[test]
+    fn only_movement_with_a_button_held_is_a_drag() {
+        let mut mouse = Mouse::default();
+        for event in [
+            moved(100.0, 100.0),
+            moved(150.0, 100.0),
+            button(MouseButton::Left, ElementState::Pressed),
+            moved(170.0, 90.0),
+            moved(190.0, 80.0),
+            button(MouseButton::Left, ElementState::Released),
+            moved(0.0, 0.0),
+            button(MouseButton::Middle, ElementState::Pressed),
+            moved(0.0, 50.0),
+        ] {
+            mouse.event(&event, 200);
+        }
+        assert!(mouse.input.left_drag.abs_diff_eq(Vec2::new(0.2, -0.1), 1e-6));
+        assert!(mouse.input.right_drag.abs_diff_eq(Vec2::new(0.0, 0.25), 1e-6));
+    }
+
+    #[test]
+    fn losing_focus_ends_a_drag() {
+        let mut mouse = Mouse::default();
+        mouse.event(&button(MouseButton::Left, ElementState::Pressed), 200);
+        mouse.event(&WindowEvent::Focused(false), 200);
+        mouse.event(&moved(0.0, 0.0), 200);
+        mouse.event(&moved(99.0, 0.0), 200);
+        assert_eq!(mouse.input, Input::default());
     }
 }

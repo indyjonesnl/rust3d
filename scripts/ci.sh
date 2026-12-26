@@ -18,6 +18,15 @@ step cargo run --locked -p rust3d-cli -- gallery examples/scenes \
     --expected examples/expected --output out/gallery || gallery=$?
 
 step cargo test --workspace --all-features --locked
+
+# A window needs a display; servers can pretend to have one.
+if command -v xvfb-run >/dev/null; then
+    step env -u WAYLAND_DISPLAY xvfb-run -a cargo run --locked -p rust3d-cli -- \
+        view examples/scenes/castle.json --frames 5
+else
+    printf '\n== skipped: opening a window (xvfb-run is not installed)\n'
+fi
+
 RUSTDOCFLAGS="-D warnings" step cargo doc --workspace --all-features --no-deps --locked
 
 if [[ $gallery -ne 0 ]]; then

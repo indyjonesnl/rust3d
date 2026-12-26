@@ -5,6 +5,7 @@
 //! the arguments make no sense.
 
 mod gallery;
+mod view;
 
 use std::{
     error::Error,
@@ -50,6 +51,9 @@ enum Command {
         #[arg(long, default_value = "auto")]
         adapter: AdapterPreference,
     },
+    /// Show a scene file in a window and follow its changes. Drag with the left
+    /// button to turn, with the right one to move; use the wheel to zoom
+    View(view::View),
     /// Describe a scene: transforms, bounds, position on screen, likely mistakes
     Inspect {
         /// Scene file, or - for stdin
@@ -132,6 +136,7 @@ fn run(command: Command) -> Result<(bool, Value), Box<dyn Error>> {
                 }),
             )
         }
+        Command::View(args) => view::run(&args)?,
         Command::Inspect { scene, size } => {
             let (scene, camera) = load(&scene, &size)?;
             (true, serde_json::to_value(SceneReport::new(&scene, camera.as_ref()))?)

@@ -9,3 +9,6 @@ and windows, software rendering through Vulkan drivers, JSON scenes and the
 
 Then: shadows from a directional light, and `rust3d gallery`, which draws a directory of
 scenes, compares them with approved pictures and writes a page.
+
+Then: `OrbitControls`, mouse input in windows, and `rust3d view`, which shows a scene file
+and follows its changes.

@@ -76,6 +76,13 @@ $ cargo run -p rust3d-cli -- inspect examples/scenes/table.json
 $ cargo run -p rust3d-cli -- diff before.png after.png --threshold 8
 ```
 
+To look around in a scene, open it in a window. Drag to turn, drag with the right button to move, scroll to
+zoom. The window follows the file: save a change and it appears, while your viewpoint stays.
+
+```console
+$ cargo run --release -p rust3d-cli -- view examples/scenes/castle.json
+```
+
 To see all example scenes on one page, run `gallery` and open `out/gallery/index.html`:
 
 ```console
@@ -102,9 +109,9 @@ programs are in [docs/rendering-backends.md](docs/rendering-backends.md).
 
 | | |
 | --- | --- |
-| **Works, tested** | Scene graph; box, sphere, plane, cylinder, cone, torus and custom geometry; unlit and metallic-roughness materials; opacity; wireframe; ambient, directional and point lights; shadows from one directional light; perspective and orthographic cameras; offscreen rendering; PNG; JSON scenes; scene reports; image comparison; gallery page |
-| **Experimental** | Windows (tested by hand on Linux only); VROOOM, which is weeks old |
-| **Planned, not started** | Textures, glTF, picking, orbit controls, animation, instancing, environment maps, browsers. See the [roadmap](docs/ROADMAP.md) |
+| **Works, tested** | Scene graph; box, sphere, plane, cylinder, cone, torus and custom geometry; unlit and metallic-roughness materials; opacity; wireframe; ambient, directional and point lights; shadows from one directional light; perspective and orthographic cameras; offscreen rendering; PNG; JSON scenes; scene reports; image comparison; gallery page; orbit controls |
+| **Experimental** | Windows and `rust3d view` (tested on Linux only); VROOOM, which is weeks old |
+| **Planned, not started** | Textures, glTF, picking, animation, instancing, environment maps, browsers. See the [roadmap](docs/ROADMAP.md) |
 
 Known limitations: at most 16 directional and point lights, of which one directional light can cast
 shadows, no tone mapping

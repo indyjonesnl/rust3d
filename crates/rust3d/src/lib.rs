@@ -46,8 +46,8 @@ pub mod prelude {
     pub use rust3d_core::{
         AmbientLight, BasicMaterial, BoxGeometry, BufferGeometry, Camera, Color, ConeGeometry,
         CylinderGeometry, DirectionalLight, Geometry, IntoObject, Mesh, Object3D, ObjectId,
-        OrthographicCamera, PerspectiveCamera, PlaneGeometry, PointLight, Scene, SphereGeometry,
-        StandardMaterial, TorusGeometry, Transform, math::Vec3,
+        OrbitControls, OrthographicCamera, PerspectiveCamera, PlaneGeometry, PointLight, Scene,
+        SphereGeometry, StandardMaterial, TorusGeometry, Transform, math::Vec3,
     };
     pub use rust3d_render::{AdapterPreference, Image, Renderer};
 }

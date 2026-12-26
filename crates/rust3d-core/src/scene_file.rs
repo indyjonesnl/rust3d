@@ -39,7 +39,7 @@ pub struct SceneFile {
 }
 
 /// A camera. The aspect ratio comes from the output size.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CameraSpec {
     /// See [`PerspectiveCamera`].
@@ -75,6 +75,17 @@ pub enum CameraSpec {
         #[serde(default)]
         look_at: [f32; 3],
     },
+}
+
+impl CameraSpec {
+    /// The point in the centre of the view.
+    pub fn look_at(&self) -> Vec3 {
+        match *self {
+            Self::Perspective { look_at, .. } | Self::Orthographic { look_at, .. } => {
+                look_at.into()
+            }
+        }
+    }
 }
 
 /// One object: a mesh, a light, or (with neither) a group.

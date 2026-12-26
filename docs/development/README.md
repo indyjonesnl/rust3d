@@ -48,7 +48,8 @@ To add a scene, put it in `examples/scenes` and do the same.
 
 ## Continuous integration
 
-`scripts/ci.sh` runs every check, on the CPU. `.github/workflows/ci.yml` only installs a driver, calls that script and
+`scripts/ci.sh` runs every check, on the CPU. If `xvfb-run` is installed it also opens a window on a virtual
+display; otherwise it says that it skipped that. `.github/workflows/ci.yml` only installs a driver and a virtual display, calls that script and
 keeps the gallery as a downloadable artifact, also when a check fails.
 
 The script has been run in a clean Ubuntu 24.04 container without a GPU, where it takes about a minute and a half

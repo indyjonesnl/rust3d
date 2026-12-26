@@ -16,7 +16,7 @@
 
 | Crate | Responsibility | Must not |
 | --- | --- | --- |
-| `rust3d-core` | Scene graph, geometry, materials, lights, cameras, colours. With `json`: scene files and reports | Know about GPUs, windows or files |
+| `rust3d-core` | Scene graph, geometry, materials, lights, cameras, orbit arithmetic, colours. With `json`: scene files and reports | Know about GPUs, windows or files |
 | `rust3d-render` | Selecting a driver, drawing a `Scene` with a `Camera`, reading pixels, PNG, image comparison | Change the scene |
 | `rust3d` | What applications depend on: re-exports, `Error`, `window::run` | Contain logic of its own beyond the window loop |
 | `rust3d-cli` | The `rust3d` command | Do anything the libraries cannot |

@@ -1,7 +1,7 @@
 # Project status
 
-Last updated: 2026-12-25. Milestone 0.1 of the [roadmap](ROADMAP.md) is complete, 0.2 is in
-progress. Hosted in a private GitHub repository; no crates published.
+Last updated: 2026-12-26. Milestone 0.1 of the [roadmap](ROADMAP.md) is complete, 0.2 is in
+progress. Hosted on GitHub; no crates published.
 
 ## Implemented
 
@@ -13,6 +13,7 @@ progress. Hosted in a private GitHub repository; no crates published.
 - **Rendering**: offscreen and in windows, 4x multisampling, choice of driver, PNG, image comparison
 - **For agents**: JSON scenes, validation, reports, the `rust3d` command
 - **Gallery**: `rust3d gallery` draws all scenes, compares them with approved pictures and writes a page; five example scenes
+- **Looking around**: `OrbitControls`, mouse input, and `rust3d view`, which follows changes to a scene file
 
 Experimental: windows, and rendering on VROOOM.
 
@@ -23,6 +24,7 @@ Experimental: windows, and rendering on VROOOM.
 | All tests, with all features | lavapipe, VROOOM `cf2c4ab`, NVIDIA RTX 5070, Intel integrated; Linux x86-64 |
 | Pictures looked at by eye | All scenes in `examples/scenes`; `lighting`, `procedural_geometry`, `headless` |
 | `rotating_cube` | X11 (through Xwayland): two screenshots show it turning. Wayland: ran without errors, picture not captured |
+| `rust3d view` | Virtual X11 display with a simulated mouse: turning, zooming, reloading, and surviving a broken file. CI opens a window for 5 frames |
 | GitHub Actions | Passes; the pictures drawn there match the approved ones exactly |
 | No GPU at all | `scripts/ci.sh` in a clean Ubuntu 24.04 container without `/dev/dri` |
 | That CI notices mistakes | Mirroring shadow lookups in the shader made `scripts/ci.sh` fail on all five scenes |
@@ -39,7 +41,7 @@ Experimental: windows, and rendering on VROOOM.
 - Every object is drawn, even out of view, with one draw call each.
 - Wireframe lines are one pixel wide.
 - `out-of-view` uses bounding boxes, so an object just outside a corner may go unreported.
-- The code of conduct and security policy need a contact address before publication.
+- The code of conduct has no contact address yet.
 
 ## Failed experiments
 
@@ -49,14 +51,16 @@ Experimental: windows, and rendering on VROOOM.
 
 ## Discoveries
 
+- winit counts simulated wheel clicks (`xdotool click 4`) twice on X11. Its source treats real wheels differently.
 - Drivers agree closely, but not exactly. A tolerance of 8/255 on 0.2% of pixels is ample.
 
 ## Next tasks
 
 1. **Textures** (core type, sRGB and linear, mipmaps, JSON): needed by glTF and most real scenes.
 2. **glTF import**, in a new `rust3d-assets` crate, tested with Khronos' sample models.
-3. **`rust3d view`**: a window that shows a scene file, reloads it when it changes, and can be orbited. Needs orbit controls.
-4. **Browser build**, so that the gallery can be interactive.
-5. **Raycasting**: belongs in core and needs no GPU.
+3. **Browser build**, so that the gallery can be interactive.
+4. **Raycasting**: belongs in core and needs no GPU.
+5. **Tone mapping**, so that bright areas do not clip.
 
-Before publishing: test Windows and macOS, add contact addresses.
+Before the repository becomes public: turn on private vulnerability reporting and add a contact to the code of
+conduct. Before publishing crates: test Windows and macOS.
