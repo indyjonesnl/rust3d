@@ -22,13 +22,14 @@
 //! }
 //! ```
 //!
-//! This crate re-exports the pieces: [`core`] is the scene, [`render`] draws it.
-//! Either can be used alone.
+//! This crate re-exports the pieces: [`core`] is the scene, [`render`] draws it,
+//! [`assets`] reads files. Each can be used alone.
 //!
 //! # Features
 //!
 //! - `window`: `window::run`, which shows a scene in a window.
 //! - `json`: scene files and reports, in [`core`].
+//! - `gltf`: glTF models, in [`assets`].
 
 /// Compiles the examples in the README.
 #[cfg(doctest)]
@@ -38,18 +39,23 @@ struct Readme;
 #[cfg(feature = "window")]
 pub mod window;
 
+pub use rust3d_assets as assets;
 pub use rust3d_core as core;
 pub use rust3d_render as render;
 
 /// Everything a typical program needs.
 pub mod prelude {
+    #[cfg(feature = "gltf")]
+    pub use rust3d_assets::Gltf;
+    pub use rust3d_assets::Image;
     pub use rust3d_core::{
-        AmbientLight, BasicMaterial, BoxGeometry, BufferGeometry, Camera, Color, ConeGeometry,
-        CylinderGeometry, DirectionalLight, Filter, Geometry, IntoObject, Mesh, Object3D, ObjectId,
-        OrbitControls, OrthographicCamera, PerspectiveCamera, PlaneGeometry, PointLight, Scene,
-        SphereGeometry, StandardMaterial, Texture, TorusGeometry, Transform, Wrap, math::Vec3,
+        AlphaMode, AmbientLight, BasicMaterial, BoxGeometry, BufferGeometry, Camera, Color,
+        ConeGeometry, CylinderGeometry, DirectionalLight, Filter, Geometry, IntoObject, Mesh,
+        Object3D, ObjectId, OrbitControls, OrthographicCamera, PerspectiveCamera, PlaneGeometry,
+        PointLight, Scene, SphereGeometry, StandardMaterial, Texture, TorusGeometry, Transform,
+        Wrap, math::Vec3,
     };
-    pub use rust3d_render::{AdapterPreference, Image, Renderer};
+    pub use rust3d_render::{AdapterPreference, Renderer};
 }
 
 /// Any error from this framework, so that programs can use `?` throughout.
@@ -61,7 +67,11 @@ pub enum Error {
     Render(#[from] rust3d_render::RenderError),
     /// Reading or writing an image failed.
     #[error(transparent)]
-    Image(#[from] rust3d_render::ImageError),
+    Image(#[from] rust3d_assets::ImageError),
+    /// A glTF model could not be used.
+    #[cfg(feature = "gltf")]
+    #[error(transparent)]
+    Gltf(#[from] rust3d_assets::GltfError),
     /// Vertex data was rejected.
     #[error(transparent)]
     Geometry(#[from] rust3d_core::GeometryError),

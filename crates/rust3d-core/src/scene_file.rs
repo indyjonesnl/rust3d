@@ -5,19 +5,16 @@
 //! the path to the offending field. The format is documented in
 //! `docs/scene-format.md`.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt::Display,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use glam::{EulerRot, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AmbientLight, BasicMaterial, BoxGeometry, BufferGeometry, Camera, Color, ConeGeometry,
-    CylinderGeometry, DirectionalLight, Filter, Geometry, Light, Material, Mesh, Object3D,
-    ObjectKind, OrthographicCamera, PerspectiveCamera, PlaneGeometry, PointLight, Scene,
-    SphereGeometry, StandardMaterial, Texture, TorusGeometry, Transform, Wrap,
+    AlphaMode, AmbientLight, BasicMaterial, BoxGeometry, BufferGeometry, Camera, Color,
+    ConeGeometry, CylinderGeometry, DirectionalLight, Filter, Geometry, Light, MapSlot, Material,
+    Mesh, Object3D, ObjectKind, OrthographicCamera, PerspectiveCamera, PlaneGeometry, PointLight,
+    Scene, SphereGeometry, StandardMaterial, Texture, TorusGeometry, Transform, Wrap,
 };
 
 /// The only format version there is so far.
@@ -93,7 +90,7 @@ impl CameraSpec {
     }
 }
 
-/// One object: a mesh, a light, or (with neither) a group.
+/// One object: a mesh, a light, a model, or (with none of these) a group.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObjectSpec {
@@ -121,6 +118,10 @@ pub struct ObjectSpec {
     /// Makes the object a light.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light: Option<LightSpec>,
+    /// Path of a glTF model, relative to the scene file. Its objects become
+    /// children of this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     /// Objects that move with this one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<ObjectSpec>,
@@ -190,6 +191,7 @@ pub enum GeometrySpec {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(missing_docs, reason = "fields mirror the material structs they build")]
+#[allow(clippy::large_enum_variant, reason = "there are few, and most are of the large kind")]
 pub enum MaterialSpec {
     /// See [`BasicMaterial`].
     Basic {
@@ -199,6 +201,8 @@ pub enum MaterialSpec {
         color_map: Option<TextureSpec>,
         #[serde(default = "defaults::one")]
         opacity: f32,
+        #[serde(default)]
+        alpha_mode: AlphaMode,
         #[serde(default)]
         wireframe: bool,
         #[serde(default)]
@@ -212,12 +216,26 @@ pub enum MaterialSpec {
         color_map: Option<TextureSpec>,
         #[serde(default = "defaults::one")]
         roughness: f32,
-        #[serde(default)]
-        metalness: f32,
-        #[serde(default)]
-        emissive: Color,
+        /// 0, or 1 if there is a `metallic_roughness_map`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metalness: Option<f32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metallic_roughness_map: Option<TextureSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        normal_map: Option<TextureSpec>,
+        #[serde(default = "defaults::one")]
+        normal_scale: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        occlusion_map: Option<TextureSpec>,
+        /// Black, or white if there is an `emissive_map`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        emissive: Option<Color>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        emissive_map: Option<TextureSpec>,
         #[serde(default = "defaults::one")]
         opacity: f32,
+        #[serde(default)]
+        alpha_mode: AlphaMode,
         #[serde(default)]
         wireframe: bool,
         #[serde(default)]
@@ -317,9 +335,15 @@ impl Default for MaterialSpec {
             color: Color::WHITE,
             color_map: None,
             roughness: 1.0,
-            metalness: 0.0,
-            emissive: Color::BLACK,
+            metalness: None,
+            metallic_roughness_map: None,
+            normal_map: None,
+            normal_scale: 1.0,
+            occlusion_map: None,
+            emissive: None,
+            emissive_map: None,
             opacity: 1.0,
+            alpha_mode: AlphaMode::Blend,
             wireframe: false,
             double_sided: false,
         }
@@ -359,14 +383,49 @@ pub enum SceneFileError {
     Invalid(Vec<Problem>),
 }
 
-/// Images by the path that scene files know them by, or why they are unusable.
-type Images = BTreeMap<String, Result<Texture, String>>;
+/// Gets the files that a scene file mentions. This crate does not read files, so
+/// it leaves that to others; `rust3d-assets` has an implementation.
+pub trait Loader {
+    /// Gets an image.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the reason if it cannot be used.
+    fn image(&mut self, path: &str) -> Result<Texture, String>;
+
+    /// Gets a model.
+    ///
+    /// # Errors
+    ///
+    /// Fails with the reason if it cannot be used.
+    fn model(&mut self, path: &str) -> Result<Scene, String>;
+}
+
+/// For files that should not mention others.
+struct NoLoader;
+
+impl Loader for NoLoader {
+    fn image(&mut self, _: &str) -> Result<Texture, String> {
+        Err("this program does not load images".to_owned())
+    }
+
+    fn model(&mut self, _: &str) -> Result<Scene, String> {
+        Err("this program does not load models".to_owned())
+    }
+}
+
+/// Files by the path that scene files know them by, or why they are unusable.
+#[derive(Default)]
+struct Files {
+    images: BTreeMap<String, Result<Texture, String>>,
+    models: BTreeMap<String, Result<Scene, String>>,
+}
 
 /// Collects problems along with where they were found.
 struct Checker<'a> {
     problems: Vec<Problem>,
-    /// Empty if images have not been loaded.
-    images: &'a Images,
+    /// Empty if nothing has been loaded.
+    files: &'a Files,
 }
 
 impl Checker<'_> {
@@ -471,6 +530,19 @@ impl Checker<'_> {
             | LightSpec::Point { intensity, .. }) = *light;
             self.not_negative(&format!("{path}.light"), "intensity", intensity);
         }
+        if let Some(model) = &object.model {
+            self.require(
+                object.mesh.is_none() && object.light.is_none(),
+                path,
+                "model",
+                "on its own object, not combined with mesh or light",
+                model,
+            );
+            if let Some(Err(error)) = self.files.models.get(model) {
+                let message = format!("cannot use {model:?}: {error}");
+                self.problems.push(Problem { path: format!("{path}.model"), message });
+            }
+        }
         for (i, child) in object.children.iter().enumerate() {
             self.object(&format!("{path}.children[{i}]"), child);
         }
@@ -523,15 +595,27 @@ impl Checker<'_> {
     }
 
     fn material(&mut self, path: &str, material: &MaterialSpec) {
-        if let Some(map) = material.color_map() {
-            self.texture(&format!("{path}.color_map"), map);
+        for (slot, map) in material.maps() {
+            self.texture(&format!("{path}.{}", slot.name()), map);
+        }
+        let (MaterialSpec::Basic { alpha_mode, .. } | MaterialSpec::Standard { alpha_mode, .. }) =
+            material;
+        if let AlphaMode::Cutoff(cutoff) = *alpha_mode {
+            self.unit(path, "alpha_mode.cutoff", cutoff);
         }
         match *material {
             MaterialSpec::Basic { opacity, .. } => self.unit(path, "opacity", opacity),
-            MaterialSpec::Standard { opacity, roughness, metalness, .. } => {
+            MaterialSpec::Standard { opacity, roughness, metalness, normal_scale, .. } => {
                 self.unit(path, "opacity", opacity);
                 self.unit(path, "roughness", roughness);
-                self.unit(path, "metalness", metalness);
+                self.unit(path, "metalness", metalness.unwrap_or(0.0));
+                self.require(
+                    normal_scale.is_finite(),
+                    path,
+                    "normal_scale",
+                    "finite",
+                    normal_scale,
+                );
             }
         }
     }
@@ -542,7 +626,7 @@ impl Checker<'_> {
         let mut problem = |path, message| self.problems.push(Problem { path, message });
         match (image, pixels) {
             (Some(image), None) => {
-                if let Some(Err(error)) = self.images.get(image) {
+                if let Some(Err(error)) = self.files.images.get(image) {
                     problem(format!("{path}.image"), format!("cannot use {image:?}: {error}"));
                 }
             }
@@ -568,14 +652,14 @@ impl SceneFile {
         Ok(serde_json::from_str(json)?)
     }
 
-    /// Every unusable value in the file; empty if it is valid. Images are not
+    /// Every unusable value in the file; empty if it is valid. Other files are not
     /// looked at; [`build_with`](Self::build_with) does that.
     pub fn problems(&self) -> Vec<Problem> {
-        self.check(&Images::new())
+        self.check(&Files::default())
     }
 
-    fn check(&self, images: &Images) -> Vec<Problem> {
-        let mut checker = Checker { problems: Vec::new(), images };
+    fn check(&self, files: &Files) -> Vec<Problem> {
+        let mut checker = Checker { problems: Vec::new(), files };
         if self.version != VERSION {
             checker.problems.push(Problem {
                 path: "version".to_owned(),
@@ -589,45 +673,52 @@ impl SceneFile {
         checker.problems
     }
 
-    /// The path of every image the file mentions, each once.
-    pub fn images(&self) -> BTreeSet<&str> {
-        let mut images = BTreeSet::new();
-        let mut pending: Vec<&ObjectSpec> = self.objects.iter().collect();
-        while let Some(object) = pending.pop() {
-            let map = object.mesh.as_ref().and_then(|mesh| mesh.material.color_map());
-            images.extend(map.and_then(|map| map.image.as_deref()));
-            pending.extend(&object.children);
-        }
+    /// The path of every image and model the file mentions, each once.
+    pub fn files(&self) -> BTreeSet<&str> {
+        let (mut images, models) = self.mentions();
+        images.extend(models);
         images
     }
 
-    /// Builds a scene without images, and its camera. The camera's aspect ratio
-    /// is 1 until [`Camera::set_aspect`] is called.
+    /// The images and the models that the file mentions.
+    fn mentions(&self) -> (BTreeSet<&str>, BTreeSet<&str>) {
+        let (mut images, mut models) = (BTreeSet::new(), BTreeSet::new());
+        let mut pending: Vec<&ObjectSpec> = self.objects.iter().collect();
+        while let Some(object) = pending.pop() {
+            let maps = object.mesh.iter().flat_map(|mesh| mesh.material.maps());
+            images.extend(maps.filter_map(|(_, map)| map.image.as_deref()));
+            models.extend(object.model.as_deref());
+            pending.extend(&object.children);
+        }
+        (images, models)
+    }
+
+    /// Builds a scene that needs no other files, and its camera. The camera's
+    /// aspect ratio is 1 until [`Camera::set_aspect`] is called.
     ///
     /// # Errors
     ///
     /// Fails with every problem found if any value is unusable, or if the file
-    /// mentions images; see [`build_with`](Self::build_with).
+    /// mentions others; see [`build_with`](Self::build_with).
     pub fn build(&self) -> Result<(Scene, Box<dyn Camera>), SceneFileError> {
-        self.build_with(|_| Err::<Texture, _>("this program does not load images"))
+        self.build_with(&mut NoLoader)
     }
 
-    /// As [`build`](Self::build), using `load` to get each image by its path. This
-    /// crate does not read files, so it leaves that to the caller.
+    /// As [`build`](Self::build), using `loader` to get images and models.
     ///
     /// # Errors
     ///
-    /// Fails with every problem found if any value or image is unusable.
-    pub fn build_with<E: Display>(
+    /// Fails with every problem found if any value or other file is unusable.
+    pub fn build_with(
         &self,
-        mut load: impl FnMut(&str) -> Result<Texture, E>,
+        loader: &mut impl Loader,
     ) -> Result<(Scene, Box<dyn Camera>), SceneFileError> {
-        let images: Images = self
-            .images()
-            .into_iter()
-            .map(|path| (path.to_owned(), load(path).map_err(|e| e.to_string())))
-            .collect();
-        let problems = self.check(&images);
+        let (images, models) = self.mentions();
+        let files = Files {
+            images: images.into_iter().map(|p| (p.to_owned(), loader.image(p))).collect(),
+            models: models.into_iter().map(|p| (p.to_owned(), loader.model(p))).collect(),
+        };
+        let problems = self.check(&files);
         if !problems.is_empty() {
             return Err(SceneFileError::Invalid(problems));
         }
@@ -635,11 +726,14 @@ impl SceneFile {
         scene.background = self.background;
         let mut pending: Vec<_> = self.objects.iter().rev().map(|o| (o, None)).collect();
         while let Some((spec, parent)) = pending.pop() {
-            let object = spec.object(&images)?;
+            let object = spec.object(&files)?;
             let id = match parent {
                 Some(parent) => scene.add_child(parent, object).expect("parents are added first"),
                 None => scene.add(object),
             };
+            if let Some(Ok(model)) = spec.model.as_ref().map(|path| &files.models[path]) {
+                scene.copy_below(id, model);
+            }
             pending.extend(spec.children.iter().rev().map(|child| (child, Some(id))));
         }
         Ok((scene, self.camera.build()))
@@ -668,14 +762,14 @@ impl CameraSpec {
 }
 
 impl ObjectSpec {
-    fn object(&self, images: &Images) -> Result<Object3D, SceneFileError> {
+    fn object(&self, files: &Files) -> Result<Object3D, SceneFileError> {
         let kind = match (&self.mesh, &self.light) {
             (Some(mesh), _) => {
                 let geometry = mesh.geometry.build().map_err(|error| {
                     let path = "mesh.geometry".to_owned();
                     SceneFileError::Invalid(vec![Problem { path, message: error.to_string() }])
                 })?;
-                ObjectKind::Mesh(Mesh::new(geometry, mesh.material.build(images)))
+                ObjectKind::Mesh(Mesh::new(geometry, mesh.material.build(files)))
             }
             (None, Some(light)) => ObjectKind::Light(light.build()),
             (None, None) => ObjectKind::Group,
@@ -728,46 +822,79 @@ impl GeometrySpec {
 }
 
 impl MaterialSpec {
-    fn color_map(&self) -> Option<&TextureSpec> {
-        let (Self::Basic { color_map, .. } | Self::Standard { color_map, .. }) = self;
-        color_map.as_ref()
+    fn map(&self, slot: MapSlot) -> Option<&TextureSpec> {
+        match (self, slot) {
+            (Self::Basic { color_map: map, .. }, MapSlot::Color)
+            | (Self::Standard { color_map: map, .. }, MapSlot::Color)
+            | (Self::Standard { metallic_roughness_map: map, .. }, MapSlot::MetallicRoughness)
+            | (Self::Standard { normal_map: map, .. }, MapSlot::Normal)
+            | (Self::Standard { occlusion_map: map, .. }, MapSlot::Occlusion)
+            | (Self::Standard { emissive_map: map, .. }, MapSlot::Emissive) => map.as_ref(),
+            (Self::Basic { .. }, _) => None,
+        }
+    }
+
+    fn maps(&self) -> impl Iterator<Item = (MapSlot, &TextureSpec)> {
+        MapSlot::ALL.into_iter().filter_map(|slot| Some((slot, self.map(slot)?)))
     }
 
     /// Only for checked files.
-    fn build(&self, images: &Images) -> Material {
-        let color_map = self.color_map().map(|map| map.build(images));
+    fn build(&self, files: &Files) -> Material {
+        let map = |slot| self.map(slot).map(|map| map.build(files));
         match *self {
-            Self::Basic { color, opacity, wireframe, double_sided, .. } => {
-                BasicMaterial { color, color_map, opacity, wireframe, double_sided }.into()
+            Self::Basic { color, opacity, alpha_mode, wireframe, double_sided, .. } => {
+                BasicMaterial {
+                    color,
+                    color_map: map(MapSlot::Color),
+                    opacity,
+                    alpha_mode,
+                    wireframe,
+                    double_sided,
+                }
+                .into()
             }
             Self::Standard {
                 color,
                 roughness,
                 metalness,
+                normal_scale,
                 emissive,
                 opacity,
+                alpha_mode,
                 wireframe,
                 double_sided,
                 ..
-            } => StandardMaterial {
-                color,
-                color_map,
-                roughness,
-                metalness,
-                emissive,
-                opacity,
-                wireframe,
-                double_sided,
+            } => {
+                let metallic_roughness_map = map(MapSlot::MetallicRoughness);
+                let emissive_map = map(MapSlot::Emissive);
+                let metal = if metallic_roughness_map.is_some() { 1.0 } else { 0.0 };
+                let glow = if emissive_map.is_some() { Color::WHITE } else { Color::BLACK };
+                StandardMaterial {
+                    color,
+                    color_map: map(MapSlot::Color),
+                    roughness,
+                    metalness: metalness.unwrap_or(metal),
+                    metallic_roughness_map,
+                    normal_map: map(MapSlot::Normal),
+                    normal_scale,
+                    occlusion_map: map(MapSlot::Occlusion),
+                    emissive: emissive.unwrap_or(glow),
+                    emissive_map,
+                    opacity,
+                    alpha_mode,
+                    wireframe,
+                    double_sided,
+                }
+                .into()
             }
-            .into(),
         }
     }
 }
 
 impl TextureSpec {
-    fn build(&self, images: &Images) -> Texture {
+    fn build(&self, files: &Files) -> Texture {
         let texture = match (&self.image, &self.pixels) {
-            (Some(image), _) => images[image].clone().expect("images were checked"),
+            (Some(image), _) => files.images[image].clone().expect("images were checked"),
             (None, pixels) => {
                 let rows = pixels.as_deref().unwrap_or_default();
                 let pixels: Vec<_> = rows
@@ -806,6 +933,21 @@ mod tests {
 
     const MINIMAL: &str =
         r#"{"version": 1, "camera": {"type": "perspective", "position": [0, 0, 5]}}"#;
+
+    /// Has any image but `gone.png`, and the model `duck.glb`.
+    struct TestLoader(Texture);
+
+    impl Loader for TestLoader {
+        fn image(&mut self, path: &str) -> Result<Texture, String> {
+            if path == "gone.png" { Err("no".to_owned()) } else { Ok(self.0.clone()) }
+        }
+
+        fn model(&mut self, path: &str) -> Result<Scene, String> {
+            let mut scene = Scene::new();
+            scene.add(Object3D { name: "beak".to_owned(), ..Object3D::group() });
+            if path == "duck.glb" { Ok(scene) } else { Err("no".to_owned()) }
+        }
+    }
 
     fn with_objects(objects: &str) -> SceneFile {
         let json = format!(
@@ -895,24 +1037,69 @@ mod tests {
             ]"##,
         );
         assert_eq!(file.problems(), []);
-        assert!(file.images().into_iter().eq(["wood.png"]));
+        assert!(file.files().into_iter().eq(["wood.png"]));
         let wood = Texture::new(1, 1, vec![[1, 2, 3, 4]]).unwrap();
-        let (scene, _) = file
-            .build_with(|path| {
-                assert_eq!(path, "wood.png");
-                Ok::<_, String>(wood.clone())
-            })
-            .unwrap();
-        let maps: Vec<&Texture> =
-            scene.traverse().filter_map(|v| v.object.mesh()?.material.color_map()).collect();
+        let mut loader = TestLoader(wood.clone());
+        let (scene, _) = file.build_with(&mut loader).unwrap();
+        let maps: Vec<&Texture> = scene
+            .traverse()
+            .filter_map(|v| v.object.mesh()?.material.map(MapSlot::Color))
+            .collect();
         assert_eq!((maps[0].data().width(), maps[0].data().height()), (2, 3));
         assert_eq!(maps[0].data().pixels()[2], [0, 0, 255, 255]);
         assert_eq!(maps[0].data().pixels()[5], [0x12, 0x34, 0x56, 255]);
         assert_eq!(
             (maps[0].repeat, maps[0].filter, maps[0].wrap),
-            ([2.0, 3.0], Filter::Nearest, Wrap::Clamp)
+            ([2.0, 3.0], Filter::Nearest, [Wrap::Clamp; 2])
         );
         assert_eq!(maps[1], &wood);
+    }
+
+    #[test]
+    fn models_become_children() {
+        let mut loader = TestLoader(Texture::new(1, 1, vec![[0; 4]]).unwrap());
+        let file = with_objects(
+            r#"[{"name": "a", "model": "duck.glb", "position": [1, 0, 0],
+                 "children": [{"name": "hat"}]}, {"name": "b", "model": "duck.glb"}]"#,
+        );
+        assert!(file.files().into_iter().eq(["duck.glb"]));
+        let (scene, _) = file.build_with(&mut loader).unwrap();
+        let names: Vec<_> = scene.traverse().map(|v| v.object.name.as_str()).collect();
+        assert_eq!(names, ["a", "beak", "hat", "b", "beak"]);
+
+        let file = with_objects(
+            r#"[{"model": "gone.glb"}, {"model": "duck.glb", "light": {"type": "point", "intensity": 1}}]"#,
+        );
+        let Err(SceneFileError::Invalid(problems)) = file.build_with(&mut loader) else {
+            panic!("must fail")
+        };
+        let paths: Vec<_> = problems.iter().map(|p| p.path.as_str()).collect();
+        assert_eq!(paths, ["objects[0].model", "objects[1].model"]);
+    }
+
+    #[test]
+    fn maps_make_their_factors_neutral_unless_given() {
+        let material = |fields: &str| {
+            let file = with_objects(&format!(
+                r##"[{{"mesh": {{"geometry": {{"type": "plane", "size": [1, 1]}},
+                    "material": {{"type": "standard", {fields}}}}}}}]"##
+            ));
+            let (scene, _) = file.build().unwrap();
+            let Material::Standard(m) = scene[scene.roots()[0]].mesh().unwrap().material.clone()
+            else {
+                panic!("not standard")
+            };
+            m
+        };
+        let map = r##"{"pixels": [["#fff"]]}"##;
+        let m = material(r#""alpha_mode": {"cutoff": 0.5}"#);
+        assert_eq!((m.metalness, m.emissive), (0.0, Color::BLACK));
+        assert_eq!(m.alpha_mode, AlphaMode::Cutoff(0.5));
+        let maps = format!(r#""metallic_roughness_map": {map}, "emissive_map": {map}"#);
+        let m = material(&maps);
+        assert_eq!((m.metalness, m.emissive), (1.0, Color::WHITE));
+        let m = material(&format!(r##"{maps}, "metalness": 0.25, "emissive": "#000""##));
+        assert_eq!((m.metalness, m.emissive), (0.25, Color::BLACK));
     }
 
     #[test]
@@ -932,9 +1119,8 @@ mod tests {
         ];
         let file = with_objects(&format!("[{}]", maps.map(mesh).join(",")));
         assert_eq!(file.problems().len(), 4);
-        let Err(SceneFileError::Invalid(problems)) = file.build_with(|path| {
-            if path == "a.png" { Ok(Texture::new(1, 1, vec![[0; 4]]).unwrap()) } else { Err("no") }
-        }) else {
+        let mut loader = TestLoader(Texture::new(1, 1, vec![[0; 4]]).unwrap());
+        let Err(SceneFileError::Invalid(problems)) = file.build_with(&mut loader) else {
             panic!("must fail")
         };
         let paths: Vec<_> = problems.iter().map(|p| p.path.as_str()).collect();

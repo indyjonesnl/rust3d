@@ -1,0 +1,273 @@
+//! Builds small glTF files by hand and checks what becomes of them.
+#![cfg(feature = "gltf")]
+#![allow(clippy::unwrap_used, reason = "tests should fail loudly")]
+
+use std::{f32::consts::FRAC_PI_2, io};
+
+use rust3d_assets::{Gltf, GltfError};
+use rust3d_core::{math::Vec3, *};
+
+/// Puts JSON and binary data into the `.glb` container.
+fn glb(json: &str, binary: &[u8]) -> Vec<u8> {
+    let mut json = json.as_bytes().to_vec();
+    json.resize(json.len().next_multiple_of(4), b' ');
+    let mut binary = binary.to_vec();
+    binary.resize(binary.len().next_multiple_of(4), 0);
+    let total = 12 + 8 + json.len() + 8 + binary.len();
+    let word = |n: usize| (n as u32).to_le_bytes();
+    let mut file = [&b"glTF"[..], &word(2), &word(total)].concat();
+    file.extend([&word(json.len())[..], b"JSON", &json].concat());
+    file.extend([&word(binary.len())[..], b"BIN\0", &binary].concat());
+    file
+}
+
+fn parse(file: &[u8]) -> Result<Gltf, GltfError> {
+    Gltf::parse(file, |name| Err(io::Error::other(format!("asked for {name}"))))
+}
+
+fn floats(values: &[f32]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+/// A square of two triangles from (0, 0) to (1, 1), with everything in one buffer:
+/// positions at byte 0, texture coordinates at 48, indices at 80. `fields` are
+/// added to the primitive, and `rest` to the file.
+fn square(fields: &str, rest: &str) -> Vec<u8> {
+    let positions = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0];
+    // glTF starts at the top left.
+    let uvs = [0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0];
+    let mut binary = [floats(&positions), floats(&uvs)].concat();
+    binary.extend([0u16, 1, 2, 0, 2, 3].iter().flat_map(|i| i.to_le_bytes()));
+    let json = format!(
+        r#"{{"asset": {{"version": "2.0"}}, "scene": 0, "scenes": [{{"nodes": [0]}}],
+        "nodes": [{{"name": "square", "mesh": 0}}],
+        "meshes": [{{"primitives": [{{"attributes": {{"POSITION": 0, "TEXCOORD_0": 1}}, "indices": 2{fields}}}]}}],
+        "buffers": [{{"byteLength": 92}}],
+        "bufferViews": [{{"buffer": 0, "byteLength": 48}}, {{"buffer": 0, "byteOffset": 48, "byteLength": 32}},
+                        {{"buffer": 0, "byteOffset": 80, "byteLength": 12}}],
+        "accessors": [
+            {{"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]}},
+            {{"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC2"}},
+            {{"bufferView": 2, "componentType": 5123, "count": 6, "type": "SCALAR"}}]{rest}}}"#
+    );
+    glb(&json, &binary)
+}
+
+fn first_mesh(gltf: &Gltf) -> &Mesh {
+    gltf.scene.traverse().find_map(|v| v.object.mesh()).unwrap()
+}
+
+fn standard(gltf: &Gltf) -> &StandardMaterial {
+    match &first_mesh(gltf).material {
+        Material::Standard(m) => m,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_square_arrives_intact() {
+    let model = parse(&square("", "")).unwrap();
+    assert_eq!(model.warnings, [""; 0]);
+    let mesh = first_mesh(&model);
+    // Without normals, faces are flat and share no vertices.
+    assert_eq!((mesh.geometry.positions().len(), mesh.geometry.triangle_count()), (6, 2));
+    assert!(mesh.geometry.normals().iter().all(|n| *n == [0.0, 0.0, 1.0]));
+    // Texture coordinates start at the bottom left here, so they equal the position.
+    for (p, uv) in mesh.geometry.positions().iter().zip(mesh.geometry.uvs()) {
+        assert_eq!([p[0], p[1]], *uv);
+    }
+    // The default material of the standard is metal.
+    assert_eq!((standard(&model).metalness, standard(&model).roughness), (1.0, 1.0));
+    assert_eq!(model.scene[model.scene.roots()[0]].name, "square");
+}
+
+#[test]
+fn nodes_keep_their_hierarchy_and_transforms() {
+    let json = r#"{"asset": {"version": "2.0"}, "extensionsUsed": ["KHR_lights_punctual"],
+        "extensions": {"KHR_lights_punctual": {"lights": [
+            {"type": "point", "intensity": 7, "color": [1, 0.5, 0]}, {"type": "spot", "spot": {}}]}},
+        "scenes": [{"nodes": [2, 0]}], "nodes": [
+        {"name": "arm", "translation": [1, 2, 3], "rotation": [0, 0, 0.70710678, 0.70710678], "children": [1]},
+        {"name": "hand", "matrix": [2,0,0,0, 0,2,0,0, 0,0,2,0, 5,0,0,1]},
+        {"name": "lamp", "extensions": {"KHR_lights_punctual": {"light": 0}}, "children": [3]},
+        {"name": "spot", "extensions": {"KHR_lights_punctual": {"light": 1}}}]}"#;
+    let model = parse(json.as_bytes()).unwrap();
+    let scene = &model.scene;
+    let names: Vec<_> = scene.traverse().map(|v| v.object.name.as_str()).collect();
+    assert_eq!(names, ["lamp", "spot", "arm", "hand"]);
+    let hand = scene.world_matrix(scene.find("hand").unwrap()).unwrap();
+    // A quarter turn about Z takes +X to +Y.
+    let expected = Vec3::new(1.0, 2.0 + 5.0 + 2.0, 3.0);
+    assert!(hand.transform_point3(Vec3::X).abs_diff_eq(expected, 1e-5));
+    let light = scene[scene.find("lamp").unwrap()].light().unwrap();
+    assert_eq!(light.color_and_intensity(), (Color::linear(1.0, 0.5, 0.0), 7.0));
+    assert_eq!(model.warnings, ["spotlights are left out"]);
+}
+
+#[test]
+fn materials_and_textures_are_translated() {
+    // A one-pixel PNG.
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let rest = format!(
+        r#", "images": [{{"uri": "{png}"}}], "samplers": [{{"magFilter": 9728, "wrapS": 33071, "wrapT": 33648}}],
+        "textures": [{{"source": 0, "sampler": 0}}, {{"source": 0}}],
+        "materials": [{{"alphaMode": "MASK", "alphaCutoff": 0.25, "doubleSided": true,
+            "emissiveFactor": [0.5, 0.25, 0], "extensions": {{"KHR_materials_emissive_strength": {{"emissiveStrength": 4}}}},
+            "normalTexture": {{"index": 1, "scale": 0.5}}, "pbrMetallicRoughness": {{
+                "baseColorFactor": [0.5, 0.25, 1, 0.75], "metallicFactor": 0.125, "roughnessFactor": 0.375,
+                "baseColorTexture": {{"index": 0}}}}}}]"#
+    );
+    let model = parse(&square(r#", "material": 0"#, &rest)).unwrap();
+    let m = standard(&model);
+    assert_eq!((m.color, m.opacity), (Color::linear(0.5, 0.25, 1.0), 0.75));
+    assert_eq!((m.metalness, m.roughness, m.normal_scale), (0.125, 0.375, 0.5));
+    assert_eq!(m.emissive, Color::linear(2.0, 1.0, 0.0));
+    assert_eq!((m.alpha_mode, m.double_sided), (AlphaMode::Cutoff(0.25), true));
+    let (color, normal) = (m.color_map.as_ref().unwrap(), m.normal_map.as_ref().unwrap());
+    assert_eq!((color.filter, color.wrap), (Filter::Nearest, [Wrap::Clamp, Wrap::Mirror]));
+    assert_eq!((normal.filter, normal.wrap), (Filter::Linear, [Wrap::Repeat; 2]));
+    assert!(std::sync::Arc::ptr_eq(color.data(), normal.data()), "one image, one copy");
+}
+
+#[test]
+fn texture_transforms_are_applied_to_coordinates() {
+    let transform = format!(
+        r#"{{"KHR_texture_transform": {{"offset": [0.5, 0.25], "rotation": {FRAC_PI_2}, "scale": [2, 3]}}}}"#
+    );
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let info = format!(r#"{{"index": 0, "extensions": {transform}}}"#);
+    for material in [
+        format!(r#"{{"occlusionTexture": {info}}}"#),
+        format!(r#"{{"normalTexture": {info}}}"#),
+        format!(r#"{{"emissiveTexture": {info}}}"#),
+        format!(r#"{{"pbrMetallicRoughness": {{"baseColorTexture": {info}}}}}"#),
+        format!(r#"{{"pbrMetallicRoughness": {{"metallicRoughnessTexture": {info}}}}}"#),
+    ] {
+        let rest = format!(
+            r#", "images": [{{"uri": "{png}"}}], "textures": [{{"source": 0}}], "materials": [{material}]"#
+        );
+        let model = parse(&square(r#", "material": 0"#, &rest)).unwrap();
+        let geometry = &first_mesh(&model).geometry;
+        // The corner at (1, 1) has glTF coordinates (1, 0). Scaled: (2, 0). Turned a
+        // quarter: (0, -2). Moved: (0.5, -1.75). From the bottom: (0.5, 2.75).
+        let at = geometry.positions().iter().position(|p| *p == [1.0, 1.0, 0.0]).unwrap();
+        let [u, v] = geometry.uvs()[at];
+        assert!((u - 0.5).abs() < 1e-5 && (v - 2.75).abs() < 1e-5, "{material}: {u}, {v}");
+    }
+}
+
+#[test]
+fn strips_and_fans_become_triangles_that_face_the_same_way() {
+    // The corners of the square in the order that each mode wants.
+    for (mode, order) in [(5, [0u16, 1, 3, 2]), (6, [0, 1, 2, 3])] {
+        let mut file = square(&format!(r#", "mode": {mode}"#), "");
+        let json = String::from_utf8_lossy(&file[20..]).replace("\"count\": 6", "\"count\": 4");
+        let end = json.find("BIN").unwrap() - 4;
+        let start = file.len() - 92;
+        let mut binary = file.split_off(start);
+        binary[80..88].copy_from_slice(&order.map(u16::to_le_bytes).concat());
+        let model = parse(&glb(json[..end].trim_end(), &binary)).unwrap();
+        let geometry = &first_mesh(&model).geometry;
+        assert_eq!(geometry.triangle_count(), 2, "mode {mode}");
+        assert!(geometry.normals().iter().all(|n| *n == [0.0, 0.0, 1.0]), "mode {mode}");
+    }
+}
+
+#[test]
+fn small_integers_and_sparse_changes_are_understood() {
+    // One triangle: positions as normalized bytes padded to 4, all zeros at first
+    // apart from the sparse changes: vertex 1 is (127, 0, 0), vertex 2 is (0, -127, 0).
+    let binary = [1u8, 2, 0, 0, 127, 0, 0, 0, 0, 129, 0, 0];
+    let json = r#"{"asset": {"version": "2.0"}, "extensionsUsed": ["KHR_mesh_quantization"],
+        "extensionsRequired": ["KHR_mesh_quantization"], "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}], "buffers": [{"byteLength": 12}],
+        "bufferViews": [{"buffer": 0, "byteLength": 2}, {"buffer": 0, "byteOffset": 4, "byteLength": 8, "byteStride": 4}],
+        "accessors": [{"componentType": 5120, "normalized": true, "count": 3, "type": "VEC3",
+            "min": [0, -1, 0], "max": [1, 0, 0], "sparse": {"count": 2,
+            "indices": {"bufferView": 0, "componentType": 5121}, "values": {"bufferView": 1}}}]}"#;
+    let model = parse(&glb(json, &binary)).unwrap();
+    let positions = first_mesh(&model).geometry.positions();
+    assert_eq!(positions, [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0]]);
+}
+
+#[test]
+fn other_files_are_asked_for_by_their_real_names() {
+    let json = r#"{"asset": {"version": "2.0"}, "buffers": [{"uri": "my%20data%C3%A9.bin", "byteLength": 4}]}"#;
+    let mut asked = Vec::new();
+    let result = Gltf::parse(json.as_bytes(), |name| {
+        asked.push(name.to_owned());
+        Ok(vec![0; 4])
+    });
+    assert_eq!(result.unwrap().warnings, ["the file contains no scene"]);
+    assert_eq!(asked, ["my dataé.bin"]);
+    let error = parse(json.as_bytes()).unwrap_err();
+    assert!(matches!(error, GltfError::Io { path, .. } if path == "my dataé.bin"));
+}
+
+#[test]
+fn unusable_files_are_explained() {
+    let message = |file: &[u8]| parse(file).unwrap_err().to_string();
+    let draco = r#", "extensionsRequired": ["KHR_draco_mesh_compression"]"#;
+    let error = message(&square("", draco));
+    assert!(error.contains("KHR_draco") && error.contains("without compression"), "{error}");
+
+    let whole = square("", "");
+    let changed = |from: &str, to: &str| {
+        assert_eq!(from.len(), to.len());
+        let at = whole.windows(from.len()).position(|w| w == from.as_bytes()).unwrap();
+        let mut file = whole.clone();
+        file[at..at + to.len()].copy_from_slice(to.as_bytes());
+        message(&file)
+    };
+    let error = changed(r#""byteLength": 92"#, r#""byteLength": 99"#);
+    assert!(error.contains("buffer 0 has 92 of 99 bytes"), "{error}");
+    let error = changed(r#""count": 6"#, r#""count": 9"#);
+    assert!(error.contains("reads past the end"), "{error}");
+    let error = changed(r#""POSITION": 0"#, r#""POSITION": 7"#);
+    assert!(error.contains("no accessor 7"), "{error}");
+    let image = square("", r#", "images": [{}]"#);
+    assert!(message(&image).contains("image 0 has no data"));
+    let mut short = whole.clone();
+    short[8..12].copy_from_slice(&3u32.to_le_bytes());
+    assert!(message(&short).contains("shorter than its header"));
+
+    let cycle = r#"{"asset": {"version": "2.0"}, "scenes": [{"nodes": [0]}],
+        "nodes": [{"children": [1]}, {"children": [0]}]}"#;
+    assert!(message(cycle.as_bytes()).contains("node 0 is in more than one place"));
+    assert!(message(b"hello").contains("not a valid glTF file"));
+}
+
+#[test]
+fn damage_never_causes_a_panic() {
+    // Something of everything that is read.
+    let rest = r#", "images": [{"bufferView": 0}, {"uri": "data:image/png;base64,iVBORw0KGgo="}],
+        "samplers": [{"wrapS": 33071}], "textures": [{"source": 0, "sampler": 0}, {"source": 1}],
+        "extensionsUsed": ["KHR_lights_punctual"], "extensions": {"KHR_lights_punctual": {"lights": [
+            {"type": "spot", "spot": {}}, {"type": "point"}]}},
+        "materials": [{"alphaMode": "MASK", "pbrMetallicRoughness": {"metallicFactor": 0.5}},
+            {"normalTexture": {"index": 1}, "occlusionTexture": {"index": 0}}]"#;
+    let whole = square(r#", "material": 0"#, rest);
+    for length in 0..whole.len() {
+        let _ = parse(&whole[..length]);
+    }
+    // A simple generator, so that every run does the same.
+    let mut state = 1u32;
+    let mut random = |below: usize| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 8) as usize % below
+    };
+    let (mut good, mut bad) = (0, 0);
+    for _ in 0..20_000 {
+        let mut file = whole.clone();
+        for _ in 0..=random(3) {
+            let at = random(file.len());
+            // Mostly digits, because those keep the JSON readable.
+            file[at] = if random(4) == 0 { random(256) as u8 } else { b'0' + random(10) as u8 };
+        }
+        match parse(&file) {
+            Ok(_) => good += 1,
+            Err(_) => bad += 1,
+        }
+    }
+    assert!(good > 1000 && bad > 1000, "{good} good, {bad} bad: this tests little");
+}

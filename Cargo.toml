@@ -11,12 +11,23 @@ license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 rust3d = { path = "crates/rust3d", version = "0.1.0" }
+rust3d-assets = { path = "crates/rust3d-assets", version = "0.1.0" }
 rust3d-core = { path = "crates/rust3d-core", version = "0.1.0" }
 rust3d-render = { path = "crates/rust3d-render", version = "0.1.0" }
 
+base64 = "0.23"
 bytemuck = "1.25"
 clap = { version = "4.5", features = ["derive"] }
 glam = "0.34"
+# Without its importer: that brings the whole `image` crate, and its reader of
+# vertices panics on damaged files.
+gltf = { version = "1.4", default-features = false, features = [
+    "extensions",
+    "names",
+    "KHR_lights_punctual",
+    "KHR_materials_emissive_strength",
+    "KHR_materials_unlit",
+] }
 log = "0.4"
 png = "0.18"
 pollster = "1.0"
@@ -33,6 +44,7 @@ wgpu = { version = "31.0", default-features = false, features = [
     "dx12",
 ] }
 winit = "0.30"
+zune-jpeg = "0.5"
 
 [workspace.lints.rust]
 missing_docs = "warn"

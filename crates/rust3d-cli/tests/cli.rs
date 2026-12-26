@@ -81,7 +81,7 @@ fn gallery_reports_what_changed_and_carries_on_after_errors() {
     fs::write(scenes.join("b.json"), "{").unwrap();
     assert_eq!(run(&[]), (false, "different failed".to_owned()));
     // Every pixel changed, so all are marked.
-    let marked = Image::load_png(output.join("a.diff.png")).unwrap();
+    let marked = Image::load(output.join("a.diff.png")).unwrap();
     assert!(marked.pixels().iter().all(|p| *p == [255, 0, 0, 255]));
     let page = fs::read_to_string(output.join("index.html")).unwrap();
     assert!(page.contains("2 need attention") && page.contains("a.expected.png"));
@@ -110,7 +110,7 @@ fn inspect_agrees_with_the_picture() {
     let report = json(&rust3d(&["inspect", scene]));
     assert_eq!(report["objects"][1]["path"], "#0/box");
 
-    let image = Image::load_png(picture).unwrap();
+    let image = Image::load(picture).unwrap();
     let (width, height) = (image.width(), image.height());
     let drawn: Vec<(u32, u32)> = (0..height)
         .flat_map(|y| (0..width).map(move |x| (x, y)))
@@ -179,9 +179,57 @@ fn images_are_found_beside_the_scene() {
     assert!(rust3d(&["validate", scene]).status.success());
     let picture = temporary("poster-drawn.png");
     assert!(rust3d(&["render", scene, "-o", picture.to_str().unwrap()]).status.success());
-    assert_eq!(Image::load_png(picture).unwrap().pixel(600, 300), Some(blue));
+    assert_eq!(Image::load(picture).unwrap().pixel(600, 300), Some(blue));
     let report = json(&rust3d(&["inspect", scene]));
-    assert_eq!(report["objects"][0]["mesh"]["color_map"]["width"], 1);
+    assert_eq!(report["objects"][0]["mesh"]["maps"][0]["width"], 1);
+}
+
+/// One triangle that is 200 units wide, to see that the camera adapts.
+const TRIANGLE: &str = r#"{"asset": {"version": "2.0"}, "scenes": [{"nodes": [0]}],
+    "nodes": [{"name": "triangle", "mesh": 0}], "materials": [{"extensions": {"KHR_materials_unlit": {}},
+        "pbrMetallicRoughness": {"baseColorFactor": [1, 0, 0, 1]}}],
+    "extensionsUsed": ["KHR_materials_unlit"],
+    "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "material": 0}]}],
+    "buffers": [{"byteLength": 36, "uri": "triangle.bin"}], "bufferViews": [{"buffer": 0, "byteLength": 36}],
+    "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+        "min": [-100, -100, 0], "max": [100, 100, 0]}]}"#;
+
+#[test]
+fn models_can_be_shown_alone_and_in_scenes() {
+    let directory = temporary("models");
+    let _ = fs::remove_dir_all(&directory);
+    fs::create_dir_all(&directory).unwrap();
+    let path = |name: &str| directory.join(name).to_str().unwrap().to_owned();
+    let (model, scene, picture) = (path("triangle.gltf"), path("scene.json"), path("out.png"));
+    fs::write(&model, TRIANGLE).unwrap();
+    fs::write(
+        &scene,
+        r#"{"version": 1, "camera": {"type": "orthographic", "height": 1, "position": [0, 0, 5]},
+        "objects": [{"name": "sign", "model": "triangle.gltf"}]}"#,
+    )
+    .unwrap();
+
+    // Without its vertices, the model is of no use.
+    for (file, place) in [(&model, Value::Null), (&scene, "objects[0].model".into())] {
+        let output = rust3d(&["validate", file]);
+        let problem = &json(&output)["problems"][0];
+        assert_eq!((output.status.code(), &problem["path"]), (Some(1), &place));
+        assert!(problem["message"].as_str().unwrap().contains("triangle.bin"), "{problem}");
+    }
+
+    let corners = [[-100.0f32, -100.0, 0.0], [100.0, -100.0, 0.0], [0.0, 100.0, 0.0]];
+    let bytes: Vec<u8> = corners.iter().flatten().flat_map(|v| v.to_le_bytes()).collect();
+    fs::write(path("triangle.bin"), bytes).unwrap();
+    for (file, name) in [(&model, "triangle"), (&scene, "sign/triangle")] {
+        assert!(rust3d(&["validate", file]).status.success());
+        assert!(rust3d(&["render", file, "-o", &picture]).status.success());
+        // The middle of the view is inside the triangle in both cases.
+        assert_eq!(Image::load(&picture).unwrap().pixel(640, 360), Some([255, 0, 0, 255]));
+        let report = json(&rust3d(&["inspect", file]));
+        let objects = report["objects"].as_array().unwrap();
+        assert!(objects.iter().any(|o| o["path"] == name), "{report:#}");
+        assert_eq!(report["warnings"], serde_json::json!([]));
+    }
 }
 
 #[test]

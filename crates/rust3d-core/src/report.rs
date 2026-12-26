@@ -8,7 +8,7 @@ use glam::{Mat4, Vec3, Vec4};
 use serde::Serialize;
 
 use crate::{
-    Aabb, Camera, Color, Filter, Light, Material, ObjectKind, Scene, Texture, Visit, Wrap,
+    Aabb, Camera, Color, Filter, Light, MapSlot, Material, ObjectKind, Scene, Texture, Visit, Wrap,
 };
 
 /// A scene as seen by one camera. Serialises to JSON.
@@ -107,9 +107,9 @@ pub struct MeshReport {
     pub material: &'static str,
     /// Base colour.
     pub color: Color,
-    /// Image on the surface.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub color_map: Option<TextureReport>,
+    /// Images on the surface.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub maps: Vec<TextureReport>,
     /// Opacity.
     pub opacity: f32,
     /// World-space bounds.
@@ -122,6 +122,8 @@ pub struct MeshReport {
 /// A texture.
 #[derive(Clone, Debug, Serialize)]
 pub struct TextureReport {
+    /// What it is used for, e.g. `color_map`.
+    pub slot: &'static str,
     /// Width in pixels.
     pub width: u32,
     /// Height in pixels.
@@ -133,13 +135,14 @@ pub struct TextureReport {
     /// See [`Texture::filter`].
     pub filter: Filter,
     /// See [`Texture::wrap`].
-    pub wrap: Wrap,
+    pub wrap: [Wrap; 2],
 }
 
-impl From<&Texture> for TextureReport {
-    fn from(texture: &Texture) -> Self {
+impl TextureReport {
+    fn new((slot, texture): (MapSlot, &Texture)) -> Self {
         let data = texture.data();
         Self {
+            slot: slot.name(),
             width: data.width(),
             height: data.height(),
             opaque: data.is_opaque(),
@@ -208,7 +211,6 @@ impl SceneReport {
             objects: Vec::with_capacity(scene.len()),
             warnings: Vec::new(),
         };
-        let mut world_bounds: Option<Aabb> = None;
         let mut any_light = false;
         let mut any_lit = false;
         let mut path: Vec<String> = Vec::new();
@@ -239,7 +241,6 @@ impl SceneReport {
                     let screen = screen_rect(mesh.geometry.bounds(), clip_from_world * visit.world);
                     if visit.visible {
                         report.totals.triangles += mesh.geometry.triangle_count();
-                        world_bounds = Some(world_bounds.map_or(bounds, |b| b.union(&bounds)));
                         any_lit |= matches!(mesh.material, Material::Standard(_));
                         if screen.is_none() {
                             warn(
@@ -250,7 +251,7 @@ impl SceneReport {
                     }
                     let uvs = mesh.geometry.uvs();
                     if visit.visible
-                        && mesh.material.color_map().is_some()
+                        && mesh.material.maps().next().is_some()
                         && uvs.iter().all(|uv| *uv == uvs[0])
                     {
                         warn(
@@ -269,7 +270,7 @@ impl SceneReport {
                             Material::Standard(_) => "standard",
                         },
                         color: mesh.material.color(),
-                        color_map: mesh.material.color_map().map(Into::into),
+                        maps: mesh.material.maps().map(TextureReport::new).collect(),
                         opacity: mesh.material.opacity(),
                         world_bounds: bounds.into(),
                         screen,
@@ -307,7 +308,7 @@ impl SceneReport {
                 light: light_report,
             });
         }
-        report.bounds = world_bounds.map(Into::into);
+        report.bounds = scene.bounds().map(Into::into);
         if any_lit && !any_light {
             report.warnings.push(Warning {
                 code: "no-light",

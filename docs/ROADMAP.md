@@ -8,11 +8,11 @@ See [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
 ## 0.2: scenes worth looking at (in progress)
 
-Done: shadows for one directional light; a gallery with approved pictures; colour textures.
+Done: shadows for one directional light; a gallery with approved pictures; textures for all properties of a standard
+material, from PNG and JPEG; alpha cutoff; glTF import (meshes, materials, hierarchy, lights).
 
-- glTF and GLB import (meshes, materials, hierarchy), and the textures it needs: roughness and metalness, normals,
-  emission; JPEG; alpha cutoff
 - Tone mapping, as a choice
+- Environment maps, because metal looks dark without something to reflect, and many models are metal
 
 ## 0.3: interaction (in progress)
 
@@ -28,7 +28,7 @@ Done: orbit controls, and `rust3d view`, which follows changes to a scene file.
 
 ## Later
 
-Spotlights and other shadows, environment maps, physical material extensions, custom shaders, post-processing, particles,
+Spotlights and other shadows, vertex colours, compressed glTF, physical material extensions, custom shaders, post-processing, particles,
 transform controls. Physics as an example of integration rather than a feature.
 
 ## Not planned

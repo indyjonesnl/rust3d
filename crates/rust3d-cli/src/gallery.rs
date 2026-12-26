@@ -9,17 +9,17 @@ use std::{
 };
 
 use clap::Args;
-use rust3d::{
-    core::{report::SceneReport, scene_file::SceneFile},
-    render::{AdapterPreference, Image, Renderer},
-};
+use rust3d::render::{AdapterPreference, Image, Renderer};
 use serde_json::{Value, json};
 
-use crate::Size;
+use crate::{
+    Size,
+    open::{Opened, is_model},
+};
 
 #[derive(Args)]
 pub struct Gallery {
-    /// Directory with scene files (*.json)
+    /// Directory with scene files (*.json) and glTF models
     scenes: PathBuf,
     /// Directory for the pictures and index.html
     #[arg(short, long)]
@@ -66,10 +66,10 @@ pub fn run(args: &Gallery) -> Result<(bool, Value), Box<dyn Error>> {
         .map_err(|e| format!("cannot read {}: {e}", args.scenes.display()))?
         .map(|entry| entry.map(|e| e.path()))
         .collect::<Result<_, _>>()?;
-    scenes.retain(|path| path.extension().is_some_and(|e| e == "json"));
+    scenes.retain(|path| is_model(path) || path.extension().is_some_and(|e| e == "json"));
     scenes.sort();
     if scenes.is_empty() {
-        return Err(format!("no *.json files in {}", args.scenes.display()).into());
+        return Err(format!("no scenes or models in {}", args.scenes.display()).into());
     }
     fs::create_dir_all(&args.output)?;
     if let (true, Some(expected)) = (args.update, &args.expected) {
@@ -116,9 +116,7 @@ fn process(
     path: &Path,
     name: &str,
 ) -> Result<Entry, Box<dyn Error>> {
-    let file = SceneFile::parse(&fs::read_to_string(path)?)?;
-    let (scene, mut camera) = crate::build(path, &file)?;
-    camera.set_aspect(args.size.width as f32 / args.size.height as f32);
+    let Opened { scene, camera, warnings, .. } = crate::load(path, &args.size)?;
     let image = renderer.render_image(&scene, camera.as_ref())?;
     let file = format!("{name}.png");
     image.save_png(args.output.join(&file))?;
@@ -144,7 +142,7 @@ fn process(
             } else if !approved.exists() {
                 ("new", "there is no approved picture yet; approve with --update".to_owned())
             } else {
-                let approved = Image::load_png(&approved)?;
+                let approved = Image::load(&approved)?;
                 let diff = image.diff(&approved, args.threshold).ok_or_else(|| {
                     format!("the approved picture is {}x{}", approved.width(), approved.height())
                 })?;
@@ -160,7 +158,7 @@ fn process(
         }
     };
 
-    let report = SceneReport::new(&scene, camera.as_ref());
+    let report = crate::report(&scene, camera.as_ref(), warnings);
     Ok(Entry {
         name: name.to_owned(),
         status,

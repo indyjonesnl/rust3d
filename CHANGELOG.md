@@ -14,4 +14,11 @@ Then: `OrbitControls`, mouse input in windows, and `rust3d view`, which shows a 
 and follows its changes.
 
 Then: colour textures (`color_map`) from PNG files or pixels, in Rust and JSON. Materials are
-no longer `Copy`. `Image::load_png` also reads grey images.
+no longer `Copy`.
+
+Then: glTF models, in the new `rust3d-assets` crate, in JSON scenes (`model`) and in every
+command. For them: roughness, metalness, normal, occlusion and emission maps, alpha cutoff,
+mirrored textures, `Scene::add_scene` and `Scene::bounds`. `Image` moved to `rust3d-assets`;
+`Image::load` reads PNG and JPEG and replaces `load_png`. `SceneFile::build_with` takes a
+`Loader`. In reports, `maps` replaces `color_map`. Fixed: a crash with NVIDIA's driver when
+several threads created renderers at once.

@@ -9,8 +9,8 @@ license.workspace = true
 [dependencies]
 bytemuck.workspace = true
 log.workspace = true
-png.workspace = true
 pollster.workspace = true
+rust3d-assets.workspace = true
 rust3d-core.workspace = true
 thiserror.workspace = true
 wgpu.workspace = true

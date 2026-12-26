@@ -30,8 +30,8 @@ pub struct Texture {
     pub repeat: [f32; 2],
     /// How colours between pixels are chosen.
     pub filter: Filter,
-    /// What is outside the image.
-    pub wrap: Wrap,
+    /// What is outside the image: across and up.
+    pub wrap: [Wrap; 2],
 }
 
 /// How a texture looks when it is larger on screen than in memory. Seen from
@@ -53,6 +53,8 @@ pub enum Wrap {
     /// The image again. Opposite edges blend into each other.
     #[default]
     Repeat,
+    /// The image again, but every other copy mirrored, so that edges meet.
+    Mirror,
     /// The nearest edge of the image.
     Clamp,
 }
@@ -118,7 +120,7 @@ impl Texture {
             data: Arc::new(TextureData { width, height, pixels, opaque }),
             repeat: [1.0; 2],
             filter: Filter::default(),
-            wrap: Wrap::default(),
+            wrap: [Wrap::default(); 2],
         })
     }
 
@@ -134,9 +136,9 @@ impl Texture {
         self
     }
 
-    /// Sets what is outside the image.
+    /// Sets what is outside the image, in both directions.
     pub fn wrap(mut self, wrap: Wrap) -> Self {
-        self.wrap = wrap;
+        self.wrap = [wrap; 2];
         self
     }
 

@@ -14,7 +14,7 @@ doc = false
 
 [dependencies]
 clap.workspace = true
-rust3d = { workspace = true, features = ["json", "window"] }
+rust3d = { workspace = true, features = ["gltf", "json", "window"] }
 serde_json.workspace = true
 
 [lints]

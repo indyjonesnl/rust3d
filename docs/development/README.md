@@ -22,6 +22,7 @@ since silently skipped tests prove nothing.
 - **Core** (`rust3d-core`): mathematics and data. Solids are checked against their analytic volume, which also
   proves that they are closed and wound outwards.
 - **Pixels** (`rust3d-render/tests/render.rs`): small scenes whose pixels are compared to values derived by hand.
+- **Files** (`rust3d-assets/tests/gltf.rs`): small models written by hand, and damaged ones, which must not cause panics.
 - **Command** (`rust3d-cli/tests/cli.rs`): runs the program. Includes the approved pictures below, and a check that the
   report and the renderer agree about where things are on screen.
 
@@ -38,7 +39,8 @@ cargo run -p rust3d-cli -- gallery examples/scenes -o out/gallery \
     --expected examples/expected --adapter software --update
 ```
 
-To add a scene, put it in `examples/scenes` and do the same.
+To add a scene, put it in `examples/scenes` and do the same. The model in `models.json` is written by
+`scripts/make-rocket.py`.
 
 ## Conventions
 

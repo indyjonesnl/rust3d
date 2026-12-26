@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "background": "#8fb4d8",
+  "camera": { "type": "perspective", "fov": 40, "position": [5.5, 3.2, 8.5], "look_at": [0, 1.9, 0] },
+  "objects": [
+    { "name": "sky", "light": { "type": "ambient", "color": "#cfe0ff", "intensity": 0.9 } },
+    {
+      "name": "sun",
+      "light": { "type": "directional", "color": "#fff1dc", "intensity": 3.2, "cast_shadow": true },
+      "position": [5, 8, 7],
+      "look_at": [0, 0, 0]
+    },
+    { "name": "rocket", "model": "models/rocket.glb", "position": [0, 0.3, 0] },
+    {
+      "name": "small rocket",
+      "model": "models/rocket.glb",
+      "position": [-2.6, 0, 1.2],
+      "rotation": [0, 30, 0],
+      "scale": [0.5, 0.5, 0.5]
+    },
+    {
+      "name": "fallen rocket",
+      "model": "models/rocket.glb",
+      "position": [3.2, 0.3, 1.6],
+      "rotation": [90, 0, 60],
+      "scale": [0.4, 0.4, 0.4]
+    },
+    {
+      "name": "pad",
+      "mesh": {
+        "geometry": { "type": "cylinder", "radius_top": 1.5, "radius_bottom": 1.7, "height": 0.3, "segments": 8 },
+        "material": { "type": "standard", "color": "#8a8f98", "roughness": 0.8 }
+      },
+      "position": [0, 0.15, 0]
+    },
+    {
+      "name": "ground",
+      "mesh": {
+        "geometry": { "type": "plane", "size": [16, 16] },
+        "material": { "type": "standard", "color": "#b98f62", "roughness": 0.95 }
+      },
+      "rotation": [-90, 0, 0]
+    }
+  ]
+}

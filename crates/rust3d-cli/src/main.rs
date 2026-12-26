@@ -5,6 +5,7 @@
 //! the arguments make no sense.
 
 mod gallery;
+mod open;
 mod view;
 
 use std::{
@@ -17,13 +18,15 @@ use std::{
 use clap::{Args, Parser, Subcommand};
 use rust3d::{
     core::{
-        Camera, Scene, Texture,
-        report::SceneReport,
-        scene_file::{SceneFile, SceneFileError},
+        Camera, Scene,
+        report::{SceneReport, Warning},
+        scene_file::SceneFileError,
     },
     render::{AdapterPreference, Image, Renderer, list_adapters},
 };
 use serde_json::{Value, json};
+
+use crate::open::{Opened, is_model, open};
 
 /// Render, inspect, validate and compare 3D scenes. No window or GPU needed.
 #[derive(Parser)]
@@ -35,9 +38,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Render a scene file to a PNG
+    /// Render a scene file or glTF model to a PNG
     Render {
-        /// Scene file, or - for stdin
+        /// Scene file (- for stdin), or glTF model
         scene: PathBuf,
         /// PNG to write
         #[arg(short, long)]
@@ -51,19 +54,19 @@ enum Command {
         #[arg(long, default_value = "auto")]
         adapter: AdapterPreference,
     },
-    /// Show a scene file in a window and follow its changes. Drag with the left
+    /// Show a scene file or glTF model in a window and follow its changes. Drag with the left
     /// button to turn, with the right one to move; use the wheel to zoom
     View(view::View),
     /// Describe a scene: transforms, bounds, position on screen, likely mistakes
     Inspect {
-        /// Scene file, or - for stdin
+        /// Scene file (- for stdin), or glTF model
         scene: PathBuf,
         #[command(flatten)]
         size: Size,
     },
     /// Check a scene file and list every problem
     Validate {
-        /// Scene file, or - for stdin
+        /// Scene file (- for stdin), or glTF model
         scene: PathBuf,
     },
     /// Compare two PNGs; exits with 1 if they differ too much
@@ -115,13 +118,13 @@ fn main() -> ExitCode {
 fn run(command: Command) -> Result<(bool, Value), Box<dyn Error>> {
     Ok(match command {
         Command::Render { scene, output, size, samples, adapter } => {
-            let (scene, camera) = load(&scene, &size)?;
+            let Opened { scene, camera, warnings, .. } = load(&scene, &size)?;
             let mut renderer = Renderer::builder(size.width, size.height)
                 .samples(samples)
                 .adapter(adapter)
                 .build()?;
             renderer.render_image(&scene, camera.as_ref())?.save_png(&output)?;
-            let warnings = SceneReport::new(&scene, camera.as_ref()).warnings;
+            let warnings = report(&scene, camera.as_ref(), warnings).warnings;
             let adapter = renderer.adapter();
             (
                 true,
@@ -138,24 +141,24 @@ fn run(command: Command) -> Result<(bool, Value), Box<dyn Error>> {
         }
         Command::View(args) => view::run(&args)?,
         Command::Inspect { scene, size } => {
-            let (scene, camera) = load(&scene, &size)?;
-            (true, serde_json::to_value(SceneReport::new(&scene, camera.as_ref()))?)
+            let Opened { scene, camera, warnings, .. } = load(&scene, &size)?;
+            (true, serde_json::to_value(report(&scene, camera.as_ref(), warnings))?)
         }
         Command::Validate { scene } => {
-            let built = SceneFile::parse(&read(&scene)?).and_then(|file| build(&scene, &file));
-            let problems = match built {
+            let problems = match open(&scene, &mut Vec::new()) {
                 Ok(_) => json!([]),
-                Err(SceneFileError::Invalid(problems)) => serde_json::to_value(problems)?,
-                Err(SceneFileError::Parse(e)) => {
-                    json!([{ "path": null, "message": e.to_string() }])
-                }
-                Err(other) => return Err(other.into()),
+                Err(error) => match error.downcast_ref::<SceneFileError>() {
+                    Some(SceneFileError::Invalid(problems)) => serde_json::to_value(problems)?,
+                    Some(SceneFileError::Parse(_)) => problem(&error),
+                    _ if is_model(&scene) && scene.exists() => problem(&error),
+                    _ => return Err(error),
+                },
             };
             let valid = problems.as_array().is_some_and(Vec::is_empty);
             (valid, json!({ "valid": valid, "problems": problems }))
         }
         Command::Diff { a, b, threshold, max_fraction } => {
-            let (a, b) = (Image::load_png(a)?, Image::load_png(b)?);
+            let (a, b) = (Image::load(a)?, Image::load(b)?);
             let Some(diff) = a.diff(&b, threshold) else {
                 return Err(format!(
                     "images differ in size: {}x{} and {}x{}",
@@ -209,24 +212,23 @@ fn read(path: &Path) -> Result<String, Box<dyn Error>> {
     Ok(text)
 }
 
-/// A scene and the camera to view it with.
-type Shown = (Scene, Box<dyn Camera>);
-
-/// Builds the scene in a file, along with its images.
-fn build(path: &Path, file: &SceneFile) -> Result<Shown, SceneFileError> {
-    file.build_with(|image| Image::load_png(beside(path, image)).map(Texture::from))
+/// Something wrong with a file as a whole.
+fn problem(error: &dyn std::fmt::Display) -> Value {
+    json!([{ "path": null, "message": error.to_string() }])
 }
 
-/// Where an image is that a scene file mentions.
-fn beside(scene: &Path, image: &str) -> PathBuf {
-    scene.parent().unwrap_or(Path::new("")).join(image)
+/// Describes a scene, with what was noticed while loading it.
+fn report(scene: &Scene, camera: &dyn Camera, warnings: Vec<Warning>) -> SceneReport {
+    let mut report = SceneReport::new(scene, camera);
+    report.warnings.extend(warnings);
+    report
 }
 
-fn load(path: &Path, size: &Size) -> Result<Shown, Box<dyn Error>> {
+fn load(path: &Path, size: &Size) -> Result<Opened, Box<dyn Error>> {
     if size.width == 0 || size.height == 0 {
         return Err("width and height must be at least 1".into());
     }
-    let (scene, mut camera) = build(path, &SceneFile::parse(&read(path)?)?)?;
-    camera.set_aspect(size.width as f32 / size.height as f32);
-    Ok((scene, camera))
+    let mut opened = open(path, &mut Vec::new())?;
+    opened.camera.set_aspect(size.width as f32 / size.height as f32);
+    Ok(opened)
 }

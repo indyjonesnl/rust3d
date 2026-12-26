@@ -1,10 +1,14 @@
 use std::{
     fs::File,
-    io::{BufReader, BufWriter},
+    io::{BufWriter, Cursor},
     path::Path,
 };
 
 use rust3d_core::Texture;
+use zune_jpeg::{
+    JpegDecoder,
+    zune_core::{colorspace::ColorSpace, options::DecoderOptions},
+};
 
 /// An 8-bit sRGB image with alpha, stored row by row from the top left.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,16 +18,22 @@ pub struct Image {
     pixels: Vec<[u8; 4]>,
 }
 
-/// Reading or writing a PNG failed.
+/// Reading or writing an image failed.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ImageError {
     /// The file could not be opened or created.
     #[error("cannot open image: {0}")]
     Io(#[from] std::io::Error),
-    /// The file is not a readable PNG.
+    /// The file is a damaged PNG.
     #[error("cannot read PNG: {0}")]
     Decode(#[from] png::DecodingError),
+    /// The file is a damaged JPEG.
+    #[error("cannot read JPEG: {0}")]
+    Jpeg(#[from] zune_jpeg::errors::DecodeErrors),
+    /// The file is something else.
+    #[error("neither a PNG nor a JPEG")]
+    Unknown,
     /// Writing failed.
     #[error("cannot write PNG: {0}")]
     Encode(#[from] png::EncodingError),
@@ -112,13 +122,33 @@ impl Image {
         Ok(())
     }
 
-    /// Reads a PNG of any kind. 16-bit channels are reduced to 8 bits.
+    /// Reads a PNG or JPEG file; the contents decide which.
     ///
     /// # Errors
     ///
-    /// Fails if the file cannot be read or is not a PNG.
-    pub fn load_png(path: impl AsRef<Path>) -> Result<Self, ImageError> {
-        let mut decoder = png::Decoder::new(BufReader::new(File::open(path)?));
+    /// Fails if the file cannot be read or is not an image of either kind.
+    pub fn load(path: impl AsRef<Path>) -> Result<Self, ImageError> {
+        Self::decode(&std::fs::read(path)?)
+    }
+
+    /// Decodes the contents of a PNG or JPEG file. Channels of 16 bits are
+    /// reduced to 8.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the data is not an image of either kind.
+    pub fn decode(data: &[u8]) -> Result<Self, ImageError> {
+        if data.starts_with(b"\x89PNG") {
+            Self::decode_png(data)
+        } else if data.starts_with(b"\xff\xd8\xff") {
+            Self::decode_jpeg(data)
+        } else {
+            Err(ImageError::Unknown)
+        }
+    }
+
+    fn decode_png(data: &[u8]) -> Result<Self, ImageError> {
+        let mut decoder = png::Decoder::new(Cursor::new(data));
         decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
         let mut reader = decoder.read_info()?;
         let mut data = vec![0; reader.output_buffer_size().unwrap_or(0)];
@@ -137,9 +167,18 @@ impl Image {
         };
         Ok(Self { width: info.width, height: info.height, pixels })
     }
+
+    fn decode_jpeg(data: &[u8]) -> Result<Self, ImageError> {
+        let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
+        let mut decoder = JpegDecoder::new_with_options(Cursor::new(data), options);
+        let data = decoder.decode()?;
+        let pixels = data.as_chunks().0.iter().map(|&[r, g, b]| [r, g, b, 255]).collect();
+        let size = decoder.info().map_or((0, 0), |i| (i.width.into(), i.height.into()));
+        Self::from_pixels(size.0, size.1, pixels).ok_or(ImageError::Unknown)
+    }
 }
 
-/// So that materials accept images: `.color_map(Image::load_png("wood.png")?)`.
+/// So that materials accept images: `.color_map(Image::load("wood.png")?)`.
 impl From<Image> for Texture {
     fn from(image: Image) -> Self {
         Self::new(image.width, image.height, image.pixels).expect("images are never empty")
@@ -166,7 +205,7 @@ mod tests {
         let image = Image::from_pixels(2, 1, vec![[1, 2, 3, 255], [4, 5, 6, 7]]).unwrap();
         let path = std::env::temp_dir().join(format!("rust3d-image-{}.png", std::process::id()));
         image.save_png(&path).unwrap();
-        let loaded = Image::load_png(&path);
+        let loaded = Image::load(&path);
         std::fs::remove_file(&path).unwrap();
         assert_eq!(loaded.unwrap(), image);
     }
@@ -181,13 +220,33 @@ mod tests {
             encoder.set_depth(png::BitDepth::Eight);
             encoder.set_palette(vec![1, 2, 3, 4, 5, 6]);
             encoder.write_header().unwrap().write_image_data(data).unwrap();
-            let loaded = Image::load_png(&path);
+            let loaded = Image::load(&path);
             std::fs::remove_file(&path).unwrap();
             loaded.unwrap().pixels()[0]
         };
         assert_eq!(load(png::ColorType::Grayscale, &[7]), [7, 7, 7, 255]);
         assert_eq!(load(png::ColorType::GrayscaleAlpha, &[7, 8]), [7, 7, 7, 8]);
         assert_eq!(load(png::ColorType::Indexed, &[1]), [4, 5, 6, 255]);
+    }
+
+    #[test]
+    fn jpegs_are_recognised_by_their_contents() {
+        // Written by libjpeg at quality 100: 16 x 8, left half red, right half blue.
+        let image = Image::decode(include_bytes!("../tests/red-blue.jpg")).unwrap();
+        assert_eq!((image.width(), image.height()), (16, 8));
+        for (x, expected) in [(2, [255, 0, 0, 255]), (13, [0, 0, 255, 255])] {
+            let actual = image.pixel(x, 4).unwrap();
+            assert!(actual.iter().zip(expected).all(|(a, e)| a.abs_diff(e) < 4), "{actual:?}");
+        }
+    }
+
+    #[test]
+    fn damaged_and_foreign_files_are_errors() {
+        let jpeg = include_bytes!("../tests/red-blue.jpg");
+        assert!(matches!(Image::decode(b"GIF89a"), Err(ImageError::Unknown)));
+        assert!(matches!(Image::decode(b""), Err(ImageError::Unknown)));
+        assert!(matches!(Image::decode(&jpeg[..20]), Err(ImageError::Jpeg(_))));
+        assert!(matches!(Image::decode(b"\x89PNG\r\n\x1a\n"), Err(ImageError::Decode(_))));
     }
 
     #[test]

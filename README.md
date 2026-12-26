@@ -45,7 +45,11 @@ fn main() -> rust3d::Result<()> {
 ```
 
 To put an image on a surface:
-`StandardMaterial::new().color_map(Image::load_png("wood.png")?)`.
+`StandardMaterial::new().color_map(Image::load("wood.png")?)`.
+
+To use a glTF model, enable the `gltf` feature:
+`let duck = scene.add_scene(&Gltf::load("duck.glb")?.scene);`. It returns the id of a
+group, so `scene[duck].transform` moves the whole model.
 
 To animate, keep the id that `scene.add` returns and change the object through
 it: `scene[cube].transform.rotate_y(0.01)`.
@@ -86,6 +90,12 @@ zoom. The window follows the file: save a change and it appears, while your view
 $ cargo run --release -p rust3d-cli -- view examples/scenes/castle.json
 ```
 
+All of these also accept a glTF model instead of a scene, and choose a camera and lights for it:
+
+```console
+$ cargo run --release -p rust3d-cli -- view my-model.glb
+```
+
 To see all example scenes on one page, run `gallery` and open `out/gallery/index.html`:
 
 ```console
@@ -112,14 +122,15 @@ programs are in [docs/rendering-backends.md](docs/rendering-backends.md).
 
 | | |
 | --- | --- |
-| **Works, tested** | Scene graph; box, sphere, plane, cylinder, cone, torus and custom geometry; unlit and metallic-roughness materials; colour textures from PNG or code; opacity; wireframe; ambient, directional and point lights; shadows from one directional light; perspective and orthographic cameras; offscreen rendering; PNG; JSON scenes; scene reports; image comparison; gallery page; orbit controls |
+| **Works, tested** | Scene graph; box, sphere, plane, cylinder, cone, torus and custom geometry; unlit and metallic-roughness materials; textures from PNG, JPEG or code for colour, roughness, metalness, normals, occlusion and emission; opacity and alpha cutoff; glTF models without animation; wireframe; ambient, directional and point lights; shadows from one directional light; perspective and orthographic cameras; offscreen rendering; PNG; JSON scenes; scene reports; image comparison; gallery page; orbit controls |
 | **Experimental** | Windows and `rust3d view` (tested on Linux only); VROOOM, which is weeks old |
-| **Planned, not started** | glTF, normal and roughness textures, picking, animation, instancing, environment maps, browsers. See the [roadmap](docs/ROADMAP.md) |
+| **Planned, not started** | Picking, animation, skins, spotlights, instancing, environment maps, browsers. See the [roadmap](docs/ROADMAP.md) |
 
 Known limitations: at most 16 directional and point lights, of which one directional light can cast
 shadows, no tone mapping
 (bright areas clip, as in three.js by default), no culling of objects out of
-view, and metals look dark because there is nothing to reflect.
+view, and metals look dark because there is nothing to reflect. For glTF, see what is
+[not supported](docs/scene-format.md#models).
 
 ## Documentation
 

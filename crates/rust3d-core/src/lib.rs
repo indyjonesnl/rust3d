@@ -30,7 +30,7 @@ pub use geometry::{
 };
 pub use glam as math;
 pub use light::{AmbientLight, DirectionalLight, Light, PointLight};
-pub use material::{BasicMaterial, Material, StandardMaterial};
+pub use material::{AlphaMode, BasicMaterial, MapSlot, Material, StandardMaterial};
 pub use orbit::OrbitControls;
 pub use scene::{
     IntoObject, Mesh, Object3D, ObjectId, ObjectKind, Scene, SceneError, Traverse, Visit,

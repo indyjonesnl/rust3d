@@ -9,22 +9,20 @@ use std::{
 
 use clap::Args;
 use rust3d::{
-    core::{
-        Camera, OrbitControls, Scene,
-        scene_file::{CameraSpec, SceneFile},
-    },
+    core::{Camera, OrbitControls, Scene, report::Warning, scene_file::CameraSpec},
     window::{self, Frame},
 };
 use serde_json::{Value, json};
 
-use crate::{Shown, beside, build};
+use crate::open::{Opened, open};
 
 /// Seconds between looks at the file.
 const INTERVAL: f32 = 0.1;
 
 #[derive(Args)]
 pub struct View {
-    /// Scene file; the window follows changes to it and its images
+    /// Scene file or glTF model; the window follows changes to it and the files
+    /// it mentions
     scene: PathBuf,
     /// Close after this many frames, to test that windows work
     #[arg(long)]
@@ -56,18 +54,21 @@ fn stamp(files: &[PathBuf]) -> Stamp {
     files.iter().map(stamp).collect()
 }
 
-/// A scene file and the images it mentions.
-fn files(path: &Path, file: &SceneFile) -> Vec<PathBuf> {
-    let images = file.images().into_iter().map(|image| beside(path, image));
-    [path.to_owned()].into_iter().chain(images).collect()
+fn warn(warnings: &[Warning]) {
+    for warning in warnings {
+        eprintln!("warning: {}", warning.message);
+    }
 }
 
+/// A scene and the camera to view it with.
+type Shown = (Scene, Box<dyn Camera>);
+
 struct Viewer {
-    /// The scene file, followed by its images.
+    /// The file to show, followed by those it mentions.
     files: Vec<PathBuf>,
     controls: OrbitControls,
     /// The viewpoint in the file, as opposed to where the user has gone.
-    viewpoint: CameraSpec,
+    viewpoint: Option<CameraSpec>,
     /// The version on display, or the last one that could not be shown.
     loaded: Stamp,
     /// The version seen at the previous look.
@@ -77,14 +78,14 @@ struct Viewer {
 
 impl Viewer {
     fn open(path: &Path) -> Result<(Self, Shown), Box<dyn Error>> {
-        let file = SceneFile::parse(&crate::read(path)?)?;
-        let files = files(path, &file);
+        let mut files = Vec::new();
+        let Opened { scene, camera, target, viewpoint, warnings } = open(path, &mut files)?;
+        warn(&warnings);
         let loaded = stamp(&files);
-        let (scene, camera) = build(path, &file)?;
         let viewer = Self {
             files,
-            controls: OrbitControls::new(file.camera.look_at()),
-            viewpoint: file.camera,
+            controls: OrbitControls::new(target),
+            viewpoint,
             seen: loaded.clone(),
             loaded,
             next_look: INTERVAL,
@@ -105,7 +106,7 @@ impl Viewer {
         frame.input.orbit(&mut self.controls, camera);
     }
 
-    /// Shows the file if it or an image has changed, and returns whether it did.
+    /// Shows the file if it or one it mentions has changed, and returns whether it did.
     fn look(
         &mut self,
         scene: &mut Scene,
@@ -121,18 +122,21 @@ impl Viewer {
         }
         self.loaded = now;
         let path = self.files[0].clone();
-        let file = SceneFile::parse(&crate::read(&path)?)?;
-        // Follow the new images even if one is unusable, to notice when it is not.
-        self.files = files(&path, &file);
-        self.loaded = stamp(&self.files);
-        self.seen = self.loaded.clone();
-        let (new_scene, new_camera) = build(&path, &file)?;
+        let known = self.files.clone();
+        let opened = open(&path, &mut self.files);
+        // Follow new files even if one is unusable, to notice when it is not.
+        if self.files != known {
+            self.loaded = stamp(&self.files);
+            self.seen = self.loaded.clone();
+        }
+        let Opened { scene: new_scene, camera: new_camera, target, viewpoint, warnings } = opened?;
+        warn(&warnings);
         *scene = new_scene;
         // Stay where the user went, unless the file's viewpoint was edited.
-        if file.camera != self.viewpoint {
+        if viewpoint != self.viewpoint {
             *camera = new_camera;
-            self.controls = OrbitControls::new(file.camera.look_at());
-            self.viewpoint = file.camera;
+            self.controls = OrbitControls::new(target);
+            self.viewpoint = viewpoint;
         }
         Ok(true)
     }
@@ -142,7 +146,7 @@ impl Viewer {
 mod tests {
     use super::*;
     use rust3d::{
-        core::{Color, math::Vec3},
+        core::{Color, MapSlot, math::Vec3},
         render::Image,
     };
 
@@ -205,7 +209,7 @@ mod tests {
         );
         let width = |scene: &Scene| {
             let mesh = scene[scene.roots()[0]].mesh().unwrap();
-            mesh.material.color_map().unwrap().data().width()
+            mesh.material.map(MapSlot::Color).unwrap().data().width()
         };
         fs::write(&path, scene).unwrap();
         save(1);

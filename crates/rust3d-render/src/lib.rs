@@ -6,12 +6,11 @@
 
 mod adapter;
 mod error;
-mod image;
 mod renderer;
 mod texture;
 
 pub use adapter::{AdapterInfo, AdapterPreference, list_adapters};
 pub use error::RenderError;
-pub use image::{Image, ImageDiff, ImageError};
 pub use renderer::{MAX_LIGHTS, Renderer, RendererBuilder};
+pub use rust3d_assets::{Image, ImageDiff, ImageError};
 pub use wgpu;

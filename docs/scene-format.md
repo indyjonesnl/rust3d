@@ -47,7 +47,7 @@ The aspect ratio comes from the output size.
 
 ## Objects
 
-An object with `mesh` is a mesh, with `light` a light, and with neither a group.
+An object with `mesh` is a mesh, with `light` a light, with `model` a glTF model, and with none of these a group.
 
 | Field | Default | |
 | --- | --- | --- |
@@ -59,6 +59,7 @@ An object with `mesh` is a mesh, with `light` a light, and with neither a group.
 | `visible` | `true` | Also hides children |
 | `mesh` | none | `geometry` (**required**) and `material` |
 | `light` | none | |
+| `model` | none | Path of a `.glb` or `.gltf` file; see [Models](#models). Not together with `mesh` or `light` |
 | `children` | `[]` | Objects that move with this one |
 
 ### Geometry
@@ -82,17 +83,27 @@ All fields are **required** except `segments` and those marked optional. Shapes 
 | `color` | `"#ffffff"` | yes | yes |
 | `color_map` | none | yes | yes |
 | `opacity` | 1 | yes | yes |
+| `alpha_mode` | `"blend"` | yes | yes |
 | `wireframe` | `false` | yes | yes |
 | `double_sided` | `false` | yes | yes |
 | `roughness` | 1 | yes | |
-| `metalness` | 0 | yes | |
-| `emissive` | `"#000000"` | yes | |
+| `metalness` | 0, or 1 with `metallic_roughness_map` | yes | |
+| `metallic_roughness_map` | none | yes | |
+| `normal_map` | none | yes | |
+| `normal_scale` | 1 | yes | |
+| `occlusion_map` | none | yes | |
+| `emissive` | `"#000000"`, or white with `emissive_map` | yes | |
+| `emissive_map` | none | yes | |
 
 `type` (**required**) is `standard` or `basic`; `basic` ignores lights. Without a material, a mesh is matte white.
 
+`alpha_mode` tells what transparent pixels and `opacity` mean: `"blend"` shows what is behind, `{ "cutoff": 0.5 }`
+leaves out pixels that are less opaque than that, and `"opaque"` ignores transparency. Use a cutoff for leaves and
+fences: unlike blended ones they cast shadows and never overlap wrongly.
+
 #### Textures
 
-`color_map` puts an image on the surface, multiplied with `color`. It is either a PNG file or a few pixels written out,
+`color_map` puts an image on the surface, multiplied with `color`. It is either an image file or a few pixels written out,
 which is handy for checkers and stripes:
 
 ```json
@@ -102,15 +113,37 @@ which is handy for checkers and stripes:
 
 | Field | Default | |
 | --- | --- | --- |
-| `image` | | PNG, relative to the scene file (to the current directory if the scene comes from standard input) |
+| `image` | | PNG or JPEG, relative to the scene file (to the current directory if the scene comes from standard input) |
 | `pixels` | | Rows of colours, from the top. Give this or `image` |
 | `repeat` | `[1, 1]` | How often the image fits across and up, from the bottom left. Negative mirrors |
 | `filter` | `"linear"` | `"nearest"` shows sharp squares up close |
-| `wrap` | `"repeat"` | `"clamp"` stretches the edges instead; use it for a picture that should not blend into its opposite edge |
+| `wrap` | `"repeat"` | `"clamp"` stretches the edges instead; use it for a picture that should not blend into its opposite edge. `"mirror"` flips every other copy |
 
 Boxes show the whole image on each face; spheres, cylinders and tori wrap it around. A `buffer` needs `uvs`, with
-`[0, 0]` at the bottom left. Images with transparent pixels are blended, and then the mesh casts no shadow.
+`[0, 0]` at the bottom left. Images with transparent pixels are blended unless `alpha_mode` says otherwise, and blended meshes cast no shadow.
 [examples/scenes/textures.json](../examples/scenes/textures.json) shows all of this.
+
+The other maps are written the same way, and follow glTF:
+
+| Map | What its pixels mean |
+| --- | --- |
+| `metallic_roughness_map` | Green is roughness, blue is metalness; multiplied with those fields |
+| `normal_map` | Which way the surface faces, for relief: red is right, green is up, blue is outwards. `normal_scale` exaggerates it |
+| `occlusion_map` | Red darkens ambient light in corners |
+| `emissive_map` | Light the surface gives off, multiplied with `emissive` |
+
+### Models
+
+`"model": "duck.glb"` places a glTF 2.0 file, relative to the scene file, below the object. Its nodes keep their names,
+so `inspect` lists them as `duck/beak`. Repeating a model is cheap, because copies share vertices and images.
+[examples/scenes/models.json](../examples/scenes/models.json) shows one model three times.
+
+Supported are meshes made of triangles, all material maps above, transparency, directional and point lights, and the
+extensions for unlit materials, stronger emission, moved textures and compact vertices.
+
+**Not supported**, with a warning: animations, skins and morph targets (the model keeps its original pose), vertex
+colours, spotlights, points and lines, occlusion strength, maps of one material that are placed differently, and other
+extensions. Cameras are skipped silently. Files compressed with Draco, meshopt or KTX2 are refused.
 
 ### Light
 
@@ -126,15 +159,16 @@ makes shadows coarser.
 
 | Command | Prints | Exit status 1 if |
 | --- | --- | --- |
-| `validate SCENE` | `valid` and every problem with its path, including unreadable images | invalid |
+| `validate SCENE` | `valid` and every problem with its path, including unreadable images and models | invalid |
 | `render SCENE -o PNG` | driver used and warnings | it failed |
 | `inspect SCENE` | the report below | the scene is invalid |
 | `diff A B` | how many pixels differ and by how much | they differ more than allowed |
-| `view SCENE` | nothing until its window closes; reloads when the file or one of its images changes | it failed to start |
+| `view SCENE` | nothing until its window closes; reloads when the file, or an image or model it mentions, changes | it failed to start |
 | `gallery DIR -o DIR` | what became of each scene, and writes `index.html` | with `--expected DIR`, a picture is not as approved; always, a scene failed |
 | `adapters` | graphics drivers | there are none |
 
-`-` reads the scene from standard input. Use the same `--width` and `--height` for `render` and `inspect`:
+`SCENE` may also be a `.glb` or `.gltf` file, which is then shown by itself, with a camera that fits it and with
+lights if it has none. `-` reads a scene from standard input. Use the same `--width` and `--height` for `render` and `inspect`:
 they determine the aspect ratio.
 
 ### Reports
@@ -150,5 +184,6 @@ meshes `screen`: the rectangle its bounding box covers, as fractions of the imag
 | `out-of-view` | A mesh is entirely outside the picture |
 | `no-light` | `standard` materials without any light are black |
 | `no-uvs` | A textured mesh has no texture coordinates, so it shows a single colour |
+| `model` | A model contains something that is not shown as intended |
 | `zero-scale` | An object has no size |
 | `not-finite` | A transform contains NaN or infinity (only possible from Rust) |

@@ -6,93 +6,140 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use rust3d_core::{Color, Filter, Texture, TextureData, Wrap};
+use rust3d_core::{Color, Filter, MapSlot, Material, Texture, TextureData, Wrap};
 use wgpu::util::DeviceExt;
 
 /// How a texture can be sampled.
-type Sampling = (Filter, Wrap);
+type Sampling = (Filter, [Wrap; 2]);
+
+/// Identifies pixels in graphics memory: their address in main memory, and
+/// whether they are sRGB, which differs if one image has two uses. The `Weak` in
+/// [`GpuTexture`] keeps the address from being reused.
+type TextureKey = (usize, bool);
+
+/// Identifies what a material binds, in the order of [`MapSlot::ALL`].
+type MaterialKey = [Option<(TextureKey, Sampling)>; MapSlot::ALL.len()];
 
 /// Textures that scenes use, and what is needed to bind them.
 #[derive(Debug)]
 pub(crate) struct Textures {
     pub(crate) layout: wgpu::BindGroupLayout,
     samplers: HashMap<Sampling, wgpu::Sampler>,
-    /// By address. The `Weak` inside keeps the address from being reused while
-    /// the entry exists.
-    uploaded: HashMap<usize, GpuTexture>,
-    /// For meshes without a texture. One white pixel changes nothing.
-    white: wgpu::BindGroup,
+    uploaded: HashMap<TextureKey, GpuTexture>,
+    bind_groups: HashMap<MaterialKey, wgpu::BindGroup>,
+    /// For empty slots. One white pixel changes nothing.
+    white: wgpu::TextureView,
 }
 
 #[derive(Debug)]
 struct GpuTexture {
     source: Weak<TextureData>,
     view: wgpu::TextureView,
-    bind_groups: HashMap<Sampling, wgpu::BindGroup>,
 }
 
 impl Textures {
     pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("rust3d texture"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
+        let entries: Vec<_> = (0..MapSlot::ALL.len() as u32)
+            .flat_map(|slot| {
+                [
+                    wgpu::BindGroupLayoutEntry {
+                        binding: slot * 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
                     },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-        let samplers: HashMap<Sampling, wgpu::Sampler> = [Filter::Linear, Filter::Nearest]
-            .into_iter()
-            .flat_map(|filter| [Wrap::Repeat, Wrap::Clamp].map(|wrap| (filter, wrap)))
-            .map(|sampling| (sampling, sampler(device, sampling)))
+                    wgpu::BindGroupLayoutEntry {
+                        binding: slot * 2 + 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ]
+            })
             .collect();
-        let white = upload(device, queue, 1, 1, &[[255; 4]]);
-        let white = bind(device, &layout, &white, &samplers[&Default::default()]);
-        Self { layout, samplers, uploaded: HashMap::new(), white }
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rust3d textures"),
+            entries: &entries,
+        });
+        let white =
+            upload(device, queue, Level { width: 1, height: 1, pixels: vec![[255; 4]] }, true);
+        Self {
+            layout,
+            samplers: HashMap::new(),
+            uploaded: HashMap::new(),
+            bind_groups: HashMap::new(),
+            white,
+        }
     }
 
-    /// Uploads a texture unless that has been done.
+    /// Uploads a material's textures unless that has been done.
     pub(crate) fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        texture: &Texture,
+        material: &Material,
     ) {
-        let data = texture.data();
-        let uploaded = self.uploaded.entry(address(texture)).or_insert_with(|| GpuTexture {
-            source: Arc::downgrade(data),
-            view: upload(device, queue, data.width(), data.height(), data.pixels()),
-            bind_groups: HashMap::new(),
-        });
-        let sampling = (texture.filter, texture.wrap);
-        uploaded.bind_groups.entry(sampling).or_insert_with(|| {
-            bind(device, &self.layout, &uploaded.view, &self.samplers[&sampling])
+        for (slot, texture) in material.maps() {
+            let data = texture.data();
+            self.uploaded.entry(texture_key(slot, texture)).or_insert_with(|| {
+                let (width, height) = (data.width(), data.height());
+                let level = Level { width, height, pixels: data.pixels().to_vec() };
+                GpuTexture {
+                    source: Arc::downgrade(data),
+                    view: upload(device, queue, level, slot.is_srgb()),
+                }
+            });
+        }
+        let key = material_key(material);
+        // The default is for empty slots.
+        for sampling in key.iter().flatten().map(|map| map.1).chain([Sampling::default()]) {
+            self.samplers.entry(sampling).or_insert_with(|| sampler(device, sampling));
+        }
+        self.bind_groups.entry(key).or_insert_with(|| {
+            let entries: Vec<_> = key
+                .iter()
+                .zip(0..)
+                .flat_map(|(map, slot)| {
+                    let (view, sampling) = match map {
+                        Some((texture, sampling)) => (&self.uploaded[texture].view, *sampling),
+                        None => (&self.white, Sampling::default()),
+                    };
+                    [
+                        wgpu::BindGroupEntry {
+                            binding: slot * 2,
+                            resource: wgpu::BindingResource::TextureView(view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: slot * 2 + 1,
+                            resource: wgpu::BindingResource::Sampler(&self.samplers[&sampling]),
+                        },
+                    ]
+                })
+                .collect();
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("rust3d textures"),
+                layout: &self.layout,
+                entries: &entries,
+            })
         });
     }
 
-    /// What to bind for a mesh. Its texture must have been prepared.
-    pub(crate) fn bind_group(&self, texture: Option<&Texture>) -> &wgpu::BindGroup {
-        texture.map_or(&self.white, |texture| {
-            &self.uploaded[&address(texture)].bind_groups[&(texture.filter, texture.wrap)]
-        })
+    /// What to bind for a material that has been prepared.
+    pub(crate) fn bind_group(&self, material: &Material) -> &wgpu::BindGroup {
+        &self.bind_groups[&material_key(material)]
     }
 
     /// Frees textures that the program has dropped.
     pub(crate) fn clean_up(&mut self) {
         self.uploaded.retain(|_, texture| texture.source.strong_count() > 0);
+        let uploaded = &self.uploaded;
+        self.bind_groups.retain(|key, _| {
+            key.iter().flatten().all(|(texture, _)| uploaded.contains_key(texture))
+        });
     }
 
     #[cfg(test)]
@@ -101,19 +148,27 @@ impl Textures {
     }
 }
 
-fn address(texture: &Texture) -> usize {
-    Arc::as_ptr(texture.data()).addr()
+fn texture_key(slot: MapSlot, texture: &Texture) -> TextureKey {
+    (Arc::as_ptr(texture.data()).addr(), slot.is_srgb())
+}
+
+fn material_key(material: &Material) -> MaterialKey {
+    MapSlot::ALL.map(|slot| {
+        let texture = material.map(slot)?;
+        Some((texture_key(slot, texture), (texture.filter, texture.wrap)))
+    })
 }
 
 fn sampler(device: &wgpu::Device, (filter, wrap): Sampling) -> wgpu::Sampler {
-    let address_mode = match wrap {
+    let [across, up] = wrap.map(|wrap| match wrap {
         Wrap::Repeat => wgpu::AddressMode::Repeat,
+        Wrap::Mirror => wgpu::AddressMode::MirrorRepeat,
         Wrap::Clamp => wgpu::AddressMode::ClampToEdge,
-    };
+    });
     device.create_sampler(&wgpu::SamplerDescriptor {
         label: Some("rust3d texture"),
-        address_mode_u: address_mode,
-        address_mode_v: address_mode,
+        address_mode_u: across,
+        address_mode_v: up,
         mag_filter: match filter {
             Filter::Linear => wgpu::FilterMode::Linear,
             Filter::Nearest => wgpu::FilterMode::Nearest,
@@ -124,35 +179,19 @@ fn sampler(device: &wgpu::Device, (filter, wrap): Sampling) -> wgpu::Sampler {
     })
 }
 
-fn bind(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    view: &wgpu::TextureView,
-    sampler: &wgpu::Sampler,
-) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("rust3d texture"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
-        ],
-    })
-}
-
 /// Uploads an image along with smaller versions of it, down to one pixel.
 fn upload(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    width: u32,
-    height: u32,
-    pixels: &[[u8; 4]],
+    mut level: Level,
+    srgb: bool,
 ) -> wgpu::TextureView {
-    let mut data = pixels.to_vec();
-    let mut level = Level { width, height, pixels: pixels.to_vec() };
+    let size =
+        wgpu::Extent3d { width: level.width, height: level.height, depth_or_array_layers: 1 };
+    let mut data = level.pixels.clone();
     let mut levels = 1;
     while (level.width, level.height) != (1, 1) {
-        level = level.halved();
+        level = level.halved(srgb);
         data.extend_from_slice(&level.pixels);
         levels += 1;
     }
@@ -161,12 +200,16 @@ fn upload(
             queue,
             &wgpu::TextureDescriptor {
                 label: Some("rust3d texture"),
-                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                size,
                 mip_level_count: levels,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                // The hardware decodes to linear before it filters.
-                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                // The hardware decodes sRGB before it filters.
+                format: if srgb {
+                    wgpu::TextureFormat::Rgba8UnormSrgb
+                } else {
+                    wgpu::TextureFormat::Rgba8Unorm
+                },
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 texture_binding_view_dimension: None,
                 view_formats: &[],
@@ -185,11 +228,12 @@ struct Level {
 }
 
 impl Level {
-    /// The image at half the size, rounded down. Averages light rather than sRGB
-    /// codes, and lets pixels count by their opacity, so that the colour of
-    /// invisible ones does not leak.
-    fn halved(&self) -> Self {
-        let linear: [f32; 256] = std::array::from_fn(|level| Color::hex(level as u32).b);
+    /// The image at half the size, rounded down. In colours, averages light
+    /// rather than sRGB codes, and lets pixels count by their opacity, so that the
+    /// colour of invisible ones does not leak.
+    fn halved(&self, srgb: bool) -> Self {
+        let linear: [f32; 256] =
+            std::array::from_fn(|code| if srgb { Color::hex(code as u32).b } else { code as f32 });
         let (width, height) = ((self.width / 2).max(1), (self.height / 2).max(1));
         let (columns, rows) = (footprints(self.width, width), footprints(self.height, height));
         let mut pixels = Vec::with_capacity(width as usize * height as usize);
@@ -204,7 +248,7 @@ impl Level {
                     for &(x, weight_x) in column {
                         let [r, g, b, a] = self.pixels[y * self.width as usize + x];
                         let (area, a) = (weight_x * weight_y, f32::from(a));
-                        let weight = area * (a + 0.01);
+                        let weight = if srgb { area * (a + 0.01) } else { area };
                         for (sum, c) in sum.iter_mut().zip([r, g, b]) {
                             *sum += linear[usize::from(c)] * weight;
                         }
@@ -213,7 +257,11 @@ impl Level {
                     }
                 }
                 let [r, g, b] = sum.map(|c| c / total);
-                let [r, g, b] = Color::linear(r, g, b).to_srgb8();
+                let [r, g, b] = if srgb {
+                    Color::linear(r, g, b).to_srgb8()
+                } else {
+                    [r, g, b].map(|c| c.round() as u8)
+                };
                 pixels.push([r, g, b, alpha.round() as u8]);
             }
         }
@@ -245,7 +293,7 @@ mod tests {
     use super::*;
 
     fn halved(width: u32, height: u32, pixels: Vec<[u8; 4]>) -> Level {
-        Level { width, height, pixels }.halved()
+        Level { width, height, pixels }.halved(true)
     }
 
     #[test]
@@ -254,6 +302,13 @@ mod tests {
         let half = halved(2, 2, vec![black, white, white, black]);
         // Half the light of white is sRGB 188, not 128.
         assert_eq!((half.width, half.height, half.pixels), (1, 1, vec![[188, 188, 188, 255]]));
+    }
+
+    #[test]
+    fn halving_numbers_is_a_plain_average() {
+        let pixels = vec![[0, 10, 255, 0], [255, 20, 255, 255]];
+        let half = Level { width: 2, height: 1, pixels }.halved(false);
+        assert_eq!(half.pixels, [[128, 15, 255, 128]]);
     }
 
     #[test]

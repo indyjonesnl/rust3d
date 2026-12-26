@@ -10,6 +10,59 @@ pub enum Material {
     Standard(StandardMaterial),
 }
 
+/// What transparency does.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[cfg_attr(feature = "json", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "json", serde(rename_all = "snake_case"))]
+pub enum AlphaMode {
+    /// Mixes the surface with what is behind it, if it or its texture is not
+    /// fully opaque.
+    #[default]
+    Blend,
+    /// Leaves out what is less opaque than this and draws the rest solid. Best
+    /// for leaves and fences: they hide each other properly and cast shadows.
+    Cutoff(f32),
+    /// Draws everything solid.
+    Opaque,
+}
+
+/// What a texture is used for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MapSlot {
+    /// [`StandardMaterial::color_map`]
+    Color,
+    /// [`StandardMaterial::metallic_roughness_map`]
+    MetallicRoughness,
+    /// [`StandardMaterial::normal_map`]
+    Normal,
+    /// [`StandardMaterial::occlusion_map`]
+    Occlusion,
+    /// [`StandardMaterial::emissive_map`]
+    Emissive,
+}
+
+impl MapSlot {
+    /// Every slot, in the order of their values as integers.
+    pub const ALL: [Self; 5] =
+        [Self::Color, Self::MetallicRoughness, Self::Normal, Self::Occlusion, Self::Emissive];
+
+    /// Whether the texture holds sRGB colours, as opposed to plain numbers.
+    pub fn is_srgb(self) -> bool {
+        matches!(self, Self::Color | Self::Emissive)
+    }
+
+    /// The name of the slot in scene files, e.g. `normal_map`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Color => "color_map",
+            Self::MetallicRoughness => "metallic_roughness_map",
+            Self::Normal => "normal_map",
+            Self::Occlusion => "occlusion_map",
+            Self::Emissive => "emissive_map",
+        }
+    }
+}
+
 /// A flat colour that ignores lights.
 #[derive(Clone, Debug, PartialEq)]
 #[must_use]
@@ -18,8 +71,10 @@ pub struct BasicMaterial {
     pub color: Color,
     /// Image that `color` is multiplied with; see [`Material::is_transparent`].
     pub color_map: Option<Texture>,
-    /// `1.0` is opaque; anything lower is alpha blended.
+    /// `1.0` is opaque, `0.0` invisible.
     pub opacity: f32,
+    /// What transparency does.
+    pub alpha_mode: AlphaMode,
     /// Draw triangle edges instead of filled triangles.
     pub wireframe: bool,
     /// Draw back faces too.
@@ -41,10 +96,24 @@ pub struct StandardMaterial {
     pub roughness: f32,
     /// `0.0` for plastic, wood or stone; `1.0` for metal.
     pub metalness: f32,
+    /// Image whose green channel `roughness` is multiplied with, and whose blue
+    /// channel `metalness` is.
+    pub metallic_roughness_map: Option<Texture>,
+    /// Image of small bumps: red, green and blue are the direction the surface
+    /// faces, to the right, up and outwards. Green is up, as in OpenGL and glTF.
+    pub normal_map: Option<Texture>,
+    /// How much bumps stand out.
+    pub normal_scale: f32,
+    /// Image whose red channel tells how much ambient light reaches the surface.
+    pub occlusion_map: Option<Texture>,
     /// Light the surface gives off by itself. Does not illuminate other objects.
     pub emissive: Color,
-    /// `1.0` is opaque; anything lower is alpha blended.
+    /// Image that `emissive` is multiplied with.
+    pub emissive_map: Option<Texture>,
+    /// `1.0` is opaque, `0.0` invisible.
     pub opacity: f32,
+    /// What transparency does.
+    pub alpha_mode: AlphaMode,
     /// Draw triangle edges instead of filled triangles.
     pub wireframe: bool,
     /// Draw back faces too.
@@ -65,9 +134,15 @@ macro_rules! common_setters {
             self
         }
 
-        /// Sets the opacity; below `1.0` the surface is alpha blended.
+        /// Sets the opacity.
         pub fn opacity(mut self, opacity: f32) -> Self {
             self.opacity = opacity;
+            self
+        }
+
+        /// Sets what transparency does.
+        pub fn alpha_mode(mut self, mode: AlphaMode) -> Self {
+            self.alpha_mode = mode;
             self
         }
 
@@ -92,6 +167,7 @@ impl BasicMaterial {
             color: Color::WHITE,
             color_map: None,
             opacity: 1.0,
+            alpha_mode: AlphaMode::Blend,
             wireframe: false,
             double_sided: false,
         }
@@ -108,8 +184,14 @@ impl StandardMaterial {
             color_map: None,
             roughness: 1.0,
             metalness: 0.0,
+            metallic_roughness_map: None,
+            normal_map: None,
+            normal_scale: 1.0,
+            occlusion_map: None,
             emissive: Color::BLACK,
+            emissive_map: None,
             opacity: 1.0,
+            alpha_mode: AlphaMode::Blend,
             wireframe: false,
             double_sided: false,
         }
@@ -132,6 +214,40 @@ impl StandardMaterial {
     /// Sets the emitted colour.
     pub fn emissive(mut self, emissive: impl Into<Color>) -> Self {
         self.emissive = emissive.into();
+        self
+    }
+
+    /// Takes roughness from the green and metalness from the blue channel of an
+    /// image. Also sets both numbers to 1, so that the image counts as it is.
+    pub fn metallic_roughness_map(mut self, texture: impl Into<Texture>) -> Self {
+        self.metallic_roughness_map = Some(texture.into());
+        (self.roughness, self.metalness) = (1.0, 1.0);
+        self
+    }
+
+    /// Adds small bumps.
+    pub fn normal_map(mut self, texture: impl Into<Texture>) -> Self {
+        self.normal_map = Some(texture.into());
+        self
+    }
+
+    /// Sets how much bumps stand out.
+    pub fn normal_scale(mut self, scale: f32) -> Self {
+        self.normal_scale = scale;
+        self
+    }
+
+    /// Darkens ambient light by the red channel of an image.
+    pub fn occlusion_map(mut self, texture: impl Into<Texture>) -> Self {
+        self.occlusion_map = Some(texture.into());
+        self
+    }
+
+    /// Makes the surface glow with an image. Also sets the emitted colour to
+    /// white, so that the image counts as it is.
+    pub fn emissive_map(mut self, texture: impl Into<Texture>) -> Self {
+        self.emissive_map = Some(texture.into());
+        self.emissive = Color::WHITE;
         self
     }
 }
@@ -169,18 +285,41 @@ impl Material {
         }
     }
 
-    /// The image that the base colour is multiplied with.
-    pub fn color_map(&self) -> Option<&Texture> {
-        match self {
-            Self::Basic(m) => m.color_map.as_ref(),
-            Self::Standard(m) => m.color_map.as_ref(),
+    /// The texture in a slot, if there is one.
+    pub fn map(&self, slot: MapSlot) -> Option<&Texture> {
+        match (self, slot) {
+            (Self::Basic(m), MapSlot::Color) => m.color_map.as_ref(),
+            (Self::Basic(_), _) => None,
+            (Self::Standard(m), slot) => match slot {
+                MapSlot::Color => &m.color_map,
+                MapSlot::MetallicRoughness => &m.metallic_roughness_map,
+                MapSlot::Normal => &m.normal_map,
+                MapSlot::Occlusion => &m.occlusion_map,
+                MapSlot::Emissive => &m.emissive_map,
+            }
+            .as_ref(),
         }
     }
 
-    /// Whether anything behind the surface can show through, because of its
-    /// opacity or its texture. Such surfaces are blended and cast no shadow.
+    /// Every texture and what it is used for.
+    pub fn maps(&self) -> impl Iterator<Item = (MapSlot, &Texture)> {
+        MapSlot::ALL.into_iter().filter_map(|slot| Some((slot, self.map(slot)?)))
+    }
+
+    /// What transparency does.
+    pub fn alpha_mode(&self) -> AlphaMode {
+        match self {
+            Self::Basic(m) => m.alpha_mode,
+            Self::Standard(m) => m.alpha_mode,
+        }
+    }
+
+    /// Whether anything behind the surface can show through it. Such surfaces
+    /// are blended and cast no shadow.
     pub fn is_transparent(&self) -> bool {
-        self.opacity() < 1.0 || self.color_map().is_some_and(|map| !map.data().is_opaque())
+        let map = self.map(MapSlot::Color);
+        self.alpha_mode() == AlphaMode::Blend
+            && (self.opacity() < 1.0 || map.is_some_and(|map| !map.data().is_opaque()))
     }
 
     /// The opacity, `1.0` being opaque.

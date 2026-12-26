@@ -382,6 +382,8 @@ fn textures_repeat_from_the_bottom_left() {
     };
     assert_eq!(column(Wrap::Repeat), [BLUE, RED, BLUE]);
     assert_eq!(column(Wrap::Clamp), [RED, RED, BLUE]);
+    // Mirrored about the top edge of the first copy.
+    assert_eq!(column(Wrap::Mirror), [RED, RED, BLUE]);
 }
 
 #[test]
@@ -435,6 +437,108 @@ fn transparent_texture_pixels_show_what_is_behind() {
         let expected = Color::linear(alpha, 0.0, 1.0 - alpha);
         assert_close(image.pixel(x, 10).unwrap(), expected);
     }
+}
+
+/// A one-pixel texture.
+fn pixel(rgba: [u8; 4]) -> Texture {
+    Texture::new(1, 1, vec![rgba]).unwrap()
+}
+
+#[test]
+fn metallic_roughness_maps_are_numbers_in_green_and_blue() {
+    let lit = |material: StandardMaterial| {
+        let mut scene = Scene::new();
+        scene.add(square(material.color(0xcc8844)));
+        scene.add(DirectionalLight::new(0xffffff, 3.0).at(1.0, 0.0, 3.0).looking_at(0.0, 0.0, 0.0));
+        centre(&render(&scene))
+    };
+    // 102 / 255 = 0.4 and 51 / 255 = 0.2. As sRGB they would be 0.13 and 0.03.
+    let map = pixel([255, 102, 51, 255]);
+    let plain = StandardMaterial::new();
+    let mapped = lit(plain.clone().metallic_roughness_map(map.clone()));
+    assert_eq!(mapped, lit(plain.clone().roughness(0.4).metalness(0.2)));
+    let halved = plain.clone().metallic_roughness_map(map).roughness(0.5).metalness(0.5);
+    assert_eq!(lit(halved), lit(plain.roughness(0.2).metalness(0.1)));
+}
+
+#[test]
+fn emissive_maps_are_colours() {
+    let mut scene = Scene::new();
+    let map = pixel([0x44, 0xaa, 0x88, 255]);
+    scene.add(square(StandardMaterial::new().emissive_map(map)));
+    assert_close(centre(&render(&scene)), Color::hex(0x44aa88));
+}
+
+#[test]
+fn occlusion_maps_dim_ambient_light_only() {
+    let map = pixel([51, 255, 255, 255]);
+    let material = StandardMaterial::new().color(Color::linear(0.5, 0.5, 0.5)).occlusion_map(map);
+    let mut scene = Scene::new();
+    scene.add(square(material));
+    let ambient = scene.add(AmbientLight::new(Color::WHITE, PI));
+    assert_close(centre(&render(&scene)), Color::linear(0.1, 0.1, 0.1));
+    scene.remove(ambient);
+    scene.add(DirectionalLight::new(0xffffff, 2.0));
+    let value = head_on(0.5, 2.0);
+    assert_close(centre(&render(&scene)), Color::linear(value, value, value));
+}
+
+#[test]
+fn normal_maps_tilt_like_geometry_does() {
+    // Tilted by asin(0.6) = 36.87 degrees: 0.6 and 0.8 are 204 and 230 as bytes.
+    let (right, up) = (pixel([204, 128, 230, 255]), pixel([128, 204, 230, 255]));
+    let tilt = 36.87;
+    // Under a light that is nowhere near symmetric, so that a wrong direction shows.
+    let lit = |object: Object3D| {
+        let mut scene = Scene::new();
+        scene.add(object);
+        scene.add(DirectionalLight::new(0xffffff, 3.0).at(3.0, 1.5, 2.0).looking_at(0.0, 0.0, 0.0));
+        centre(&render(&scene))
+    };
+    let grey = StandardMaterial::new().color(Color::linear(0.5, 0.5, 0.5)).roughness(0.6);
+    let bumpy = |map: Texture| square(grey.clone().double_sided(true).normal_map(map));
+    let flat = || square(grey.clone());
+    let to_the_right = lit(flat().rotated(0.0, tilt, 0.0));
+    let to_the_left = lit(flat().rotated(0.0, -tilt, 0.0));
+    assert!(to_the_right[0] > to_the_left[0] + 50);
+    let cases = [
+        ("right", lit(bumpy(right.clone()).into()), to_the_right),
+        ("up", lit(bumpy(up).into()), lit(flat().rotated(-tilt, 0.0, 0.0))),
+        ("mirrored image", lit(bumpy(right.clone().repeat(-1.0, 1.0)).into()), to_the_left),
+        ("mirrored object", lit(bumpy(right.clone()).scaled(-1.0, 1.0, 1.0)), to_the_left),
+        ("turned", lit(bumpy(right.clone()).rotated(0.0, 0.0, 180.0)), to_the_left),
+        // Seen from behind, bumps are dents: the far side's normal, reversed.
+        ("behind", lit(bumpy(right).rotated(0.0, 180.0, 0.0)), to_the_right),
+    ];
+    for (name, actual, expected) in cases {
+        let close = actual.iter().zip(expected).all(|(a, e)| a.abs_diff(e) <= 2);
+        assert!(close, "{name}: got {actual:?}, expected {expected:?}");
+    }
+}
+
+#[test]
+fn cutoff_leaves_holes_in_surfaces_and_shadows() {
+    let map = Texture::new(2, 1, vec![[255, 0, 0, 100], [255, 0, 0, 200]]).unwrap();
+    let map = map.filter(Filter::Nearest);
+    let material = BasicMaterial::new().color_map(map).alpha_mode(AlphaMode::Cutoff(0.5));
+    let mut scene = wall_with_light(true);
+    // As in `shadows_fall_where_geometry_says`: one unit in front of the wall,
+    // so the shadow is one unit to the left, x from -0.75 to -0.25.
+    let caster = Mesh::new(PlaneGeometry::new(0.5, 0.5), material);
+    let caster = scene.add(caster.at(0.5, 0.0, 1.0));
+    let image = render(&scene);
+    let at = |x: f32| image.pixel(((x + 1.0) * 32.0) as u32, 32).unwrap();
+    let wall = render(&wall_with_light(false)).pixel(32, 32).unwrap();
+    assert_eq!((at(0.375), at(0.625)), (wall, RED));
+    assert_eq!(at(-0.625), wall);
+    assert_close(at(-0.375), Color::linear(0.5 / PI, 0.5 / PI, 0.5 / PI));
+
+    let Material::Basic(material) = &mut scene[caster].mesh_mut().unwrap().material else {
+        panic!("not basic")
+    };
+    material.alpha_mode = AlphaMode::Opaque;
+    let image = render(&scene);
+    assert_eq!([44, 52].map(|x| image.pixel(x, 32).unwrap()), [RED; 2]);
 }
 
 #[test]

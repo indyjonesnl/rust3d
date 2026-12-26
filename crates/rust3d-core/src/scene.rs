@@ -2,7 +2,7 @@ use std::ops::{Index, IndexMut};
 
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
-use crate::{Color, Geometry, Light, Material, Transform};
+use crate::{Aabb, Color, Geometry, Light, Material, Transform};
 
 /// A shape with a surface.
 #[derive(Clone, Debug)]
@@ -249,6 +249,24 @@ impl Scene {
         Ok(id)
     }
 
+    /// Copies every object of another scene, such as a loaded model, below a new
+    /// group and returns that. Vertices and textures are shared, not copied.
+    pub fn add_scene(&mut self, other: &Self) -> ObjectId {
+        let group = self.add(Object3D::group());
+        self.copy_below(group, other);
+        group
+    }
+
+    /// Copies every object of another scene below `parent`, which must exist.
+    pub(crate) fn copy_below(&mut self, parent: ObjectId, other: &Self) {
+        let mut path = vec![parent];
+        for visit in other.traverse() {
+            path.truncate(visit.depth + 1);
+            let copy = self.add_child(path[visit.depth], visit.object.clone());
+            path.push(copy.expect("parents are copied first"));
+        }
+    }
+
     /// Moves an object below another, or to the top level with `None`. Its local
     /// transform is kept, so it usually moves in the world.
     ///
@@ -352,6 +370,14 @@ impl Scene {
                 .filter_map(|a| self.get(a))
                 .fold(Mat4::IDENTITY, |matrix, object| object.transform.matrix() * matrix)
         })
+    }
+
+    /// The box around all visible meshes in the world, or `None` if there are none.
+    pub fn bounds(&self) -> Option<Aabb> {
+        self.traverse()
+            .filter(|visit| visit.visible)
+            .filter_map(|v| Some(v.object.mesh()?.geometry.bounds().transformed(v.world)))
+            .reduce(|a, b| a.union(&b))
     }
 
     /// Visits every object, parents before children, with its world matrix.
@@ -496,6 +522,31 @@ mod tests {
         scene.add_child(a, Object3D::group().named("a2")).unwrap();
         scene.add_child(a1, Object3D::group().named("a1x")).unwrap();
         assert_eq!(names(&scene), ["a", "a1", "a1x", "a2", "b"]);
+    }
+
+    #[test]
+    fn scenes_can_be_copied_into_others() {
+        use crate::{BasicMaterial, BoxGeometry};
+
+        let mut model = Scene::new();
+        let body = model.add(Object3D::group().named("body").at(1.0, 0.0, 0.0));
+        let cube = Mesh::new(BoxGeometry::new(2.0, 2.0, 2.0), BasicMaterial::new());
+        model.add_child(body, cube.named("arm").at(0.0, 5.0, 0.0)).unwrap();
+        model.add(Object3D::group().named("base"));
+
+        let mut scene = Scene::new();
+        scene.add_scene(&model);
+        let second = scene.add_scene(&model);
+        scene[second].transform.position.x = 10.0;
+        assert_eq!(names(&scene), ["", "body", "arm", "base", "", "body", "arm", "base"]);
+        let bounds = scene.bounds().unwrap();
+        assert_eq!(
+            (bounds.min, bounds.max),
+            (Vec3::new(0.0, 4.0, -1.0), Vec3::new(12.0, 6.0, 1.0))
+        );
+        let meshes: Vec<&Mesh> = scene.traverse().filter_map(|v| v.object.mesh()).collect();
+        assert!(meshes[0].geometry.ptr_eq(&meshes[1].geometry));
+        assert_eq!(Scene::new().bounds().map(|b| b.min), None);
     }
 
     #[test]

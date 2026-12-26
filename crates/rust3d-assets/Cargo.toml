@@ -1,0 +1,25 @@
+[package]
+name = "rust3d-assets"
+description = "Images, scene files and glTF models for rust3d, with no GPU dependency"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# glTF models.
+gltf = ["dep:base64", "dep:gltf"]
+# Loading what JSON scene files mention.
+json = ["rust3d-core/json"]
+
+[dependencies]
+base64 = { workspace = true, optional = true }
+gltf = { workspace = true, optional = true }
+png.workspace = true
+rust3d-core.workspace = true
+thiserror.workspace = true
+zune-jpeg.workspace = true
+
+[lints]
+workspace = true

@@ -5,6 +5,9 @@
 const PI = 3.14159265358979;
 const MAX_LIGHTS = 16u;
 
+// Whether there are textures other than of colour. Skipping those saves time.
+override DETAILED = false;
+
 struct Light {
     // xyz: towards the light (w = 0) or its position (w = 1).
     position: vec4f,
@@ -33,8 +36,12 @@ struct Object {
     color: vec4f,
     // rgb, 1 if unlit
     emissive: vec4f,
-    // roughness, metalness, how often the texture repeats across and up
+    // roughness, metalness, how often the colour map repeats across and up
     surface: vec4f,
+    // strength of the normal map; opacity below which to draw nothing, or -1 to blend
+    detail: vec4f,
+    // how often the other maps repeat: metallic-roughness and normal, occlusion and emissive
+    repeats: array<vec4f, 2>,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -43,9 +50,17 @@ struct Object {
 @group(2) @binding(0) var shadow_map: texture_depth_2d;
 @group(2) @binding(1) var shadow_sampler: sampler_comparison;
 
-// White if there is no texture.
+// In the order of MapSlot::ALL. White if there is no texture.
 @group(3) @binding(0) var color_map: texture_2d<f32>;
 @group(3) @binding(1) var color_sampler: sampler;
+@group(3) @binding(2) var metallic_roughness_map: texture_2d<f32>;
+@group(3) @binding(3) var metallic_roughness_sampler: sampler;
+@group(3) @binding(4) var normal_map: texture_2d<f32>;
+@group(3) @binding(5) var normal_sampler: sampler;
+@group(3) @binding(6) var occlusion_map: texture_2d<f32>;
+@group(3) @binding(7) var occlusion_sampler: sampler;
+@group(3) @binding(8) var emissive_map: texture_2d<f32>;
+@group(3) @binding(9) var emissive_sampler: sampler;
 
 struct Varyings {
     @builtin(position) clip: vec4f,
@@ -62,14 +77,66 @@ fn vertex(
 ) -> Varyings {
     let world = object.world_from_local * vec4f(position, 1.0);
     let normal_matrix = mat3x3f(object.normal_x.xyz, object.normal_y.xyz, object.normal_z.xyz);
-    // Coordinates start at the bottom left, images at the top left.
-    let map_uv = vec2f(0.0, 1.0) + uv * object.surface.zw * vec2f(1.0, -1.0);
-    return Varyings(frame.clip_from_world * world, world.xyz, normal_matrix * normal, map_uv);
+    return Varyings(frame.clip_from_world * world, world.xyz, normal_matrix * normal, uv);
+}
+
+fn shadow_clip(position: vec3f) -> vec4f {
+    return frame.shadow_from_world * object.world_from_local * vec4f(position, 1.0);
 }
 
 @vertex
 fn vertex_shadow(@location(0) position: vec3f) -> @builtin(position) vec4f {
-    return frame.shadow_from_world * object.world_from_local * vec4f(position, 1.0);
+    return shadow_clip(position);
+}
+
+struct CutoutVaryings {
+    @builtin(position) clip: vec4f,
+    @location(0) uv: vec2f,
+}
+
+@vertex
+fn vertex_shadow_cutout(@location(0) position: vec3f, @location(2) uv: vec2f) -> CutoutVaryings {
+    return CutoutVaryings(shadow_clip(position), uv);
+}
+
+@fragment
+fn fragment_shadow_cutout(in: CutoutVaryings) {
+    if surface_color(in.uv).a < object.detail.y {
+        discard;
+    }
+}
+
+// Where in an image to look. Texture coordinates start at the bottom left,
+// images at the top left.
+fn map_uv(uv: vec2f, repeat: vec2f) -> vec2f {
+    return vec2f(0.0, 1.0) + uv * repeat * vec2f(1.0, -1.0);
+}
+
+fn surface_color(uv: vec2f) -> vec4f {
+    return object.color * textureSample(color_map, color_sampler, map_uv(uv, object.surface.zw));
+}
+
+// Tilts a normal by the normal map. The directions in which the image runs
+// across the surface follow from how both change between neighbouring pixels, so
+// that geometry needs no tangents.
+fn bumped(n: vec3f, world: vec3f, uv: vec2f) -> vec3f {
+    let texel = textureSample(normal_map, normal_sampler, uv).xyz * 2.0 - 1.0;
+    let right = dpdx(world);
+    let down = dpdy(world);
+    // Image coordinates run down, but green means up.
+    let uv_right = dpdx(uv) * vec2f(1.0, -1.0);
+    let uv_down = dpdy(uv) * vec2f(1.0, -1.0);
+    let a = cross(down, n);
+    let b = cross(n, right);
+    let facing = sign(dot(n, cross(right, down)));
+    let tangent = (a * uv_right.x + b * uv_down.x) * facing;
+    let bitangent = (a * uv_right.y + b * uv_down.y) * facing;
+    let longest = max(dot(tangent, tangent), dot(bitangent, bitangent));
+    if longest == 0.0 {
+        return n;
+    }
+    let tilt = (tangent * texel.x + bitangent * texel.y) * object.detail.x / sqrt(longest);
+    return normalize(tilt + n * texel.z);
 }
 
 // The fraction of the shadow-casting light that arrives, averaged over 3 x 3
@@ -112,21 +179,47 @@ fn direct_light(n: vec3f, v: vec3f, l: vec3f, albedo: vec3f, f0: vec3f, alpha: f
 
 @fragment
 fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-    let surface = object.color * textureSample(color_map, color_sampler, in.uv);
-    let color = surface.rgb;
-    if object.emissive.w > 0.5 {
-        return vec4f(color, surface.a);
+    let surface = surface_color(in.uv);
+    var n = normalize(in.normal);
+    var roughness = object.surface.x;
+    var metalness = object.surface.y;
+    var emissive = object.emissive.rgb;
+    var occlusion = 1.0;
+    if DETAILED {
+        let metallic_roughness = textureSample(
+            metallic_roughness_map,
+            metallic_roughness_sampler,
+            map_uv(in.uv, object.repeats[0].xy),
+        );
+        roughness *= metallic_roughness.g;
+        metalness *= metallic_roughness.b;
+        n = bumped(n, in.world, map_uv(in.uv, object.repeats[0].zw));
+        let occlusion_uv = map_uv(in.uv, object.repeats[1].xy);
+        occlusion = textureSample(occlusion_map, occlusion_sampler, occlusion_uv).r;
+        let emissive_uv = map_uv(in.uv, object.repeats[1].zw);
+        emissive *= textureSample(emissive_map, emissive_sampler, emissive_uv).rgb;
     }
 
-    let n = normalize(select(-in.normal, in.normal, front));
+    var alpha = surface.a;
+    if object.detail.y >= 0.0 {
+        if alpha < object.detail.y {
+            discard;
+        }
+        alpha = 1.0;
+    }
+    let color = surface.rgb;
+    if object.emissive.w > 0.5 {
+        return vec4f(color, alpha);
+    }
+
+    n = select(-n, n, front);
     let v = normalize(frame.eye.xyz - in.world * frame.eye.w);
     // Below this roughness, highlights are too small to hit any pixel.
-    let roughness = clamp(object.surface.x, 0.0525, 1.0);
-    let metalness = object.surface.y;
+    roughness = clamp(roughness, 0.0525, 1.0);
     let albedo = color * (1.0 - metalness);
     let f0 = mix(vec3f(0.04), color, metalness);
 
-    var radiance = object.emissive.rgb + frame.ambient.rgb * albedo / PI;
+    var radiance = emissive + frame.ambient.rgb * occlusion * albedo / PI;
     for (var i = 0u; i < u32(frame.counts.x); i++) {
         let light = frame.lights[i];
         let to_light = light.position.xyz - in.world * light.position.w;
@@ -139,5 +232,5 @@ fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) ve
         }
         radiance += light.color.rgb * falloff * visible * direct_light(n, v, l, albedo, f0, roughness * roughness);
     }
-    return vec4f(radiance, surface.a);
+    return vec4f(radiance, alpha);
 }

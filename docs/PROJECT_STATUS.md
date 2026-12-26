@@ -1,20 +1,23 @@
 # Project status
 
 Last updated: 2026-12-26. Milestone 0.1 of the [roadmap](ROADMAP.md) is complete, 0.2 is in
-progress. Hosted on GitHub; no crates published.
+progress. Public on GitHub; no crates published.
 
 ## Implemented
 
 - **Scene**: graph with groups, meshes and lights; transforms; perspective and orthographic cameras
 - **Geometry**: box, sphere, plane, cylinder, cone, torus, custom buffers with computed normals
 - **Materials**: basic and standard (metallic-roughness), opacity, wireframe, double-sided
-- **Textures**: colour maps from PNG or pixels, with mipmaps, repeating, sharp or smooth, transparent pixels
+- **Textures**: colour, roughness and metalness, normals, occlusion and emission, from PNG, JPEG or pixels, with mipmaps;
+  repeated, clamped or mirrored; blended, cut out or opaque
+- **glTF**: hierarchy, meshes, materials, lights; from Rust, in JSON scenes, and directly in every command. Limits are in
+  [scene-format.md](scene-format.md#models)
 - **Lights**: ambient, directional, point; at most 16 directional and point lights together
 - **Shadows**: from one directional light, fitted to the scene
 - **Rendering**: offscreen and in windows, 4x multisampling, choice of driver, PNG, image comparison
 - **For agents**: JSON scenes, validation, reports, the `rust3d` command
-- **Gallery**: `rust3d gallery` draws all scenes, compares them with approved pictures and writes a page; six example scenes
-- **Looking around**: `OrbitControls`, mouse input, and `rust3d view`, which follows changes to a scene file and its images
+- **Gallery**: `rust3d gallery` draws all scenes, compares them with approved pictures and writes a page; seven example scenes
+- **Looking around**: `OrbitControls`, mouse input, and `rust3d view`, which follows changes to a scene file, its images and its models
 
 Experimental: windows, and rendering on VROOOM.
 
@@ -24,6 +27,7 @@ Experimental: windows, and rendering on VROOOM.
 | --- | --- |
 | All tests, with all features | lavapipe, VROOOM `cf2c4ab`, NVIDIA RTX 5070, Intel integrated; Linux x86-64 |
 | Pictures looked at by eye | All scenes in `examples/scenes`; `lighting`, `procedural_geometry`, `headless` |
+| glTF | 35 of Khronos' sample models, looked at by eye; all of their test cards pass for what is supported. They are not in this repository. 28,000 randomly damaged ones caused no panic |
 | `rotating_cube` | X11 (through Xwayland): two screenshots show it turning. Wayland: ran without errors, picture not captured |
 | `rust3d view` | Virtual X11 display with a simulated mouse: turning, zooming, reloading, and surviving a broken file. CI opens a window for 5 frames |
 | GitHub Actions | Passes; the pictures drawn there match the approved ones exactly |
@@ -38,7 +42,7 @@ Experimental: windows, and rendering on VROOOM.
 - Bright areas clip to white; there is no tone mapping.
 - Metals look dark, because there are no environment maps.
 - Transparent objects are sorted by their centres, so intersecting ones can blend wrongly.
-- Meshes with partly transparent textures cast no shadow, and there is no alpha cutoff.
+- Blended meshes cast no shadow; use an alpha cutoff for leaves and fences.
 - Textures blur at shallow angles (no anisotropic filtering).
 - The shadow map covers all opaque meshes, so shadows are coarse in scenes with a very large floor.
 - Every object is drawn, even out of view, with one draw call each.
@@ -53,15 +57,17 @@ Experimental: windows, and rendering on VROOOM.
 
 ## Discoveries
 
+- NVIDIA's Vulkan driver (580.196.11, with loader 1.3.275) crashes if two threads open it at once. `adapter.rs` holds a lock; `tests/threads.rs` checks it.
+- The `gltf` crate panics on some invalid files even though it validates. `check` in `rust3d-assets/src/gltf.rs` finds those first.
 - winit counts simulated wheel clicks (`xdotool click 4`) twice on X11. Its source treats real wheels differently.
 - Drivers agree closely, but not exactly. A tolerance of 8/255 on 0.2% of pixels is ample.
 
 ## Next tasks
 
-1. **glTF import**, in a new `rust3d-assets` crate, tested with Khronos' sample models. Brings JPEG and an alpha cutoff.
-2. **Roughness, metalness, normal and emission textures**, which those models use. These are linear, except emission.
-3. **Browser build**, so that the gallery can be interactive.
-4. **Raycasting**: belongs in core and needs no GPU.
-5. **Tone mapping**, so that bright areas do not clip.
+1. **Browser build**, so that the gallery can be interactive.
+2. **Environment maps and tone mapping**: metal looks dark, and many glTF models are metal.
+3. **Raycasting**: belongs in core and needs no GPU.
+4. **Animation**, first of transforms, then skins; glTF files have both.
+5. **Vertex colours and spotlights**, the most common things that glTF import still leaves out.
 
-Before the repository becomes public: turn on private vulnerability reporting. Before publishing crates: test Windows and macOS.
+Before publishing crates: test Windows and macOS.

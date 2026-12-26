@@ -4,7 +4,7 @@ use std::{
 };
 
 use rust3d_core::{
-    Aabb, Camera, Color, Geometry, Light, Material, Mesh, ObjectKind, Scene,
+    Aabb, AlphaMode, Camera, Color, Geometry, Light, MapSlot, Material, Mesh, ObjectKind, Scene,
     math::{Mat4, Vec3, Vec4},
 };
 use wgpu::util::DeviceExt;
@@ -24,7 +24,7 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// `Frame` in the shader, in floats.
 const FRAME_FLOATS: usize = 16 + 4 + 4 + 4 + 16 + MAX_LIGHTS * 8;
 /// `Object` in the shader, in floats.
-const OBJECT_FLOATS: usize = 16 + 12 + 12;
+const OBJECT_FLOATS: usize = 16 + 12 + 12 + 4 + 8;
 /// Distance between `Object`s, in floats: 256 bytes, the largest alignment any
 /// adapter may require of dynamic offsets.
 const OBJECT_STRIDE: usize = 64;
@@ -374,9 +374,7 @@ impl Renderer {
                 .entry(address(&draw.mesh.geometry))
                 .or_insert_with(|| GpuGeometry::new(&self.device, &draw.mesh.geometry))
                 .prepare(&self.device, &draw.mesh.geometry, draw.pipeline.lines);
-            if let Some(map) = draw.mesh.material.color_map() {
-                self.textures.prepare(&self.device, &self.queue, map);
-            }
+            self.textures.prepare(&self.device, &self.queue, &draw.mesh.material);
         }
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -420,8 +418,7 @@ impl Renderer {
         pass.set_bind_group(2, &self.shadow_map.bind_group, &[]);
         for draw in &frame.draws {
             pass.set_pipeline(&self.pipelines.cache[&draw.pipeline]);
-            let map = draw.mesh.material.color_map();
-            pass.set_bind_group(3, self.textures.bind_group(map), &[]);
+            pass.set_bind_group(3, self.textures.bind_group(&draw.mesh.material), &[]);
             self.draw_mesh(&mut pass, draw);
         }
         drop(pass);
@@ -447,9 +444,14 @@ impl Renderer {
             }),
             ..Default::default()
         });
-        pass.set_pipeline(&self.pipelines.shadow);
         pass.set_bind_group(0, &self.frame_uniforms.bind_group, &[0]);
         for draw in frame.draws.iter().filter(|draw| draw.pipeline.casts_shadow()) {
+            if matches!(draw.mesh.material.alpha_mode(), AlphaMode::Cutoff(_)) {
+                pass.set_pipeline(&self.pipelines.shadow_cutout);
+                pass.set_bind_group(3, self.textures.bind_group(&draw.mesh.material), &[]);
+            } else {
+                pass.set_pipeline(&self.pipelines.shadow);
+            }
             self.draw_mesh(&mut pass, draw);
         }
     }
@@ -720,6 +722,8 @@ struct PipelineKey {
     double_sided: bool,
     /// The transform mirrors, which reverses the winding.
     mirrored: bool,
+    /// There are textures other than of colour.
+    detailed: bool,
 }
 
 impl PipelineKey {
@@ -742,6 +746,8 @@ struct Pipelines {
     object_layout: wgpu::BindGroupLayout,
     shadow_layout: wgpu::BindGroupLayout,
     shadow: wgpu::RenderPipeline,
+    /// As `shadow`, for materials with holes.
+    shadow_cutout: wgpu::RenderPipeline,
     layout: wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
     samples: u32,
@@ -804,13 +810,17 @@ impl Pipelines {
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
-        let shadow = shadow_pipeline(device, &shader, &[Some(&frame_layout), Some(&object_layout)]);
+        let (frame, object) = (Some(&frame_layout), Some(&object_layout));
+        let shadow = shadow_pipeline(device, &shader, &[frame, object], false);
+        let shadow_cutout =
+            shadow_pipeline(device, &shader, &[frame, object, None, Some(texture_layout)], true);
         Self {
             shader,
             frame_layout,
             object_layout,
             shadow_layout,
             shadow,
+            shadow_cutout,
             layout,
             format,
             samples,
@@ -856,7 +866,10 @@ impl Pipelines {
                 fragment: Some(wgpu::FragmentState {
                     module: shader,
                     entry_point: Some("fragment"),
-                    compilation_options: Default::default(),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &[("DETAILED", f64::from(u8::from(key.detailed)))],
+                        ..Default::default()
+                    },
                     targets: &[Some(wgpu::ColorTargetState {
                         format: *format,
                         blend: key.transparent.then_some(wgpu::BlendState::ALPHA_BLENDING),
@@ -875,6 +888,7 @@ fn shadow_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
     bind_group_layouts: &[Option<&wgpu::BindGroupLayout>],
+    cutout: bool,
 ) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("rust3d shadows"),
@@ -886,7 +900,7 @@ fn shadow_pipeline(
         layout: Some(&layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some("vertex_shadow"),
+            entry_point: Some(if cutout { "vertex_shadow_cutout" } else { "vertex_shadow" }),
             compilation_options: Default::default(),
             buffers: &[Some(VERTEX_LAYOUT)],
         },
@@ -902,7 +916,12 @@ fn shadow_pipeline(
             bias: wgpu::DepthBiasState { constant: 0, slope_scale: 2.5, clamp: 0.0 },
         }),
         multisample: Default::default(),
-        fragment: None,
+        fragment: cutout.then(|| wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fragment_shadow_cutout"),
+            compilation_options: Default::default(),
+            targets: &[],
+        }),
         multiview_mask: None,
         cache: None,
     })
@@ -972,7 +991,7 @@ impl<'a> FrameData<'a> {
                     lights.push(packed);
                 }
                 ObjectKind::Mesh(mesh) => {
-                    if let Some(map) = mesh.material.color_map() {
+                    for (_, map) in mesh.material.maps() {
                         let (width, height) = (map.data().width(), map.data().height());
                         if width.max(height) > max_texture_size {
                             let (name, max) = (visit.object.name.clone(), max_texture_size);
@@ -988,6 +1007,7 @@ impl<'a> FrameData<'a> {
                         transparent: mesh.material.is_transparent(),
                         double_sided: mesh.material.is_double_sided(),
                         mirrored: visit.world.determinant() < 0.0,
+                        detailed: mesh.material.maps().any(|(slot, _)| slot != MapSlot::Color),
                     };
                     if pipeline.casts_shadow() {
                         casters.push(bounds.transformed(visit.world));
@@ -1045,6 +1065,17 @@ fn push_object(objects: &mut Vec<f32>, world: Mat4, material: &Material) {
         Material::Standard(m) => (m.roughness, m.metalness, m.emissive, 0.0),
         _ => (1.0, 0.0, Color::BLACK, 1.0),
     };
+    // Without a normal map, its white stand-in must not tilt anything.
+    let normal_scale = match material {
+        Material::Standard(m) if m.normal_map.is_some() => m.normal_scale,
+        _ => 0.0,
+    };
+    let cutoff = match material.alpha_mode() {
+        AlphaMode::Cutoff(cutoff) => cutoff,
+        AlphaMode::Opaque => 0.0,
+        _ => -1.0,
+    };
+    let repeat = |slot| material.map(slot).map_or([1.0; 2], |map| map.repeat);
     let color = material.color();
     objects.extend(world.to_cols_array());
     for column in normal_matrix(world) {
@@ -1053,7 +1084,9 @@ fn push_object(objects: &mut Vec<f32>, world: Mat4, material: &Material) {
     objects.extend([color.r, color.g, color.b, material.opacity()]);
     objects.extend([emissive.r, emissive.g, emissive.b, unlit]);
     objects.extend([roughness, metalness]);
-    objects.extend(material.color_map().map_or([1.0; 2], |map| map.repeat));
+    objects.extend(repeat(MapSlot::Color));
+    objects.extend([normal_scale, cutoff, 0.0, 0.0]);
+    objects.extend(MapSlot::ALL[1..].iter().flat_map(|&slot| repeat(slot)));
     objects.resize(end, 0.0);
 }
 

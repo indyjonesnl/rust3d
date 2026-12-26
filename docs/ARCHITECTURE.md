@@ -5,7 +5,9 @@
         \                 /
          rust3d                 prelude, one error type, optional window loop
         /       \
- rust3d-core   rust3d-render    what a scene is  |  how it becomes pixels
+ rust3d-assets  rust3d-render   files  |  how a scene becomes pixels
+        \       /   |
+       rust3d-core  |           what a scene is
                     |
                   wgpu
                     |
@@ -17,12 +19,13 @@
 | Crate | Responsibility | Must not |
 | --- | --- | --- |
 | `rust3d-core` | Scene graph, geometry, materials, lights, cameras, orbit arithmetic, colours. With `json`: scene files and reports | Know about GPUs, windows or files |
-| `rust3d-render` | Selecting a driver, drawing a `Scene` with a `Camera`, reading pixels, PNG, image comparison | Change the scene |
+| `rust3d-assets` | Images: PNG, JPEG, comparison. With `gltf`: models. With `json`: loading what scene files mention | Draw |
+| `rust3d-render` | Selecting a driver, drawing a `Scene` with a `Camera`, reading pixels | Change the scene |
 | `rust3d` | What applications depend on: re-exports, `Error`, `window::run` | Contain logic of its own beyond the window loop |
 | `rust3d-cli` | The `rust3d` command | Do anything the libraries cannot |
 
 Geometry, materials and cameras are modules, not crates: nobody needs one without the
-others yet. See [ADR 5](decisions/0005-four-crates.md).
+others yet. See [ADR 5](decisions/0005-four-crates.md) and, for assets, [ADR 8](decisions/0008-gltf-and-assets.md).
 
 ## The scene
 
@@ -51,10 +54,12 @@ sRGB and stored linear. Light intensities have three.js's meaning.
    mipmaps, and build pipelines for
    new combinations of topology, blending, culling and winding.
 3. **Shadows**, if a light casts them: draw the distance from the light to opaque meshes into a 2048 x 2048
-   shadow map, fitted to their bounds. There is nothing to configure, unlike in three.js. Lookups are moved a
+   shadow map, fitted to their bounds. Meshes with an alpha cutoff also look at their colour map there. There is nothing to configure, unlike in three.js. Lookups are moved a
    little along the surface normal, and depths are biased by slope, so that surfaces do not shadow themselves.
 4. **Draw** in one render pass with 4x multisampling and a depth buffer. There is one
-   shader for all materials; without a texture it samples a white pixel. An sRGB target format encodes the output.
+   shader for all materials; without a texture it samples a white pixel. Materials with more than a colour map use a
+   variant of the pipeline that also samples the other maps, so simple ones do not pay for them. Normal maps need no
+   tangents: the shader derives them from how texture coordinates change between pixels. An sRGB target format encodes the output.
 5. **Finish.** Present if there is a window. Free geometries and textures the program has dropped.
    Return any error wgpu reported; it never panics.
 
