@@ -1,4 +1,9 @@
-use std::{convert::Infallible, fmt, str::FromStr};
+use std::{
+    convert::Infallible,
+    fmt,
+    str::FromStr,
+    sync::{Mutex, PoisonError},
+};
 
 use crate::RenderError;
 
@@ -126,6 +131,9 @@ fn instance(conformant_only: bool) -> wgpu::Instance {
     descriptor
         .flags
         .set(wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER, !conformant_only);
+    // Drivers are loaded here, which with NVIDIA's crashes if two threads do it.
+    static LOADING: Mutex<()> = Mutex::new(());
+    let _guard = LOADING.lock().unwrap_or_else(PoisonError::into_inner);
     wgpu::Instance::new(descriptor)
 }
 
