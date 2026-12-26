@@ -8,6 +8,7 @@ mod adapter;
 mod error;
 mod image;
 mod renderer;
+mod texture;
 
 pub use adapter::{AdapterInfo, AdapterPreference, list_adapters};
 pub use error::RenderError;

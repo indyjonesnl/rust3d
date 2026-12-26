@@ -19,6 +19,7 @@ pub mod report;
 mod scene;
 #[cfg(feature = "json")]
 pub mod scene_file;
+mod texture;
 mod transform;
 
 pub use camera::{Camera, OrthographicCamera, PerspectiveCamera};
@@ -34,4 +35,5 @@ pub use orbit::OrbitControls;
 pub use scene::{
     IntoObject, Mesh, Object3D, ObjectId, ObjectKind, Scene, SceneError, Traverse, Visit,
 };
+pub use texture::{Filter, Texture, TextureData, TextureError, Wrap};
 pub use transform::Transform;

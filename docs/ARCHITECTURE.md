@@ -33,7 +33,8 @@ world matrix; matrices are computed on the way, so nothing can be stale and ther
 `updateMatrixWorld`.
 
 `Geometry` is an immutable, reference-counted handle: cloning shares vertices.
-Materials are small plain values stored in each mesh.
+Materials are small values stored in each mesh. `Texture` is a shared handle like `Geometry`; see
+[ADR 7](decisions/0007-textures.md).
 
 Conventions are those of three.js: right-handed, +Y up, cameras and directional lights
 face local -Z, counter-clockwise front faces, XYZ Euler angles. Colours are written in
@@ -46,17 +47,18 @@ sRGB and stored linear. Light intensities have three.js's meaning.
 1. **Collect.** Walk the scene once. Pack lights and per-object data into float arrays and
    list the draws: opaque in scene order, then transparent from back to front. Bad input
    (non-finite matrices, too many lights) is an error here, before the GPU is involved.
-2. **Upload.** Write uniforms. Upload geometries not seen before, and build pipelines for
+2. **Upload.** Write uniforms. Upload geometries and textures not seen before, the latter with
+   mipmaps, and build pipelines for
    new combinations of topology, blending, culling and winding.
 3. **Shadows**, if a light casts them: draw the distance from the light to opaque meshes into a 2048 x 2048
    shadow map, fitted to their bounds. There is nothing to configure, unlike in three.js. Lookups are moved a
    little along the surface normal, and depths are biased by slope, so that surfaces do not shadow themselves.
 4. **Draw** in one render pass with 4x multisampling and a depth buffer. There is one
-   shader for all materials. An sRGB target format encodes the output.
-5. **Finish.** Present if there is a window. Free geometries the program has dropped.
+   shader for all materials; without a texture it samples a white pixel. An sRGB target format encodes the output.
+5. **Finish.** Present if there is a window. Free geometries and textures the program has dropped.
    Return any error wgpu reported; it never panics.
 
-GPU copies of geometry are found by the address of the shared allocation. Each entry holds
+GPU copies of geometries and textures are found by the address of the shared allocation. Each entry holds
 a `Weak`, which keeps that address from being reused while the entry exists.
 
 ## Several backends

@@ -159,6 +159,32 @@ fn validate_lists_problems_and_fails() {
 }
 
 #[test]
+fn images_are_found_beside_the_scene() {
+    let scene = temporary("poster.json");
+    let text = r#"{"version": 1, "camera": {"type": "orthographic", "height": 1, "position": [0, 0, 5]},
+        "objects": [{"mesh": {"geometry": {"type": "plane", "size": [9, 9]},
+        "material": {"type": "basic", "color_map": {"image": "poster.png"}}}}]}"#;
+    fs::write(&scene, text).unwrap();
+    let _ = fs::remove_file(temporary("poster.png"));
+    let scene = scene.to_str().unwrap();
+    let output = rust3d(&["validate", scene]);
+    assert_eq!(output.status.code(), Some(1));
+    let problem = &json(&output)["problems"][0];
+    assert_eq!(problem["path"], "objects[0].mesh.material.color_map.image");
+    assert!(problem["message"].as_str().unwrap().contains("poster.png"), "{problem}");
+
+    let blue = [0x33, 0x66, 0x99, 255];
+    let image = Image::from_pixels(1, 1, vec![blue]).unwrap();
+    image.save_png(temporary("poster.png")).unwrap();
+    assert!(rust3d(&["validate", scene]).status.success());
+    let picture = temporary("poster-drawn.png");
+    assert!(rust3d(&["render", scene, "-o", picture.to_str().unwrap()]).status.success());
+    assert_eq!(Image::load_png(picture).unwrap().pixel(600, 300), Some(blue));
+    let report = json(&rust3d(&["inspect", scene]));
+    assert_eq!(report["objects"][0]["mesh"]["color_map"]["width"], 1);
+}
+
+#[test]
 fn diff_notices_a_change() {
     let (a, b) = (temporary("a.png"), temporary("b.png"));
     Image::from_pixels(2, 1, vec![[0, 0, 0, 255]; 2]).unwrap().save_png(&a).unwrap();

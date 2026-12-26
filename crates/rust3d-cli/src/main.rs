@@ -17,7 +17,7 @@ use std::{
 use clap::{Args, Parser, Subcommand};
 use rust3d::{
     core::{
-        Camera, Scene,
+        Camera, Scene, Texture,
         report::SceneReport,
         scene_file::{SceneFile, SceneFileError},
     },
@@ -142,8 +142,10 @@ fn run(command: Command) -> Result<(bool, Value), Box<dyn Error>> {
             (true, serde_json::to_value(SceneReport::new(&scene, camera.as_ref()))?)
         }
         Command::Validate { scene } => {
-            let problems = match SceneFile::parse(&read(&scene)?) {
-                Ok(file) => serde_json::to_value(file.problems())?,
+            let built = SceneFile::parse(&read(&scene)?).and_then(|file| build(&scene, &file));
+            let problems = match built {
+                Ok(_) => json!([]),
+                Err(SceneFileError::Invalid(problems)) => serde_json::to_value(problems)?,
                 Err(SceneFileError::Parse(e)) => {
                     json!([{ "path": null, "message": e.to_string() }])
                 }
@@ -207,11 +209,24 @@ fn read(path: &Path) -> Result<String, Box<dyn Error>> {
     Ok(text)
 }
 
-fn load(path: &Path, size: &Size) -> Result<(Scene, Box<dyn Camera>), Box<dyn Error>> {
+/// A scene and the camera to view it with.
+type Shown = (Scene, Box<dyn Camera>);
+
+/// Builds the scene in a file, along with its images.
+fn build(path: &Path, file: &SceneFile) -> Result<Shown, SceneFileError> {
+    file.build_with(|image| Image::load_png(beside(path, image)).map(Texture::from))
+}
+
+/// Where an image is that a scene file mentions.
+fn beside(scene: &Path, image: &str) -> PathBuf {
+    scene.parent().unwrap_or(Path::new("")).join(image)
+}
+
+fn load(path: &Path, size: &Size) -> Result<Shown, Box<dyn Error>> {
     if size.width == 0 || size.height == 0 {
         return Err("width and height must be at least 1".into());
     }
-    let (scene, mut camera) = SceneFile::parse(&read(path)?)?.build()?;
+    let (scene, mut camera) = build(path, &SceneFile::parse(&read(path)?)?)?;
     camera.set_aspect(size.width as f32 / size.height as f32);
     Ok((scene, camera))
 }

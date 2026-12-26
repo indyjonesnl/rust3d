@@ -12,3 +12,6 @@ scenes, compares them with approved pictures and writes a page.
 
 Then: `OrbitControls`, mouse input in windows, and `rust3d view`, which shows a scene file
 and follows its changes.
+
+Then: colour textures (`color_map`) from PNG files or pixels, in Rust and JSON. Materials are
+no longer `Copy`. `Image::load_png` also reads grey images.

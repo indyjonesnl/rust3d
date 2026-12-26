@@ -7,7 +7,9 @@
 use glam::{Mat4, Vec3, Vec4};
 use serde::Serialize;
 
-use crate::{Aabb, Camera, Color, Light, Material, ObjectKind, Scene, Visit};
+use crate::{
+    Aabb, Camera, Color, Filter, Light, Material, ObjectKind, Scene, Texture, Visit, Wrap,
+};
 
 /// A scene as seen by one camera. Serialises to JSON.
 #[derive(Clone, Debug, Serialize)]
@@ -105,6 +107,9 @@ pub struct MeshReport {
     pub material: &'static str,
     /// Base colour.
     pub color: Color,
+    /// Image on the surface.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_map: Option<TextureReport>,
     /// Opacity.
     pub opacity: f32,
     /// World-space bounds.
@@ -112,6 +117,37 @@ pub struct MeshReport {
     /// Where the bounds land on screen, or `null` if entirely out of view.
     /// Occlusion by other objects is not considered.
     pub screen: Option<ScreenRect>,
+}
+
+/// A texture.
+#[derive(Clone, Debug, Serialize)]
+pub struct TextureReport {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Whether every pixel is opaque.
+    pub opaque: bool,
+    /// See [`Texture::repeat`].
+    pub repeat: [f32; 2],
+    /// See [`Texture::filter`].
+    pub filter: Filter,
+    /// See [`Texture::wrap`].
+    pub wrap: Wrap,
+}
+
+impl From<&Texture> for TextureReport {
+    fn from(texture: &Texture) -> Self {
+        let data = texture.data();
+        Self {
+            width: data.width(),
+            height: data.height(),
+            opaque: data.is_opaque(),
+            repeat: texture.repeat,
+            filter: texture.filter,
+            wrap: texture.wrap,
+        }
+    }
 }
 
 /// A rectangle on screen, as fractions of the image: `(0, 0)` is the top left
@@ -212,6 +248,18 @@ impl SceneReport {
                             );
                         }
                     }
+                    let uvs = mesh.geometry.uvs();
+                    if visit.visible
+                        && mesh.material.color_map().is_some()
+                        && uvs.iter().all(|uv| *uv == uvs[0])
+                    {
+                        warn(
+                            "no-uvs",
+                            "geometry has no texture coordinates, so its texture shows as one \
+                             colour"
+                                .to_owned(),
+                        );
+                    }
                     mesh_report = Some(MeshReport {
                         geometry: mesh.geometry.kind(),
                         vertices: mesh.geometry.positions().len(),
@@ -221,6 +269,7 @@ impl SceneReport {
                             Material::Standard(_) => "standard",
                         },
                         color: mesh.material.color(),
+                        color_map: mesh.material.color_map().map(Into::into),
                         opacity: mesh.material.opacity(),
                         world_bounds: bounds.into(),
                         screen,
@@ -363,6 +412,18 @@ mod tests {
         assert_eq!(codes(&scene), ["out-of-view", "no-light"]);
         scene[id].visible = false;
         assert_eq!(codes(&scene), ["nothing-visible"]);
+    }
+
+    #[test]
+    fn a_texture_needs_coordinates() {
+        let white = Texture::new(1, 1, vec![[255; 4]]).unwrap();
+        let material = BasicMaterial::new().color_map(white);
+        let mut scene = Scene::new();
+        scene.add(cube(material.clone()));
+        assert!(codes(&scene).is_empty());
+        let corners = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        scene.add(Mesh::new(BufferGeometry::new(corners).build().unwrap(), material));
+        assert_eq!(codes(&scene), ["no-uvs"]);
     }
 
     #[test]

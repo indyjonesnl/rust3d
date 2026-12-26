@@ -4,6 +4,8 @@ use std::{
     path::Path,
 };
 
+use rust3d_core::Texture;
+
 /// An 8-bit sRGB image with alpha, stored row by row from the top left.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Image {
@@ -25,8 +27,9 @@ pub enum ImageError {
     /// Writing failed.
     #[error("cannot write PNG: {0}")]
     Encode(#[from] png::EncodingError),
-    /// The PNG has a pixel layout other than 8-bit RGB or RGBA.
-    #[error("unsupported PNG pixel format {0:?}: expected RGB or RGBA")]
+    /// The PNG has a pixel layout other than 8-bit grey or RGB, with or without
+    /// alpha.
+    #[error("unsupported PNG pixel format {0:?}")]
     Format(png::ColorType),
 }
 
@@ -49,10 +52,11 @@ impl ImageDiff {
 }
 
 impl Image {
-    /// Wraps pixels; `None` unless there are exactly `width * height`.
+    /// Wraps pixels; `None` unless there are exactly `width * height`, and at
+    /// least one.
     pub fn from_pixels(width: u32, height: u32, pixels: Vec<[u8; 4]>) -> Option<Self> {
         let expected = u64::from(width) * u64::from(height);
-        (pixels.len() as u64 == expected).then_some(Self { width, height, pixels })
+        (expected > 0 && pixels.len() as u64 == expected).then_some(Self { width, height, pixels })
     }
 
     /// Width in pixels.
@@ -108,11 +112,11 @@ impl Image {
         Ok(())
     }
 
-    /// Reads an RGB or RGBA PNG.
+    /// Reads a PNG of any kind. 16-bit channels are reduced to 8 bits.
     ///
     /// # Errors
     ///
-    /// Fails if the file cannot be read or has another pixel format.
+    /// Fails if the file cannot be read or is not a PNG.
     pub fn load_png(path: impl AsRef<Path>) -> Result<Self, ImageError> {
         let mut decoder = png::Decoder::new(BufReader::new(File::open(path)?));
         decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
@@ -125,9 +129,20 @@ impl Image {
             png::ColorType::Rgb => {
                 data.as_chunks().0.iter().map(|&[r, g, b]| [r, g, b, 255]).collect()
             }
-            other => return Err(ImageError::Format(other)),
+            png::ColorType::Grayscale => data.iter().map(|&v| [v, v, v, 255]).collect(),
+            png::ColorType::GrayscaleAlpha => {
+                data.as_chunks().0.iter().map(|&[v, a]| [v, v, v, a]).collect()
+            }
+            other @ png::ColorType::Indexed => return Err(ImageError::Format(other)),
         };
         Ok(Self { width: info.width, height: info.height, pixels })
+    }
+}
+
+/// So that materials accept images: `.color_map(Image::load_png("wood.png")?)`.
+impl From<Image> for Texture {
+    fn from(image: Image) -> Self {
+        Self::new(image.width, image.height, image.pixels).expect("images are never empty")
     }
 }
 
@@ -157,7 +172,27 @@ mod tests {
     }
 
     #[test]
+    fn grey_and_indexed_pngs_become_rgba() {
+        let load = |color, data: &[u8]| {
+            let name = format!("rust3d-{color:?}-{}.png", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            let mut encoder = png::Encoder::new(File::create(&path).unwrap(), 1, 1);
+            encoder.set_color(color);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_palette(vec![1, 2, 3, 4, 5, 6]);
+            encoder.write_header().unwrap().write_image_data(data).unwrap();
+            let loaded = Image::load_png(&path);
+            std::fs::remove_file(&path).unwrap();
+            loaded.unwrap().pixels()[0]
+        };
+        assert_eq!(load(png::ColorType::Grayscale, &[7]), [7, 7, 7, 255]);
+        assert_eq!(load(png::ColorType::GrayscaleAlpha, &[7, 8]), [7, 7, 7, 8]);
+        assert_eq!(load(png::ColorType::Indexed, &[1]), [4, 5, 6, 255]);
+    }
+
+    #[test]
     fn wrong_pixel_counts_are_refused() {
         assert_eq!(Image::from_pixels(2, 2, vec![[0; 4]; 3]), None);
+        assert_eq!(Image::from_pixels(0, 2, vec![]), None);
     }
 }

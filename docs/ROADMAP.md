@@ -8,10 +8,10 @@ See [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
 ## 0.2: scenes worth looking at (in progress)
 
-Done: shadows for one directional light; a gallery with approved pictures.
+Done: shadows for one directional light; a gallery with approved pictures; colour textures.
 
-- Textures, with a colour space per texture
-- glTF and GLB import (meshes, materials, hierarchy)
+- glTF and GLB import (meshes, materials, hierarchy), and the textures it needs: roughness and metalness, normals,
+  emission; JPEG; alpha cutoff
 - Tone mapping, as a choice
 
 ## 0.3: interaction (in progress)

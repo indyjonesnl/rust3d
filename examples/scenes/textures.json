@@ -1,0 +1,212 @@
+{
+  "version": 1,
+  "background": "#9fc4dd",
+  "camera": {
+    "type": "perspective",
+    "fov": 38,
+    "position": [3.6, 2.5, 7.4],
+    "look_at": [0, 1, 0]
+  },
+  "objects": [
+    {
+      "name": "floor",
+      "rotation": [-90, 0, 0],
+      "mesh": {
+        "geometry": {
+          "type": "plane",
+          "size": [12, 12]
+        },
+        "material": {
+          "type": "standard",
+          "color_map": {
+            "pixels": [
+              ["#d9d4c7", "#6f7a80"],
+              ["#6f7a80", "#d9d4c7"]
+            ],
+            "filter": "nearest",
+            "repeat": [6, 6]
+          },
+          "roughness": 0.7
+        }
+      }
+    },
+    {
+      "name": "wall",
+      "position": [0, 1.5, -2],
+      "mesh": {
+        "geometry": {
+          "type": "plane",
+          "size": [8, 3]
+        },
+        "material": {
+          "type": "standard",
+          "color_map": {
+            "image": "textures/bricks.png",
+            "repeat": [4, 1.5]
+          },
+          "double_sided": true
+        }
+      }
+    },
+    {
+      "name": "crates",
+      "children": [
+        {
+          "name": "left",
+          "position": [-1.7, 0.5, -0.6],
+          "rotation": [0, 12, 0],
+          "mesh": {
+            "geometry": {
+              "type": "box",
+              "size": [1, 1, 1]
+            },
+            "material": {
+              "type": "standard",
+              "color_map": {
+                "image": "textures/crate.png"
+              },
+              "roughness": 0.8
+            }
+          }
+        },
+        {
+          "name": "right",
+          "position": [-0.55, 0.5, -0.9],
+          "rotation": [0, -8, 0],
+          "mesh": {
+            "geometry": {
+              "type": "box",
+              "size": [1, 1, 1]
+            },
+            "material": {
+              "type": "standard",
+              "color_map": {
+                "image": "textures/crate.png"
+              },
+              "roughness": 0.8
+            }
+          }
+        },
+        {
+          "name": "top",
+          "position": [-1.15, 1.4, -0.75],
+          "rotation": [0, 30, 0],
+          "mesh": {
+            "geometry": {
+              "type": "box",
+              "size": [0.8, 0.8, 0.8]
+            },
+            "material": {
+              "type": "standard",
+              "color_map": {
+                "image": "textures/crate.png"
+              },
+              "roughness": 0.8
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "ball",
+      "position": [0.75, 0.55, 0.5],
+      "rotation": [0, 20, -25],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.55,
+          "segments": [48, 24]
+        },
+        "material": {
+          "type": "standard",
+          "roughness": 0.3,
+          "color_map": {
+            "pixels": [
+              ["#e8433f", "#ffffff", "#2f7fd6", "#ffffff", "#f5c33b", "#ffffff"]
+            ],
+            "filter": "nearest"
+          }
+        }
+      }
+    },
+    {
+      "name": "fence",
+      "position": [2.6, 0.8, 0.2],
+      "rotation": [0, -35, 0],
+      "children": [
+        {
+          "name": "mesh",
+          "mesh": {
+            "geometry": {
+              "type": "plane",
+              "size": [2, 1.6]
+            },
+            "material": {
+              "type": "standard",
+              "color_map": {
+                "image": "textures/fence.png",
+                "repeat": [2.5, 2]
+              },
+              "double_sided": true,
+              "metalness": 0.3,
+              "roughness": 0.5
+            }
+          }
+        },
+        {
+          "name": "post 1",
+          "position": [-1, 0, 0],
+          "mesh": {
+            "geometry": {
+              "type": "cylinder",
+              "radius_top": 0.05,
+              "radius_bottom": 0.05,
+              "height": 1.6
+            },
+            "material": {
+              "type": "standard",
+              "color": "#8a9299",
+              "roughness": 0.5
+            }
+          }
+        },
+        {
+          "name": "post 2",
+          "position": [1, 0, 0],
+          "mesh": {
+            "geometry": {
+              "type": "cylinder",
+              "radius_top": 0.05,
+              "radius_bottom": 0.05,
+              "height": 1.6
+            },
+            "material": {
+              "type": "standard",
+              "color": "#8a9299",
+              "roughness": 0.5
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "sky",
+      "light": {
+        "type": "ambient",
+        "color": "#dcecff",
+        "intensity": 0.9
+      }
+    },
+    {
+      "name": "sun",
+      "position": [4, 6, 5],
+      "look_at": [0, 0, 0],
+      "light": {
+        "type": "directional",
+        "color": "#fff1dc",
+        "intensity": 3,
+        "cast_shadow": true
+      }
+    }
+  ]
+}

@@ -12,6 +12,7 @@ use wgpu::util::DeviceExt;
 use crate::{
     Image, RenderError,
     adapter::{self, AdapterInfo, AdapterPreference},
+    texture::Textures,
 };
 
 /// Most directional and point lights a scene can have. Must match the shader.
@@ -126,7 +127,9 @@ impl RendererBuilder {
             }
         };
 
-        let pipelines = Pipelines::new(&device, output.view_format(), self.samples);
+        let textures = Textures::new(&device, &queue);
+        let pipelines =
+            Pipelines::new(&device, &textures.layout, output.view_format(), self.samples);
         let frame_uniforms =
             Uniforms::new(&device, &pipelines.frame_layout, FRAME_FLOATS, FRAME_FLOATS);
         let object_uniforms =
@@ -138,6 +141,7 @@ impl RendererBuilder {
             samples: self.samples,
             max_size,
             geometries: HashMap::new(),
+            textures,
             // Always bound, so it must exist; full size only once it is used.
             shadow_map: ShadowMap::new(&device, &pipelines.shadow_layout, 1),
             pipelines,
@@ -184,6 +188,7 @@ pub struct Renderer {
     /// Uploaded geometries by address. The `Weak` inside keeps the address from
     /// being reused while the entry exists.
     geometries: HashMap<usize, GpuGeometry>,
+    textures: Textures,
     error: Arc<Mutex<Option<String>>>,
 }
 
@@ -241,10 +246,11 @@ impl Renderer {
     ///
     /// # Errors
     ///
-    /// Fails if the scene has too many lights or shadow-casting lights, the camera or a transform is not
-    /// finite, or the driver reports an error.
+    /// Fails if the scene has too many lights or shadow-casting lights, a texture
+    /// is too large, the camera or a transform is not finite, or the driver
+    /// reports an error.
     pub fn render(&mut self, scene: &Scene, camera: &dyn Camera) -> Result<(), RenderError> {
-        let frame = FrameData::collect(scene, camera)?;
+        let frame = FrameData::collect(scene, camera, self.max_size)?;
         let (surface_texture, view) = match &self.output {
             Output::Offscreen(texture) => (None, texture.create_view(&Default::default())),
             Output::Window { surface, config } => match surface.get_current_texture() {
@@ -271,6 +277,7 @@ impl Renderer {
             self.queue.present(texture);
         }
         self.geometries.retain(|_, g| g.source.strong_count() > 0);
+        self.textures.clean_up();
         self.check()
     }
 
@@ -367,6 +374,9 @@ impl Renderer {
                 .entry(address(&draw.mesh.geometry))
                 .or_insert_with(|| GpuGeometry::new(&self.device, &draw.mesh.geometry))
                 .prepare(&self.device, &draw.mesh.geometry, draw.pipeline.lines);
+            if let Some(map) = draw.mesh.material.color_map() {
+                self.textures.prepare(&self.device, &self.queue, map);
+            }
         }
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -410,6 +420,8 @@ impl Renderer {
         pass.set_bind_group(2, &self.shadow_map.bind_group, &[]);
         for draw in &frame.draws {
             pass.set_pipeline(&self.pipelines.cache[&draw.pipeline]);
+            let map = draw.mesh.material.color_map();
+            pass.set_bind_group(3, self.textures.bind_group(map), &[]);
             self.draw_mesh(&mut pass, draw);
         }
         drop(pass);
@@ -660,8 +672,10 @@ fn address(geometry: &Geometry) -> usize {
 
 impl GpuGeometry {
     fn new(device: &wgpu::Device, geometry: &Geometry) -> Self {
-        let vertices: Vec<[[f32; 3]; 2]> =
-            geometry.positions().iter().zip(geometry.normals()).map(|(&p, &n)| [p, n]).collect();
+        let attributes = geometry.positions().iter().zip(geometry.normals()).zip(geometry.uvs());
+        let vertices: Vec<[f32; 8]> = attributes
+            .map(|((&[x, y, z], &[nx, ny, nz]), &[u, v])| [x, y, z, nx, ny, nz, u, v])
+            .collect();
         let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("rust3d vertices"),
             contents: bytemuck::cast_slice(&vertices),
@@ -714,11 +728,11 @@ impl PipelineKey {
     }
 }
 
-/// Positions and normals, interleaved.
+/// Positions, normals and texture coordinates, interleaved.
 const VERTEX_LAYOUT: wgpu::VertexBufferLayout<'_> = wgpu::VertexBufferLayout {
-    array_stride: 24,
+    array_stride: 32,
     step_mode: wgpu::VertexStepMode::Vertex,
-    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
 };
 
 #[derive(Debug)]
@@ -735,7 +749,12 @@ struct Pipelines {
 }
 
 impl Pipelines {
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        texture_layout: &wgpu::BindGroupLayout,
+        format: wgpu::TextureFormat,
+        samples: u32,
+    ) -> Self {
         let bind_group_layout = |floats: usize| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("rust3d uniforms"),
@@ -776,7 +795,12 @@ impl Pipelines {
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("rust3d"),
-            bind_group_layouts: &[Some(&frame_layout), Some(&object_layout), Some(&shadow_layout)],
+            bind_group_layouts: &[
+                Some(&frame_layout),
+                Some(&object_layout),
+                Some(&shadow_layout),
+                Some(texture_layout),
+            ],
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
@@ -903,7 +927,11 @@ struct FrameData<'a> {
 }
 
 impl<'a> FrameData<'a> {
-    fn collect(scene: &'a Scene, camera: &dyn Camera) -> Result<Self, RenderError> {
+    fn collect(
+        scene: &'a Scene,
+        camera: &dyn Camera,
+        max_texture_size: u32,
+    ) -> Result<Self, RenderError> {
         let view = camera.view_matrix();
         let projection = camera.projection_matrix();
         let clip_from_world = projection * view;
@@ -944,13 +972,20 @@ impl<'a> FrameData<'a> {
                     lights.push(packed);
                 }
                 ObjectKind::Mesh(mesh) => {
+                    if let Some(map) = mesh.material.color_map() {
+                        let (width, height) = (map.data().width(), map.data().height());
+                        if width.max(height) > max_texture_size {
+                            let (name, max) = (visit.object.name.clone(), max_texture_size);
+                            return Err(RenderError::TextureSize { name, width, height, max });
+                        }
+                    }
                     let object = objects.len() / OBJECT_STRIDE;
                     push_object(&mut objects, visit.world, &mesh.material);
                     let bounds = mesh.geometry.bounds();
                     let centre = visit.world.transform_point3((bounds.min + bounds.max) * 0.5);
                     let pipeline = PipelineKey {
                         lines: mesh.material.is_wireframe(),
-                        transparent: mesh.material.opacity() < 1.0,
+                        transparent: mesh.material.is_transparent(),
                         double_sided: mesh.material.is_double_sided(),
                         mirrored: visit.world.determinant() < 0.0,
                     };
@@ -1018,6 +1053,7 @@ fn push_object(objects: &mut Vec<f32>, world: Mat4, material: &Material) {
     objects.extend([color.r, color.g, color.b, material.opacity()]);
     objects.extend([emissive.r, emissive.g, emissive.b, unlit]);
     objects.extend([roughness, metalness]);
+    objects.extend(material.color_map().map_or([1.0; 2], |map| map.repeat));
     objects.resize(end, 0.0);
 }
 
@@ -1064,6 +1100,27 @@ mod tests {
         scene.remove(b);
         renderer.render(&scene, &camera).unwrap();
         assert!(renderer.geometries.is_empty());
+    }
+
+    #[test]
+    fn textures_are_shared_and_freed_when_dropped() {
+        use rust3d_core::{BasicMaterial, Filter, OrthographicCamera, PlaneGeometry, Texture};
+
+        let mut renderer = Renderer::new(8, 8).unwrap();
+        let camera = OrthographicCamera::new(2.0, 1.0, 0.1, 10.0).at(0.0, 0.0, 5.0);
+        let texture = Texture::new(1, 1, vec![[255; 4]]).unwrap();
+        let mut scene = Scene::new();
+        for map in [texture.clone(), texture.repeat(2.0, 2.0).filter(Filter::Nearest)] {
+            let material = BasicMaterial::new().color_map(map);
+            scene.add(Mesh::new(PlaneGeometry::new(1.0, 1.0), material));
+        }
+        renderer.render(&scene, &camera).unwrap();
+        assert_eq!(renderer.textures.len(), 1);
+        renderer.render(&Scene::new(), &camera).unwrap();
+        assert_eq!(renderer.textures.len(), 1, "still in use by the first scene");
+        drop(scene);
+        renderer.render(&Scene::new(), &camera).unwrap();
+        assert_eq!(renderer.textures.len(), 0);
     }
 
     #[test]

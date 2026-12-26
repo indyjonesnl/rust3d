@@ -8,12 +8,13 @@ progress. Hosted on GitHub; no crates published.
 - **Scene**: graph with groups, meshes and lights; transforms; perspective and orthographic cameras
 - **Geometry**: box, sphere, plane, cylinder, cone, torus, custom buffers with computed normals
 - **Materials**: basic and standard (metallic-roughness), opacity, wireframe, double-sided
+- **Textures**: colour maps from PNG or pixels, with mipmaps, repeating, sharp or smooth, transparent pixels
 - **Lights**: ambient, directional, point; at most 16 directional and point lights together
 - **Shadows**: from one directional light, fitted to the scene
 - **Rendering**: offscreen and in windows, 4x multisampling, choice of driver, PNG, image comparison
 - **For agents**: JSON scenes, validation, reports, the `rust3d` command
-- **Gallery**: `rust3d gallery` draws all scenes, compares them with approved pictures and writes a page; five example scenes
-- **Looking around**: `OrbitControls`, mouse input, and `rust3d view`, which follows changes to a scene file
+- **Gallery**: `rust3d gallery` draws all scenes, compares them with approved pictures and writes a page; six example scenes
+- **Looking around**: `OrbitControls`, mouse input, and `rust3d view`, which follows changes to a scene file and its images
 
 Experimental: windows, and rendering on VROOOM.
 
@@ -37,6 +38,8 @@ Experimental: windows, and rendering on VROOOM.
 - Bright areas clip to white; there is no tone mapping.
 - Metals look dark, because there are no environment maps.
 - Transparent objects are sorted by their centres, so intersecting ones can blend wrongly.
+- Meshes with partly transparent textures cast no shadow, and there is no alpha cutoff.
+- Textures blur at shallow angles (no anisotropic filtering).
 - The shadow map covers all opaque meshes, so shadows are coarse in scenes with a very large floor.
 - Every object is drawn, even out of view, with one draw call each.
 - Wireframe lines are one pixel wide.
@@ -56,8 +59,8 @@ Experimental: windows, and rendering on VROOOM.
 
 ## Next tasks
 
-1. **Textures** (core type, sRGB and linear, mipmaps, JSON): needed by glTF and most real scenes.
-2. **glTF import**, in a new `rust3d-assets` crate, tested with Khronos' sample models.
+1. **glTF import**, in a new `rust3d-assets` crate, tested with Khronos' sample models. Brings JPEG and an alpha cutoff.
+2. **Roughness, metalness, normal and emission textures**, which those models use. These are linear, except emission.
 3. **Browser build**, so that the gallery can be interactive.
 4. **Raycasting**: belongs in core and needs no GPU.
 5. **Tone mapping**, so that bright areas do not clip.

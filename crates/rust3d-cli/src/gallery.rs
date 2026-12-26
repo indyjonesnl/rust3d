@@ -116,7 +116,8 @@ fn process(
     path: &Path,
     name: &str,
 ) -> Result<Entry, Box<dyn Error>> {
-    let (scene, mut camera) = SceneFile::parse(&fs::read_to_string(path)?)?.build()?;
+    let file = SceneFile::parse(&fs::read_to_string(path)?)?;
+    let (scene, mut camera) = crate::build(path, &file)?;
     camera.set_aspect(args.size.width as f32 / args.size.height as f32);
     let image = renderer.render_image(&scene, camera.as_ref())?;
     let file = format!("{name}.png");

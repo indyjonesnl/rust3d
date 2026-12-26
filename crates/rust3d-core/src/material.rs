@@ -1,7 +1,7 @@
-use crate::Color;
+use crate::{Color, Texture};
 
 /// How a mesh's surface looks.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Material {
     /// Unlit flat colour.
@@ -11,11 +11,13 @@ pub enum Material {
 }
 
 /// A flat colour that ignores lights.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 #[must_use]
 pub struct BasicMaterial {
     /// Surface colour.
     pub color: Color,
+    /// Image that `color` is multiplied with; see [`Material::is_transparent`].
+    pub color_map: Option<Texture>,
     /// `1.0` is opaque; anything lower is alpha blended.
     pub opacity: f32,
     /// Draw triangle edges instead of filled triangles.
@@ -28,11 +30,13 @@ pub struct BasicMaterial {
 ///
 /// There are no environment maps yet, so a fully metallic surface shows only
 /// the highlights of direct lights and otherwise looks black.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 #[must_use]
 pub struct StandardMaterial {
     /// Base colour.
     pub color: Color,
+    /// Image that `color` is multiplied with; see [`Material::is_transparent`].
+    pub color_map: Option<Texture>,
     /// `0.0` is a mirror, `1.0` is fully matte.
     pub roughness: f32,
     /// `0.0` for plastic, wood or stone; `1.0` for metal.
@@ -52,6 +56,12 @@ macro_rules! common_setters {
         /// Sets the colour, e.g. from `0x44aa88`.
         pub fn color(mut self, color: impl Into<Color>) -> Self {
             self.color = color.into();
+            self
+        }
+
+        /// Puts an image on the surface, multiplied with the colour.
+        pub fn color_map(mut self, texture: impl Into<Texture>) -> Self {
+            self.color_map = Some(texture.into());
             self
         }
 
@@ -78,7 +88,13 @@ macro_rules! common_setters {
 impl BasicMaterial {
     /// Opaque white.
     pub fn new() -> Self {
-        Self { color: Color::WHITE, opacity: 1.0, wireframe: false, double_sided: false }
+        Self {
+            color: Color::WHITE,
+            color_map: None,
+            opacity: 1.0,
+            wireframe: false,
+            double_sided: false,
+        }
     }
 
     common_setters!();
@@ -89,6 +105,7 @@ impl StandardMaterial {
     pub fn new() -> Self {
         Self {
             color: Color::WHITE,
+            color_map: None,
             roughness: 1.0,
             metalness: 0.0,
             emissive: Color::BLACK,
@@ -150,6 +167,20 @@ impl Material {
             Self::Basic(m) => m.color,
             Self::Standard(m) => m.color,
         }
+    }
+
+    /// The image that the base colour is multiplied with.
+    pub fn color_map(&self) -> Option<&Texture> {
+        match self {
+            Self::Basic(m) => m.color_map.as_ref(),
+            Self::Standard(m) => m.color_map.as_ref(),
+        }
+    }
+
+    /// Whether anything behind the surface can show through, because of its
+    /// opacity or its texture. Such surfaces are blended and cast no shadow.
+    pub fn is_transparent(&self) -> bool {
+        self.opacity() < 1.0 || self.color_map().is_some_and(|map| !map.data().is_opaque())
     }
 
     /// The opacity, `1.0` being opaque.

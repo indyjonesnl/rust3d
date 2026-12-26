@@ -5,14 +5,19 @@
 //! the path to the offending field. The format is documented in
 //! `docs/scene-format.md`.
 
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Display,
+};
+
 use glam::{EulerRot, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
     AmbientLight, BasicMaterial, BoxGeometry, BufferGeometry, Camera, Color, ConeGeometry,
-    CylinderGeometry, DirectionalLight, Geometry, Light, Material, Mesh, Object3D, ObjectKind,
-    OrthographicCamera, PerspectiveCamera, PlaneGeometry, PointLight, Scene, SphereGeometry,
-    StandardMaterial, TorusGeometry, Transform,
+    CylinderGeometry, DirectionalLight, Filter, Geometry, Light, Material, Mesh, Object3D,
+    ObjectKind, OrthographicCamera, PerspectiveCamera, PlaneGeometry, PointLight, Scene,
+    SphereGeometry, StandardMaterial, Texture, TorusGeometry, Transform, Wrap,
 };
 
 /// The only format version there is so far.
@@ -190,6 +195,8 @@ pub enum MaterialSpec {
     Basic {
         #[serde(default = "defaults::white")]
         color: Color,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color_map: Option<TextureSpec>,
         #[serde(default = "defaults::one")]
         opacity: f32,
         #[serde(default)]
@@ -201,6 +208,8 @@ pub enum MaterialSpec {
     Standard {
         #[serde(default = "defaults::white")]
         color: Color,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color_map: Option<TextureSpec>,
         #[serde(default = "defaults::one")]
         roughness: f32,
         #[serde(default)]
@@ -214,6 +223,27 @@ pub enum MaterialSpec {
         #[serde(default)]
         double_sided: bool,
     },
+}
+
+/// A texture: either an image file or a few pixels written out.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TextureSpec {
+    /// Path of an image, relative to the scene file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// Rows of pixels, from the top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pixels: Option<Vec<Vec<Color>>>,
+    /// See [`Texture::repeat`].
+    #[serde(default = "defaults::one2")]
+    pub repeat: [f32; 2],
+    /// See [`Texture::filter`].
+    #[serde(default)]
+    pub filter: Filter,
+    /// See [`Texture::wrap`].
+    #[serde(default)]
+    pub wrap: Wrap,
 }
 
 /// A light.
@@ -258,6 +288,9 @@ mod defaults {
     pub fn one() -> f32 {
         1.0
     }
+    pub fn one2() -> [f32; 2] {
+        [1.0; 2]
+    }
     pub fn one3() -> [f32; 3] {
         [1.0; 3]
     }
@@ -282,6 +315,7 @@ impl Default for MaterialSpec {
     fn default() -> Self {
         Self::Standard {
             color: Color::WHITE,
+            color_map: None,
             roughness: 1.0,
             metalness: 0.0,
             emissive: Color::BLACK,
@@ -325,10 +359,17 @@ pub enum SceneFileError {
     Invalid(Vec<Problem>),
 }
 
-/// Collects problems along with where they were found.
-struct Checker(Vec<Problem>);
+/// Images by the path that scene files know them by, or why they are unusable.
+type Images = BTreeMap<String, Result<Texture, String>>;
 
-impl Checker {
+/// Collects problems along with where they were found.
+struct Checker<'a> {
+    problems: Vec<Problem>,
+    /// Empty if images have not been loaded.
+    images: &'a Images,
+}
+
+impl Checker<'_> {
     fn require(
         &mut self,
         ok: bool,
@@ -338,7 +379,7 @@ impl Checker {
         actual: impl std::fmt::Debug,
     ) {
         if !ok {
-            self.0.push(Problem {
+            self.problems.push(Problem {
                 path: format!("{path}.{field}"),
                 message: format!("must be {expected}, got {actual:?}"),
             });
@@ -474,13 +515,17 @@ impl Checker {
             }
             GeometrySpec::Buffer { .. } => {
                 if let Err(error) = geometry.build() {
-                    self.0.push(Problem { path: path.to_owned(), message: error.to_string() });
+                    self.problems
+                        .push(Problem { path: path.to_owned(), message: error.to_string() });
                 }
             }
         }
     }
 
     fn material(&mut self, path: &str, material: &MaterialSpec) {
+        if let Some(map) = material.color_map() {
+            self.texture(&format!("{path}.color_map"), map);
+        }
         match *material {
             MaterialSpec::Basic { opacity, .. } => self.unit(path, "opacity", opacity),
             MaterialSpec::Standard { opacity, roughness, metalness, .. } => {
@@ -488,6 +533,27 @@ impl Checker {
                 self.unit(path, "roughness", roughness);
                 self.unit(path, "metalness", metalness);
             }
+        }
+    }
+
+    fn texture(&mut self, path: &str, texture: &TextureSpec) {
+        let TextureSpec { image, pixels, repeat, .. } = texture;
+        self.require(repeat.iter().all(|v| v.is_finite()), path, "repeat", "finite", repeat);
+        let mut problem = |path, message| self.problems.push(Problem { path, message });
+        match (image, pixels) {
+            (Some(image), None) => {
+                if let Some(Err(error)) = self.images.get(image) {
+                    problem(format!("{path}.image"), format!("cannot use {image:?}: {error}"));
+                }
+            }
+            (None, Some(rows)) => {
+                let width = rows.first().map_or(0, Vec::len);
+                if width == 0 || rows.iter().any(|row| row.len() != width) {
+                    let message = "must be rows of equal length with at least one colour";
+                    problem(format!("{path}.pixels"), message.to_owned());
+                }
+            }
+            _ => problem(path.to_owned(), "must have either image or pixels".to_owned()),
         }
     }
 }
@@ -502,11 +568,16 @@ impl SceneFile {
         Ok(serde_json::from_str(json)?)
     }
 
-    /// Every unusable value in the file; empty if it is valid.
+    /// Every unusable value in the file; empty if it is valid. Images are not
+    /// looked at; [`build_with`](Self::build_with) does that.
     pub fn problems(&self) -> Vec<Problem> {
-        let mut checker = Checker(Vec::new());
+        self.check(&Images::new())
+    }
+
+    fn check(&self, images: &Images) -> Vec<Problem> {
+        let mut checker = Checker { problems: Vec::new(), images };
         if self.version != VERSION {
-            checker.0.push(Problem {
+            checker.problems.push(Problem {
                 path: "version".to_owned(),
                 message: format!("must be {VERSION}, got {}", self.version),
             });
@@ -515,17 +586,48 @@ impl SceneFile {
         for (i, object) in self.objects.iter().enumerate() {
             checker.object(&format!("objects[{i}]"), object);
         }
-        checker.0
+        checker.problems
     }
 
-    /// Builds the scene and its camera. The camera's aspect ratio is 1 until
-    /// [`Camera::set_aspect`] is called.
+    /// The path of every image the file mentions, each once.
+    pub fn images(&self) -> BTreeSet<&str> {
+        let mut images = BTreeSet::new();
+        let mut pending: Vec<&ObjectSpec> = self.objects.iter().collect();
+        while let Some(object) = pending.pop() {
+            let map = object.mesh.as_ref().and_then(|mesh| mesh.material.color_map());
+            images.extend(map.and_then(|map| map.image.as_deref()));
+            pending.extend(&object.children);
+        }
+        images
+    }
+
+    /// Builds a scene without images, and its camera. The camera's aspect ratio
+    /// is 1 until [`Camera::set_aspect`] is called.
     ///
     /// # Errors
     ///
-    /// Fails with every problem found if any value is unusable.
+    /// Fails with every problem found if any value is unusable, or if the file
+    /// mentions images; see [`build_with`](Self::build_with).
     pub fn build(&self) -> Result<(Scene, Box<dyn Camera>), SceneFileError> {
-        let problems = self.problems();
+        self.build_with(|_| Err::<Texture, _>("this program does not load images"))
+    }
+
+    /// As [`build`](Self::build), using `load` to get each image by its path. This
+    /// crate does not read files, so it leaves that to the caller.
+    ///
+    /// # Errors
+    ///
+    /// Fails with every problem found if any value or image is unusable.
+    pub fn build_with<E: Display>(
+        &self,
+        mut load: impl FnMut(&str) -> Result<Texture, E>,
+    ) -> Result<(Scene, Box<dyn Camera>), SceneFileError> {
+        let images: Images = self
+            .images()
+            .into_iter()
+            .map(|path| (path.to_owned(), load(path).map_err(|e| e.to_string())))
+            .collect();
+        let problems = self.check(&images);
         if !problems.is_empty() {
             return Err(SceneFileError::Invalid(problems));
         }
@@ -533,7 +635,7 @@ impl SceneFile {
         scene.background = self.background;
         let mut pending: Vec<_> = self.objects.iter().rev().map(|o| (o, None)).collect();
         while let Some((spec, parent)) = pending.pop() {
-            let object = spec.object()?;
+            let object = spec.object(&images)?;
             let id = match parent {
                 Some(parent) => scene.add_child(parent, object).expect("parents are added first"),
                 None => scene.add(object),
@@ -566,14 +668,14 @@ impl CameraSpec {
 }
 
 impl ObjectSpec {
-    fn object(&self) -> Result<Object3D, SceneFileError> {
+    fn object(&self, images: &Images) -> Result<Object3D, SceneFileError> {
         let kind = match (&self.mesh, &self.light) {
             (Some(mesh), _) => {
                 let geometry = mesh.geometry.build().map_err(|error| {
                     let path = "mesh.geometry".to_owned();
                     SceneFileError::Invalid(vec![Problem { path, message: error.to_string() }])
                 })?;
-                ObjectKind::Mesh(Mesh::new(geometry, mesh.material.build()))
+                ObjectKind::Mesh(Mesh::new(geometry, mesh.material.build(images)))
             }
             (None, Some(light)) => ObjectKind::Light(light.build()),
             (None, None) => ObjectKind::Group,
@@ -626,10 +728,17 @@ impl GeometrySpec {
 }
 
 impl MaterialSpec {
-    fn build(&self) -> Material {
+    fn color_map(&self) -> Option<&TextureSpec> {
+        let (Self::Basic { color_map, .. } | Self::Standard { color_map, .. }) = self;
+        color_map.as_ref()
+    }
+
+    /// Only for checked files.
+    fn build(&self, images: &Images) -> Material {
+        let color_map = self.color_map().map(|map| map.build(images));
         match *self {
-            Self::Basic { color, opacity, wireframe, double_sided } => {
-                BasicMaterial { color, opacity, wireframe, double_sided }.into()
+            Self::Basic { color, opacity, wireframe, double_sided, .. } => {
+                BasicMaterial { color, color_map, opacity, wireframe, double_sided }.into()
             }
             Self::Standard {
                 color,
@@ -639,8 +748,10 @@ impl MaterialSpec {
                 opacity,
                 wireframe,
                 double_sided,
+                ..
             } => StandardMaterial {
                 color,
+                color_map,
                 roughness,
                 metalness,
                 emissive,
@@ -650,6 +761,30 @@ impl MaterialSpec {
             }
             .into(),
         }
+    }
+}
+
+impl TextureSpec {
+    fn build(&self, images: &Images) -> Texture {
+        let texture = match (&self.image, &self.pixels) {
+            (Some(image), _) => images[image].clone().expect("images were checked"),
+            (None, pixels) => {
+                let rows = pixels.as_deref().unwrap_or_default();
+                let pixels: Vec<_> = rows
+                    .iter()
+                    .flatten()
+                    .map(|color| {
+                        let [r, g, b] = color.to_srgb8();
+                        [r, g, b, 255]
+                    })
+                    .collect();
+                let height = rows.len() as u32;
+                Texture::new(pixels.len() as u32 / height.max(1), height, pixels)
+                    .expect("pixels were checked")
+            }
+        };
+        let [across, up] = self.repeat;
+        texture.repeat(across, up).filter(self.filter).wrap(self.wrap)
     }
 }
 
@@ -746,6 +881,68 @@ mod tests {
     fn unknown_versions_are_refused() {
         let file = SceneFile::parse(&MINIMAL.replace("\"version\": 1", "\"version\": 2")).unwrap();
         assert_eq!(file.problems()[0].path, "version");
+    }
+
+    #[test]
+    fn textures_come_from_pixels_or_images() {
+        let file = with_objects(
+            r##"[
+                {"mesh": {"geometry": {"type": "plane", "size": [1, 1]}, "material": {"type": "basic",
+                    "color_map": {"pixels": [["#f00", "#0f0"], ["#00f", "#fff"], ["#000", "#123456"]],
+                                  "repeat": [2, 3], "filter": "nearest", "wrap": "clamp"}}}},
+                {"children": [{"mesh": {"geometry": {"type": "plane", "size": [1, 1]},
+                    "material": {"type": "standard", "color_map": {"image": "wood.png"}}}}]}
+            ]"##,
+        );
+        assert_eq!(file.problems(), []);
+        assert!(file.images().into_iter().eq(["wood.png"]));
+        let wood = Texture::new(1, 1, vec![[1, 2, 3, 4]]).unwrap();
+        let (scene, _) = file
+            .build_with(|path| {
+                assert_eq!(path, "wood.png");
+                Ok::<_, String>(wood.clone())
+            })
+            .unwrap();
+        let maps: Vec<&Texture> =
+            scene.traverse().filter_map(|v| v.object.mesh()?.material.color_map()).collect();
+        assert_eq!((maps[0].data().width(), maps[0].data().height()), (2, 3));
+        assert_eq!(maps[0].data().pixels()[2], [0, 0, 255, 255]);
+        assert_eq!(maps[0].data().pixels()[5], [0x12, 0x34, 0x56, 255]);
+        assert_eq!(
+            (maps[0].repeat, maps[0].filter, maps[0].wrap),
+            ([2.0, 3.0], Filter::Nearest, Wrap::Clamp)
+        );
+        assert_eq!(maps[1], &wood);
+    }
+
+    #[test]
+    fn texture_problems_are_reported_with_their_paths() {
+        let mesh = |map: &str| {
+            format!(
+                r#"{{"mesh": {{"geometry": {{"type": "plane", "size": [1, 1]}},
+                    "material": {{"type": "basic", "color_map": {map}}}}}}}"#
+            )
+        };
+        let maps = [
+            r##"{}"##,
+            r##"{"image": "a.png", "pixels": [["#fff"]]}"##,
+            r##"{"pixels": [["#fff"], []]}"##,
+            r##"{"pixels": []}"##,
+            r##"{"image": "gone.png"}"##,
+        ];
+        let file = with_objects(&format!("[{}]", maps.map(mesh).join(",")));
+        assert_eq!(file.problems().len(), 4);
+        let Err(SceneFileError::Invalid(problems)) = file.build_with(|path| {
+            if path == "a.png" { Ok(Texture::new(1, 1, vec![[0; 4]]).unwrap()) } else { Err("no") }
+        }) else {
+            panic!("must fail")
+        };
+        let paths: Vec<_> = problems.iter().map(|p| p.path.as_str()).collect();
+        let map = |i| format!("objects[{i}].mesh.material.color_map");
+        let expected = [map(0), map(1), map(2) + ".pixels", map(3) + ".pixels", map(4) + ".image"];
+        assert_eq!(paths, expected);
+        assert_eq!(problems[4].message, "cannot use \"gone.png\": no");
+        assert!(file.build().is_err());
     }
 
     #[test]

@@ -45,9 +45,9 @@ pub use rust3d_render as render;
 pub mod prelude {
     pub use rust3d_core::{
         AmbientLight, BasicMaterial, BoxGeometry, BufferGeometry, Camera, Color, ConeGeometry,
-        CylinderGeometry, DirectionalLight, Geometry, IntoObject, Mesh, Object3D, ObjectId,
+        CylinderGeometry, DirectionalLight, Filter, Geometry, IntoObject, Mesh, Object3D, ObjectId,
         OrbitControls, OrthographicCamera, PerspectiveCamera, PlaneGeometry, PointLight, Scene,
-        SphereGeometry, StandardMaterial, TorusGeometry, Transform, math::Vec3,
+        SphereGeometry, StandardMaterial, Texture, TorusGeometry, Transform, Wrap, math::Vec3,
     };
     pub use rust3d_render::{AdapterPreference, Image, Renderer};
 }
@@ -65,6 +65,9 @@ pub enum Error {
     /// Vertex data was rejected.
     #[error(transparent)]
     Geometry(#[from] rust3d_core::GeometryError),
+    /// Pixels do not form a texture.
+    #[error(transparent)]
+    Texture(#[from] rust3d_core::TextureError),
     /// A scene graph operation was refused.
     #[error(transparent)]
     Scene(#[from] rust3d_core::SceneError),

@@ -44,6 +44,9 @@ fn main() -> rust3d::Result<()> {
 }
 ```
 
+To put an image on a surface:
+`StandardMaterial::new().color_map(Image::load_png("wood.png")?)`.
+
 To animate, keep the id that `scene.add` returns and change the object through
 it: `scene[cube].transform.rotate_y(0.01)`.
 
@@ -109,9 +112,9 @@ programs are in [docs/rendering-backends.md](docs/rendering-backends.md).
 
 | | |
 | --- | --- |
-| **Works, tested** | Scene graph; box, sphere, plane, cylinder, cone, torus and custom geometry; unlit and metallic-roughness materials; opacity; wireframe; ambient, directional and point lights; shadows from one directional light; perspective and orthographic cameras; offscreen rendering; PNG; JSON scenes; scene reports; image comparison; gallery page; orbit controls |
+| **Works, tested** | Scene graph; box, sphere, plane, cylinder, cone, torus and custom geometry; unlit and metallic-roughness materials; colour textures from PNG or code; opacity; wireframe; ambient, directional and point lights; shadows from one directional light; perspective and orthographic cameras; offscreen rendering; PNG; JSON scenes; scene reports; image comparison; gallery page; orbit controls |
 | **Experimental** | Windows and `rust3d view` (tested on Linux only); VROOOM, which is weeks old |
-| **Planned, not started** | Textures, glTF, picking, animation, instancing, environment maps, browsers. See the [roadmap](docs/ROADMAP.md) |
+| **Planned, not started** | glTF, normal and roughness textures, picking, animation, instancing, environment maps, browsers. See the [roadmap](docs/ROADMAP.md) |
 
 Known limitations: at most 16 directional and point lights, of which one directional light can cast
 shadows, no tone mapping

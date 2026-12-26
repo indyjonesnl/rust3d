@@ -33,7 +33,7 @@ struct Object {
     color: vec4f,
     // rgb, 1 if unlit
     emissive: vec4f,
-    // roughness, metalness
+    // roughness, metalness, how often the texture repeats across and up
     surface: vec4f,
 }
 
@@ -43,17 +43,28 @@ struct Object {
 @group(2) @binding(0) var shadow_map: texture_depth_2d;
 @group(2) @binding(1) var shadow_sampler: sampler_comparison;
 
+// White if there is no texture.
+@group(3) @binding(0) var color_map: texture_2d<f32>;
+@group(3) @binding(1) var color_sampler: sampler;
+
 struct Varyings {
     @builtin(position) clip: vec4f,
     @location(0) world: vec3f,
     @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
 }
 
 @vertex
-fn vertex(@location(0) position: vec3f, @location(1) normal: vec3f) -> Varyings {
+fn vertex(
+    @location(0) position: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
+) -> Varyings {
     let world = object.world_from_local * vec4f(position, 1.0);
     let normal_matrix = mat3x3f(object.normal_x.xyz, object.normal_y.xyz, object.normal_z.xyz);
-    return Varyings(frame.clip_from_world * world, world.xyz, normal_matrix * normal);
+    // Coordinates start at the bottom left, images at the top left.
+    let map_uv = vec2f(0.0, 1.0) + uv * object.surface.zw * vec2f(1.0, -1.0);
+    return Varyings(frame.clip_from_world * world, world.xyz, normal_matrix * normal, map_uv);
 }
 
 @vertex
@@ -101,9 +112,10 @@ fn direct_light(n: vec3f, v: vec3f, l: vec3f, albedo: vec3f, f0: vec3f, alpha: f
 
 @fragment
 fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-    let color = object.color.rgb;
+    let surface = object.color * textureSample(color_map, color_sampler, in.uv);
+    let color = surface.rgb;
     if object.emissive.w > 0.5 {
-        return vec4f(color, object.color.a);
+        return vec4f(color, surface.a);
     }
 
     let n = normalize(select(-in.normal, in.normal, front));
@@ -127,5 +139,5 @@ fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) ve
         }
         radiance += light.color.rgb * falloff * visible * direct_light(n, v, l, albedo, f0, roughness * roughness);
     }
-    return vec4f(radiance, object.color.a);
+    return vec4f(radiance, surface.a);
 }

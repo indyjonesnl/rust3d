@@ -17,12 +17,14 @@ use rust3d::{
 };
 use serde_json::{Value, json};
 
+use crate::{Shown, beside, build};
+
 /// Seconds between looks at the file.
 const INTERVAL: f32 = 0.1;
 
 #[derive(Args)]
 pub struct View {
-    /// Scene file; the window follows its changes
+    /// Scene file; the window follows changes to it and its images
     scene: PathBuf,
     /// Close after this many frames, to test that windows work
     #[arg(long)]
@@ -43,19 +45,26 @@ pub fn run(args: &View) -> Result<(bool, Value), Box<dyn Error>> {
     Ok((true, json!({ "frames": frames })))
 }
 
-/// A scene and the camera to view it with.
-type Shown = (Scene, Box<dyn Camera>);
+/// Identifies a version of each file without reading it; `None` if missing.
+type Stamp = Vec<Option<(SystemTime, u64)>>;
 
-/// Identifies a version of a file without reading it.
-type Stamp = Option<(SystemTime, u64)>;
+fn stamp(files: &[PathBuf]) -> Stamp {
+    let stamp = |path| {
+        let metadata = fs::metadata(path).ok()?;
+        Some((metadata.modified().ok()?, metadata.len()))
+    };
+    files.iter().map(stamp).collect()
+}
 
-fn stamp(path: &Path) -> Stamp {
-    let metadata = fs::metadata(path).ok()?;
-    Some((metadata.modified().ok()?, metadata.len()))
+/// A scene file and the images it mentions.
+fn files(path: &Path, file: &SceneFile) -> Vec<PathBuf> {
+    let images = file.images().into_iter().map(|image| beside(path, image));
+    [path.to_owned()].into_iter().chain(images).collect()
 }
 
 struct Viewer {
-    path: PathBuf,
+    /// The scene file, followed by its images.
+    files: Vec<PathBuf>,
     controls: OrbitControls,
     /// The viewpoint in the file, as opposed to where the user has gone.
     viewpoint: CameraSpec,
@@ -68,15 +77,16 @@ struct Viewer {
 
 impl Viewer {
     fn open(path: &Path) -> Result<(Self, Shown), Box<dyn Error>> {
-        let loaded = stamp(path);
         let file = SceneFile::parse(&crate::read(path)?)?;
-        let (scene, camera) = file.build()?;
+        let files = files(path, &file);
+        let loaded = stamp(&files);
+        let (scene, camera) = build(path, &file)?;
         let viewer = Self {
-            path: path.to_owned(),
+            files,
             controls: OrbitControls::new(file.camera.look_at()),
             viewpoint: file.camera,
+            seen: loaded.clone(),
             loaded,
-            seen: loaded,
             next_look: INTERVAL,
         };
         Ok((viewer, (scene, camera)))
@@ -87,7 +97,7 @@ impl Viewer {
             self.next_look = frame.time + INTERVAL;
             match self.look(scene, camera) {
                 Ok(false) => {}
-                Ok(true) => eprintln!("reloaded {}", self.path.display()),
+                Ok(true) => eprintln!("reloaded {}", self.files[0].display()),
                 // Keep showing the last good version while the file is edited.
                 Err(error) => eprintln!("error: {error}"),
             }
@@ -95,23 +105,28 @@ impl Viewer {
         frame.input.orbit(&mut self.controls, camera);
     }
 
-    /// Shows the file if it has changed, and returns whether it did.
+    /// Shows the file if it or an image has changed, and returns whether it did.
     fn look(
         &mut self,
         scene: &mut Scene,
         camera: &mut Box<dyn Camera>,
     ) -> Result<bool, Box<dyn Error>> {
-        let now = stamp(&self.path);
+        let now = stamp(&self.files);
         // A file that is still being written changes again before the next look.
         // One that is missing is probably being replaced.
         let settled = now == self.seen;
-        self.seen = now;
-        if now.is_none() || now == self.loaded || !settled {
+        self.seen = now.clone();
+        if now[0].is_none() || now == self.loaded || !settled {
             return Ok(false);
         }
         self.loaded = now;
-        let file = SceneFile::parse(&crate::read(&self.path)?)?;
-        let (new_scene, new_camera) = file.build()?;
+        let path = self.files[0].clone();
+        let file = SceneFile::parse(&crate::read(&path)?)?;
+        // Follow the new images even if one is unusable, to notice when it is not.
+        self.files = files(&path, &file);
+        self.loaded = stamp(&self.files);
+        self.seen = self.loaded.clone();
+        let (new_scene, new_camera) = build(&path, &file)?;
         *scene = new_scene;
         // Stay where the user went, unless the file's viewpoint was edited.
         if file.camera != self.viewpoint {
@@ -126,7 +141,10 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rust3d::core::{Color, math::Vec3};
+    use rust3d::{
+        core::{Color, math::Vec3},
+        render::Image,
+    };
 
     fn text(background: &str, camera_x: f32) -> String {
         format!(
@@ -168,5 +186,43 @@ mod tests {
         fs::remove_file(&path).unwrap();
         assert!(!viewer.look(&mut scene, &mut camera).unwrap());
         assert!(!viewer.look(&mut scene, &mut camera).unwrap());
+    }
+
+    #[test]
+    fn follows_images() {
+        let name = |extension| format!("rust3d-view-image-{}.{extension}", std::process::id());
+        let (path, png) =
+            (std::env::temp_dir().join(name("json")), std::env::temp_dir().join(name("png")));
+        let save = |width: u32| {
+            let pixels = vec![[1, 2, 3, 255]; width as usize];
+            Image::from_pixels(width, 1, pixels).unwrap().save_png(&png).unwrap();
+        };
+        let scene = format!(
+            r#"{{"version": 1, "camera": {{"type": "perspective", "position": [0, 0, 5]}},
+                 "objects": [{{"mesh": {{"geometry": {{"type": "plane", "size": [1, 1]}},
+                 "material": {{"type": "basic", "color_map": {{"image": "{}"}}}}}}}}]}}"#,
+            name("png")
+        );
+        let width = |scene: &Scene| {
+            let mesh = scene[scene.roots()[0]].mesh().unwrap();
+            mesh.material.color_map().unwrap().data().width()
+        };
+        fs::write(&path, scene).unwrap();
+        save(1);
+        let (mut viewer, (mut scene, mut camera)) = Viewer::open(&path).unwrap();
+        assert_eq!(width(&scene), 1);
+
+        fs::write(&png, "not a picture").unwrap();
+        assert!(!viewer.look(&mut scene, &mut camera).unwrap());
+        assert!(viewer.look(&mut scene, &mut camera).is_err());
+        assert!(!viewer.look(&mut scene, &mut camera).unwrap(), "must complain only once");
+        assert_eq!(width(&scene), 1);
+
+        save(300);
+        assert!(!viewer.look(&mut scene, &mut camera).unwrap());
+        assert!(viewer.look(&mut scene, &mut camera).unwrap());
+        assert_eq!(width(&scene), 300);
+        fs::remove_file(&path).unwrap();
+        fs::remove_file(&png).unwrap();
     }
 }

@@ -61,6 +61,18 @@ pub enum RenderError {
         /// Lights that cast shadows.
         count: usize,
     },
+    /// A texture is larger than the adapter supports.
+    #[error("object {name:?} has a {width}x{height} texture, but each side can be at most {max}")]
+    TextureSize {
+        /// The object's name.
+        name: String,
+        /// Width of the texture.
+        width: u32,
+        /// Height of the texture.
+        height: u32,
+        /// Largest side the adapter supports.
+        max: u32,
+    },
     /// Pixels can only be read from an offscreen renderer.
     #[error("this renderer draws to a window, so its pixels cannot be read")]
     NotOffscreen,

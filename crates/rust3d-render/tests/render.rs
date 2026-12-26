@@ -227,9 +227,9 @@ fn mirrored_and_double_sided_surfaces_are_lit_like_ordinary_ones() {
         centre(&render(&scene))
     };
     let material = StandardMaterial::new().color(Color::linear(0.5, 0.5, 0.5));
-    let expected = lit(square(material).into());
+    let expected = lit(square(material.clone()).into());
     assert!(expected[0] > 100);
-    assert_eq!(lit(square(material).scaled(-1.0, 1.0, 1.0)), expected);
+    assert_eq!(lit(square(material.clone()).scaled(-1.0, 1.0, 1.0)), expected);
     assert_eq!(lit(square(material.double_sided(true)).rotated(0.0, 180.0, 0.0)), expected);
 }
 
@@ -338,6 +338,112 @@ fn unusable_input_is_an_error() {
     scene[lost].transform.position = Vec3::NAN;
     let error = renderer.render(&scene, &camera());
     assert!(matches!(error, Err(RenderError::Transform { name }) if name == "lost"));
+}
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const GREEN: [u8; 4] = [0, 255, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+const WHITE: [u8; 4] = [255; 4];
+const BLACK: [u8; 4] = [0, 0, 0, 255];
+
+/// Fills the view with a texture.
+fn render_texture(texture: Texture) -> Image {
+    let mut scene = Scene::new();
+    let material = BasicMaterial::new().color_map(texture);
+    scene.add(Mesh::new(PlaneGeometry::new(2.0, 2.0), material));
+    render(&scene)
+}
+
+#[test]
+fn textures_are_upright_and_exact() {
+    let texture = Texture::new(2, 2, vec![RED, GREEN, BLUE, WHITE]).unwrap();
+    let image = render_texture(texture.filter(Filter::Nearest));
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let expected = match (x < SIZE / 2, y < SIZE / 2) {
+                (true, true) => RED,
+                (false, true) => GREEN,
+                (true, false) => BLUE,
+                (false, false) => WHITE,
+            };
+            assert_eq!(image.pixel(x, y), Some(expected), "at {x}, {y}");
+        }
+    }
+}
+
+#[test]
+fn textures_repeat_from_the_bottom_left() {
+    // One and a half times: each half of the image is 64 / 3 pixels high.
+    let texture = Texture::new(1, 2, vec![RED, BLUE]).unwrap();
+    let texture = texture.filter(Filter::Nearest).repeat(1.0, 1.5);
+    let column = |wrap| {
+        let image = render_texture(texture.clone().wrap(wrap));
+        [10, 32, 53].map(|y| image.pixel(20, y).unwrap())
+    };
+    assert_eq!(column(Wrap::Repeat), [BLUE, RED, BLUE]);
+    assert_eq!(column(Wrap::Clamp), [RED, RED, BLUE]);
+}
+
+#[test]
+fn texture_filtering_blends_light() {
+    let texture = Texture::new(2, 1, vec![BLACK, WHITE]).unwrap().wrap(Wrap::Clamp);
+    let image = render_texture(texture);
+    // Pixel centres of the texture are at x = 16 and x = 48.
+    for x in [20, 32, 40] {
+        let light = (x as f32 + 0.5 - 16.0) / 32.0;
+        assert_close(image.pixel(x, 9).unwrap(), Color::linear(light, light, light));
+    }
+}
+
+#[test]
+fn distant_textures_are_averaged() {
+    // Four texture pixels per screen pixel. Without smaller versions of the
+    // texture this would be black, white or noise.
+    let pixels = (0..256 * 256).map(|i| if (i + i / 256) % 2 == 0 { BLACK } else { WHITE });
+    let texture = Texture::new(256, 256, pixels.collect()).unwrap();
+    for filter in [Filter::Linear, Filter::Nearest] {
+        let image = render_texture(texture.clone().filter(filter));
+        for (x, y) in [(0, 0), (13, 40), (63, 63)] {
+            assert_close(image.pixel(x, y).unwrap(), Color::linear(0.5, 0.5, 0.5));
+        }
+    }
+}
+
+#[test]
+fn textures_are_multiplied_with_the_colour_and_lit() {
+    let texture = Texture::new(1, 1, vec![[0x44, 0xaa, 0x88, 255]]).unwrap();
+    let map = Color::hex(0x44aa88);
+    let mut scene = Scene::new();
+    let material = StandardMaterial::new().color(Color::linear(0.5, 1.0, 0.25)).color_map(texture);
+    scene.add(square(material));
+    // Irradiance pi on a Lambertian surface gives back its colour.
+    scene.add(AmbientLight::new(Color::WHITE, PI));
+    let expected = Color::linear(map.r * 0.5, map.g, map.b * 0.25);
+    assert_close(centre(&render(&scene)), expected);
+}
+
+#[test]
+fn transparent_texture_pixels_show_what_is_behind() {
+    let map = Texture::new(2, 1, vec![[255, 0, 0, 51], [255, 0, 0, 255]]).unwrap();
+    let material = BasicMaterial::new().color_map(map.filter(Filter::Nearest)).opacity(0.5);
+    let mut scene = Scene::new();
+    // Added first, so it is only right if it is recognised as transparent.
+    scene.add(Mesh::new(PlaneGeometry::new(2.0, 2.0), material).at(0.0, 0.0, 1.0));
+    scene.add(Mesh::new(PlaneGeometry::new(2.0, 2.0), BasicMaterial::new().color(0x0000ff)));
+    let image = render(&scene);
+    for (x, alpha) in [(10, 0.2 * 0.5), (50, 0.5)] {
+        let expected = Color::linear(alpha, 0.0, 1.0 - alpha);
+        assert_close(image.pixel(x, 10).unwrap(), expected);
+    }
+}
+
+#[test]
+fn oversized_textures_are_an_error_that_names_the_object() {
+    let texture = Texture::new(1 << 17, 1, vec![WHITE; 1 << 17]).unwrap();
+    let mut scene = Scene::new();
+    scene.add(square(BasicMaterial::new().color_map(texture)).named("banner"));
+    let error = Renderer::new(SIZE, SIZE).unwrap().render(&scene, &camera());
+    assert!(matches!(error, Err(RenderError::TextureSize { name, .. }) if name == "banner"));
 }
 
 #[test]

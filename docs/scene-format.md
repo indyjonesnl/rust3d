@@ -80,6 +80,7 @@ All fields are **required** except `segments` and those marked optional. Shapes 
 | Field | Default | `standard` | `basic` |
 | --- | --- | --- | --- |
 | `color` | `"#ffffff"` | yes | yes |
+| `color_map` | none | yes | yes |
 | `opacity` | 1 | yes | yes |
 | `wireframe` | `false` | yes | yes |
 | `double_sided` | `false` | yes | yes |
@@ -88,6 +89,28 @@ All fields are **required** except `segments` and those marked optional. Shapes 
 | `emissive` | `"#000000"` | yes | |
 
 `type` (**required**) is `standard` or `basic`; `basic` ignores lights. Without a material, a mesh is matte white.
+
+#### Textures
+
+`color_map` puts an image on the surface, multiplied with `color`. It is either a PNG file or a few pixels written out,
+which is handy for checkers and stripes:
+
+```json
+{ "image": "textures/bricks.png", "repeat": [4, 1.5] }
+{ "pixels": [["#ffffff", "#333333"], ["#333333", "#ffffff"]], "filter": "nearest", "repeat": [8, 8] }
+```
+
+| Field | Default | |
+| --- | --- | --- |
+| `image` | | PNG, relative to the scene file (to the current directory if the scene comes from standard input) |
+| `pixels` | | Rows of colours, from the top. Give this or `image` |
+| `repeat` | `[1, 1]` | How often the image fits across and up, from the bottom left. Negative mirrors |
+| `filter` | `"linear"` | `"nearest"` shows sharp squares up close |
+| `wrap` | `"repeat"` | `"clamp"` stretches the edges instead; use it for a picture that should not blend into its opposite edge |
+
+Boxes show the whole image on each face; spheres, cylinders and tori wrap it around. A `buffer` needs `uvs`, with
+`[0, 0]` at the bottom left. Images with transparent pixels are blended, and then the mesh casts no shadow.
+[examples/scenes/textures.json](../examples/scenes/textures.json) shows all of this.
 
 ### Light
 
@@ -103,11 +126,11 @@ makes shadows coarser.
 
 | Command | Prints | Exit status 1 if |
 | --- | --- | --- |
-| `validate SCENE` | `valid` and every problem with its path | invalid |
+| `validate SCENE` | `valid` and every problem with its path, including unreadable images | invalid |
 | `render SCENE -o PNG` | driver used and warnings | it failed |
 | `inspect SCENE` | the report below | the scene is invalid |
 | `diff A B` | how many pixels differ and by how much | they differ more than allowed |
-| `view SCENE` | nothing until its window closes; reloads the file when it changes | it failed to start |
+| `view SCENE` | nothing until its window closes; reloads when the file or one of its images changes | it failed to start |
 | `gallery DIR -o DIR` | what became of each scene, and writes `index.html` | with `--expected DIR`, a picture is not as approved; always, a scene failed |
 | `adapters` | graphics drivers | there are none |
 
@@ -126,5 +149,6 @@ meshes `screen`: the rectangle its bounding box covers, as fractions of the imag
 | `nothing-visible` | There are no visible meshes |
 | `out-of-view` | A mesh is entirely outside the picture |
 | `no-light` | `standard` materials without any light are black |
+| `no-uvs` | A textured mesh has no texture coordinates, so it shows a single colour |
 | `zero-scale` | An object has no size |
 | `not-finite` | A transform contains NaN or infinity (only possible from Rust) |
