@@ -9,10 +9,9 @@ See [PROJECT_STATUS.md](PROJECT_STATUS.md).
 ## 0.2: scenes worth looking at (in progress)
 
 Done: shadows for one directional light; a gallery with approved pictures; textures for all properties of a standard
-material, from PNG and JPEG; alpha cutoff; glTF import (meshes, materials, hierarchy, lights).
+material, from PNG and JPEG; alpha cutoff; glTF import (meshes, materials, hierarchy, lights); reflections and soft light from environments; tone mapping, as a choice.
 
-- Tone mapping, as a choice
-- Environment maps, because metal looks dark without something to reflect, and many models are metal
+- Environments from `.hdr` files, and as a visible background
 
 ## 0.3: interaction (in progress)
 

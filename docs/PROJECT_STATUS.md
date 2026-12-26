@@ -14,6 +14,9 @@ progress. Public on GitHub; no crates published.
   [scene-format.md](scene-format.md#models)
 - **Lights**: ambient, directional, point; at most 16 directional and point lights together
 - **Shadows**: from one directional light, fitted to the scene
+- **Environments**: reflections and soft light from a studio, a sky, or a function; prepared on the CPU, so all drivers
+  show the same
+- **Tone mapping**: none, or Khronos' PBR Neutral
 - **Rendering**: offscreen and in windows, 4x multisampling, choice of driver, PNG, image comparison
 - **For agents**: JSON scenes, validation, reports, the `rust3d` command
 - **Snapshots**: `rust3d::snapshot` gives Rust programs what `render` and `inspect` give scene files; see [agents.md](agents.md)
@@ -41,8 +44,9 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 
 ## Known issues
 
-- Bright areas clip to white; there is no tone mapping.
-- Metals look dark, because there are no environment maps.
+- Bright areas clip to white unless a scene sets `tone_mapping`, and metals look dark unless it has an `environment`.
+- Environments cannot be loaded from files yet, are not visible as a background, and reflect no objects.
+- Preparing a new environment takes a moment, so do not make one for every frame. Changing `intensity` is free.
 - Transparent objects are sorted by their centres, so intersecting ones can blend wrongly.
 - Blended meshes cast no shadow; use an alpha cutoff for leaves and fences.
 - Textures blur at shallow angles (no anisotropic filtering).
@@ -68,10 +72,10 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 
 ## Next tasks
 
-1. **Browsers, continued**: real phones, Safari, other systems.
-2. **Environment maps and tone mapping**: metal looks dark, and many glTF models are metal.
-3. **Raycasting**: belongs in core and needs no GPU.
-4. **Animation**, first of transforms, then skins; glTF files have both.
-5. **Vertex colours and spotlights**, the most common things that glTF import still leaves out.
+1. **Raycasting**: belongs in core and needs no GPU.
+2. **Animation**, first of transforms, then skins; glTF files have both.
+3. **Vertex colours and spotlights**, the most common things that glTF import still leaves out.
+4. **Environments from `.hdr` files**, and showing them as the background.
+5. **Browsers, continued**: iPhones, Safari, other systems.
 
 Before publishing crates: test Windows and macOS.

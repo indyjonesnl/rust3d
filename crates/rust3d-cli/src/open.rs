@@ -8,8 +8,8 @@ use std::{
 use rust3d::{
     assets::{FileLoader, Gltf},
     core::{
-        Aabb, AmbientLight, Camera, Color, DirectionalLight, IntoObject, Object3D, ObjectKind,
-        PerspectiveCamera, Scene,
+        Aabb, Camera, Color, DirectionalLight, Environment, IntoObject, ObjectKind,
+        PerspectiveCamera, Scene, ToneMapping,
         math::Vec3,
         report::Warning,
         scene_file::{CameraSpec, SceneFile},
@@ -72,18 +72,12 @@ fn preview(model: Gltf) -> Opened {
 
     let has_light = scene.traverse().any(|v| matches!(v.object.kind, ObjectKind::Light(_)));
     if !has_light {
-        // From the front left, with weaker ones from the right and behind.
-        let light = |intensity, x: f32, y: f32, z: f32| {
-            let light = DirectionalLight::new(Color::WHITE, intensity);
-            Object3D::from(light).at(x, y, z).looking_at(0.0, 0.0, 0.0)
-        };
-        let lights = scene.add(Object3D::group().named("preview lights"));
-        let key = DirectionalLight::new(Color::WHITE, 3.0).cast_shadow(true);
-        let key = Object3D::from(key).at(-1.0, 2.0, 2.0).looking_at(0.0, 0.0, 0.0);
-        let ambient = AmbientLight::new(Color::WHITE, 0.8);
-        for object in [key, light(1.2, 3.0, 1.0, 1.0), light(1.0, 0.0, 1.0, -2.0), ambient.into()] {
-            scene.add_child(lights, object).expect("the group was just added");
-        }
+        // A lamp from the front left for shadows, in a studio for everything else.
+        let lamp = DirectionalLight::new(Color::WHITE, 2.0).cast_shadow(true);
+        let lamp = lamp.at(-1.0, 2.0, 2.0).looking_at(0.0, 0.0, 0.0).named("preview light");
+        scene.add(lamp);
+        scene.environment = Some(Environment::studio());
+        scene.tone_mapping = ToneMapping::Neutral;
     }
     scene.background = Color::hex(0x2b3038);
     let warnings = model.warnings.into_iter();

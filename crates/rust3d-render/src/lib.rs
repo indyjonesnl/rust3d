@@ -5,6 +5,7 @@
 //! is a matter of which adapter is selected; see [`AdapterPreference`].
 
 mod adapter;
+mod environment;
 mod error;
 mod renderer;
 mod texture;

@@ -1,6 +1,5 @@
 // One shader for every material: metallic-roughness shading with the same
-// formulas and light units as three.js's MeshStandardMaterial, minus
-// environment maps.
+// formulas and light units as three.js's MeshStandardMaterial.
 
 const PI = 3.14159265358979;
 const MAX_LIGHTS = 16u;
@@ -24,6 +23,11 @@ struct Frame {
     counts: vec4f,
     // To the shadow map's clip space.
     shadow_from_world: mat4x4f,
+    // x: brightness of the environment (0 if there is none), y: its blurriest level,
+    // z: 1 to compress highlights.
+    environment: vec4f,
+    // Its light on matte surfaces; see `soft_light`.
+    soft_light: array<vec4f, 9>,
     lights: array<Light, MAX_LIGHTS>,
 }
 
@@ -49,6 +53,9 @@ struct Object {
 
 @group(2) @binding(0) var shadow_map: texture_depth_2d;
 @group(2) @binding(1) var shadow_sampler: sampler_comparison;
+// What mirrors show, in levels of increasing roughness.
+@group(2) @binding(2) var reflections: texture_cube<f32>;
+@group(2) @binding(3) var reflection_sampler: sampler;
 
 // In the order of MapSlot::ALL. White if there is no texture.
 @group(3) @binding(0) var color_map: texture_2d<f32>;
@@ -177,6 +184,50 @@ fn direct_light(n: vec3f, v: vec3f, l: vec3f, albedo: vec3f, f0: vec3f, alpha: f
     return n_l * (albedo / PI + fresnel * visibility * distribution);
 }
 
+// The environment's light on a white matte surface.
+fn soft_light(n: vec3f) -> vec3f {
+    let c = &frame.soft_light;
+    let light = (*c)[0] + (*c)[1] * n.x + (*c)[2] * n.y + (*c)[3] * n.z
+        + (*c)[4] * n.x * n.y + (*c)[5] * n.y * n.z + (*c)[6] * n.x * n.z
+        + (*c)[7] * (3.0 * n.z * n.z - 1.0) + (*c)[8] * (n.x * n.x - n.y * n.y);
+    return max(light.rgb, vec3f(0.0));
+}
+
+// Light from all around. As in three.js, light that bounces between the bumps of
+// rough surfaces is not lost (Fdez-Aguera, 2019).
+fn environment_light(n: vec3f, v: vec3f, albedo: vec3f, f0: vec3f, roughness: f32) -> vec3f {
+    let level = roughness * frame.environment.y;
+    let reflected = textureSampleLevel(reflections, reflection_sampler, reflect(-v, n), level).rgb;
+    let soft = soft_light(n);
+
+    // How much is reflected at all, approximated by Karis (2014).
+    let r = roughness * vec4f(-1.0, -0.0275, -0.572, 0.022) + vec4f(1.0, 0.0425, 1.04, -0.04);
+    let a = min(r.x * r.x, exp2(-9.28 * saturate(dot(n, v)))) * r.x + r.y;
+    let ab = vec2f(-1.04, 1.04) * a + r.zw;
+    let single = f0 * ab.x + ab.y;
+    let missing = 1.0 - (ab.x + ab.y);
+    let average = f0 + (1.0 - f0) / 21.0;
+    let multiple = single * average / (1.0 - missing * average) * missing;
+    let light = reflected * single + soft * (multiple + albedo * (1.0 - single - multiple));
+    return light * frame.environment.x;
+}
+
+// Khronos' PBR Neutral tone mapping.
+fn compress_highlights(light: vec3f) -> vec3f {
+    let start = 0.76;
+    let darkest = min(light.r, min(light.g, light.b));
+    let offset = select(0.04, darkest - 6.25 * darkest * darkest, darkest < 0.08);
+    let color = light - offset;
+    let peak = max(color.r, max(color.g, color.b));
+    if peak < start {
+        return color;
+    }
+    let range = 1.0 - start;
+    let new_peak = 1.0 - range * range / (peak + range - start);
+    let whiteness = 1.0 - 1.0 / (0.15 * (peak - new_peak) + 1.0);
+    return mix(color * new_peak / peak, vec3f(new_peak), whiteness);
+}
+
 @fragment
 fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     let surface = surface_color(in.uv);
@@ -214,8 +265,9 @@ fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) ve
 
     n = select(-n, n, front);
     let v = normalize(frame.eye.xyz - in.world * frame.eye.w);
-    // Below this roughness, highlights are too small to hit any pixel.
-    roughness = clamp(roughness, 0.0525, 1.0);
+    roughness = saturate(roughness);
+    // Below this, highlights of lights are too small to hit any pixel.
+    let highlight = max(roughness, 0.0525);
     let albedo = color * (1.0 - metalness);
     let f0 = mix(vec3f(0.04), color, metalness);
 
@@ -230,7 +282,13 @@ fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) ve
         if i32(i) == i32(frame.counts.y) {
             visible = shadow(in.world, n);
         }
-        radiance += light.color.rgb * falloff * visible * direct_light(n, v, l, albedo, f0, roughness * roughness);
+        radiance += light.color.rgb * falloff * visible * direct_light(n, v, l, albedo, f0, highlight * highlight);
+    }
+    if frame.environment.x > 0.0 {
+        radiance += occlusion * environment_light(n, v, albedo, f0, roughness);
+    }
+    if frame.environment.z > 0.5 {
+        radiance = compress_highlights(radiance);
     }
     return vec4f(radiance, alpha);
 }

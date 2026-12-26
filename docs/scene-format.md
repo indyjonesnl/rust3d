@@ -33,7 +33,21 @@ Units are metres and degrees. +Y is up. Colours are `"#rrggbb"` or `"#rgb"`.
 | `version` | **required** | `1` |
 | `camera` | **required** | See below |
 | `background` | `"#000000"` | |
+| `environment` | none | Light from all around; see below |
+| `tone_mapping` | `"none"` | `"neutral"` compresses highlights instead of cutting them off at white. `basic` materials and the background do not change |
 | `objects` | `[]` | |
+
+## Environment
+
+What shiny surfaces reflect, and soft light for all others. **Metal looks nearly black without one.** It is not
+visible behind the objects, and casts no shadows. It can replace an `ambient` light.
+
+| `type` | Fields |
+| --- | --- |
+| `studio` | None: a grey room with lamps above, at the front left and at the right. For single objects |
+| `sky` | `sky`, `horizon` and `ground`: colours (**required**). For scenes outdoors |
+
+Both have `intensity` (1). Objects do not reflect each other. From Rust, `Environment::from_fn` makes any other.
 
 ## Camera
 
@@ -167,8 +181,8 @@ makes shadows coarser.
 | `gallery DIR -o DIR` | what became of each scene, and writes `index.html` | with `--expected DIR`, a picture is not as approved; always, a scene failed |
 | `adapters` | graphics drivers | there are none |
 
-`SCENE` may also be a `.glb` or `.gltf` file, which is then shown by itself, with a camera that fits it and with
-lights if it has none. `-` reads a scene from standard input. Use the same `--width` and `--height` for `render` and `inspect`:
+`SCENE` may also be a `.glb` or `.gltf` file, which is then shown by itself, with a camera that fits it and, if it
+has no lights, a lamp and the `studio` environment. `-` reads a scene from standard input. Use the same `--width` and `--height` for `render` and `inspect`:
 they determine the aspect ratio.
 
 ### Reports
@@ -182,7 +196,7 @@ meshes `screen`: the rectangle its bounding box covers, as fractions of the imag
 | --- | --- |
 | `nothing-visible` | There are no visible meshes |
 | `out-of-view` | A mesh is entirely outside the picture |
-| `no-light` | `standard` materials without any light are black |
+| `no-light` | `standard` materials without any light or environment are black |
 | `no-uvs` | A textured mesh has no texture coordinates, so it shows a single colour |
 | `model` | A model contains something that is not shown as intended |
 | `zero-scale` | An object has no size |

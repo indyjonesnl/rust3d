@@ -4,7 +4,8 @@ use std::{
 };
 
 use rust3d_core::{
-    Aabb, AlphaMode, Camera, Color, Geometry, Light, MapSlot, Material, Mesh, ObjectKind, Scene,
+    Aabb, AlphaMode, Camera, Color, Environment, Geometry, Light, MapSlot, Material, Mesh,
+    ObjectKind, Scene, ToneMapping,
     math::{Mat4, Vec3, Vec4},
 };
 use wgpu::util::DeviceExt;
@@ -12,6 +13,7 @@ use wgpu::util::DeviceExt;
 use crate::{
     RenderError,
     adapter::{self, AdapterInfo, AdapterPreference},
+    environment::{self, SoftLight},
     texture::Textures,
 };
 
@@ -22,7 +24,7 @@ const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// `Frame` in the shader, in floats.
-const FRAME_FLOATS: usize = 16 + 4 + 4 + 4 + 16 + MAX_LIGHTS * 8;
+const FRAME_FLOATS: usize = 16 + 4 + 4 + 4 + 16 + 4 + 9 * 4 + MAX_LIGHTS * 8;
 /// `Object` in the shader, in floats.
 const OBJECT_FLOATS: usize = 16 + 12 + 12 + 4 + 8;
 /// Distance between `Object`s, in floats: 256 bytes, the largest alignment any
@@ -163,8 +165,7 @@ impl RendererBuilder {
             max_size,
             geometries: HashMap::new(),
             textures,
-            // Always bound, so it must exist; full size only once it is used.
-            shadow_map: ShadowMap::new(&device, &pipelines.shadow_layout, 1),
+            surroundings: Surroundings::new(&device, &queue, &pipelines.surroundings_layout),
             pipelines,
             frame_uniforms,
             object_uniforms,
@@ -205,7 +206,7 @@ pub struct Renderer {
     pipelines: Pipelines,
     frame_uniforms: Uniforms,
     object_uniforms: Uniforms,
-    shadow_map: ShadowMap,
+    surroundings: Surroundings,
     /// Uploaded geometries by address. The `Weak` inside keeps the address from
     /// being reused while the entry exists.
     geometries: HashMap<usize, GpuGeometry>,
@@ -272,7 +273,12 @@ impl Renderer {
     /// is too large, the camera or a transform is not finite, or the driver
     /// reports an error.
     pub fn render(&mut self, scene: &Scene, camera: &dyn Camera) -> Result<(), RenderError> {
-        let frame = FrameData::collect(scene, camera, self.max_size)?;
+        let mut frame = FrameData::collect(scene, camera, self.max_size)?;
+        if let Some(environment) = &scene.environment {
+            let layout = &self.pipelines.surroundings_layout;
+            self.surroundings.set_environment(&self.device, &self.queue, layout, environment);
+            frame.set_environment(environment.intensity, &self.surroundings.soft_light);
+        }
         let (surface_texture, view) = match &self.output {
             Output::Offscreen(texture) => (None, texture.create_view(&Default::default())),
             Output::Window { surface, config } => match surface.get_current_texture() {
@@ -439,7 +445,7 @@ impl Renderer {
             ..Default::default()
         });
         pass.set_bind_group(0, &self.frame_uniforms.bind_group, &[0]);
-        pass.set_bind_group(2, &self.shadow_map.bind_group, &[]);
+        pass.set_bind_group(2, &self.surroundings.bind_group, &[]);
         for draw in &frame.draws {
             pass.set_pipeline(&self.pipelines.cache[&draw.pipeline]);
             pass.set_bind_group(3, self.textures.bind_group(&draw.mesh.material), &[]);
@@ -452,14 +458,11 @@ impl Renderer {
     /// Fills the shadow map with the distance from the light to whatever it
     /// reaches first.
     fn draw_shadows(&mut self, frame: &FrameData<'_>, encoder: &mut wgpu::CommandEncoder) {
-        if self.shadow_map.size != SHADOW_SIZE {
-            self.shadow_map =
-                ShadowMap::new(&self.device, &self.pipelines.shadow_layout, SHADOW_SIZE);
-        }
+        self.surroundings.enlarge_shadow_map(&self.device, &self.pipelines.surroundings_layout);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("rust3d shadows"),
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &self.shadow_map.view,
+                view: &self.surroundings.shadow_map,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(1.0),
                     store: wgpu::StoreOp::Store,
@@ -568,53 +571,136 @@ impl Attachments {
     }
 }
 
-/// Distances from the shadow-casting light.
+/// What surrounds the objects: the shadow map, and what mirrors show. Always bound,
+/// so it must exist, but full size only once it is used.
 #[derive(Debug)]
-struct ShadowMap {
-    view: wgpu::TextureView,
+struct Surroundings {
+    shadow_map: wgpu::TextureView,
+    shadow_size: u32,
+    reflections: wgpu::TextureView,
+    soft_light: SoftLight,
+    /// The environment in `reflections`. The `Weak` keeps its address from being
+    /// reused.
+    source: Weak<[Color]>,
     bind_group: wgpu::BindGroup,
-    size: u32,
 }
 
-impl ShadowMap {
-    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, size: u32) -> Self {
-        let view = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("rust3d shadow map"),
-                size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                texture_binding_view_dimension: None,
-                view_formats: &[],
-            })
-            .create_view(&Default::default());
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("rust3d shadow map"),
+impl Surroundings {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::BindGroupLayout) -> Self {
+        let shadow_map = shadow_map(device, 1);
+        let reflections = reflection_map(device, queue, 1, 1, &[[0; 4]; 6]);
+        let bind_group = Self::bind(device, layout, &shadow_map, &reflections);
+        let source = Weak::<[Color; 0]>::new();
+        let soft_light = SoftLight::default();
+        Self { shadow_map, shadow_size: 1, reflections, soft_light, source, bind_group }
+    }
+
+    fn enlarge_shadow_map(&mut self, device: &wgpu::Device, layout: &wgpu::BindGroupLayout) {
+        if self.shadow_size != SHADOW_SIZE {
+            self.shadow_map = shadow_map(device, SHADOW_SIZE);
+            self.shadow_size = SHADOW_SIZE;
+            self.bind_group = Self::bind(device, layout, &self.shadow_map, &self.reflections);
+        }
+    }
+
+    fn set_environment(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layout: &wgpu::BindGroupLayout,
+        environment: &Environment,
+    ) {
+        let source = Arc::downgrade(environment.radiance());
+        if self.source.ptr_eq(&source) {
+            return;
+        }
+        let pixels = environment::reflections(environment);
+        let levels = environment::LEVELS as u32;
+        self.reflections = reflection_map(device, queue, environment::face_size(), levels, &pixels);
+        self.soft_light = environment::soft_light(environment);
+        self.source = source;
+        self.bind_group = Self::bind(device, layout, &self.shadow_map, &self.reflections);
+    }
+
+    fn bind(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        shadow_map: &wgpu::TextureView,
+        reflections: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        let linear = wgpu::SamplerDescriptor {
+            label: Some("rust3d surroundings"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            compare: Some(wgpu::CompareFunction::LessEqual),
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
+        };
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..linear.clone()
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("rust3d shadow map"),
+        let reflection_sampler = device.create_sampler(&linear);
+        let resources = [
+            wgpu::BindingResource::TextureView(shadow_map),
+            wgpu::BindingResource::Sampler(&shadow_sampler),
+            wgpu::BindingResource::TextureView(reflections),
+            wgpu::BindingResource::Sampler(&reflection_sampler),
+        ];
+        let entries: Vec<_> = (0..)
+            .zip(resources)
+            .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
+            .collect();
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("rust3d surroundings"),
             layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-            ],
-        });
-        Self { view, bind_group, size }
+            entries: &entries,
+        })
     }
+}
+
+fn shadow_map(device: &wgpu::Device, size: u32) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("rust3d shadow map"),
+            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            texture_binding_view_dimension: None,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
+/// A cube map of half floats.
+fn reflection_map(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    size: u32,
+    levels: u32,
+    pixels: &[[u16; 4]],
+) -> wgpu::TextureView {
+    let descriptor = wgpu::TextureDescriptor {
+        label: Some("rust3d reflections"),
+        size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 6 },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+        texture_binding_view_dimension: Some(wgpu::TextureViewDimension::Cube),
+        view_formats: &[],
+    };
+    let order = wgpu::util::TextureDataOrder::LayerMajor;
+    device
+        .create_texture_with_data(queue, &descriptor, order, bytemuck::cast_slice(pixels))
+        .create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::Cube),
+            ..Default::default()
+        })
 }
 
 /// Fits the shadow map around everything that casts shadows. Returns the matrix
@@ -768,7 +854,7 @@ struct Pipelines {
     shader: wgpu::ShaderModule,
     frame_layout: wgpu::BindGroupLayout,
     object_layout: wgpu::BindGroupLayout,
-    shadow_layout: wgpu::BindGroupLayout,
+    surroundings_layout: wgpu::BindGroupLayout,
     shadow: wgpu::RenderPipeline,
     /// As `shadow`, for materials with holes.
     shadow_cutout: wgpu::RenderPipeline,
@@ -802,33 +888,50 @@ impl Pipelines {
         };
         let frame_layout = bind_group_layout(FRAME_FLOATS);
         let object_layout = bind_group_layout(OBJECT_FLOATS);
-        let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("rust3d shadow map"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
+        let surroundings_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("rust3d surroundings"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Depth,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
                     },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
-                    count: None,
-                },
-            ],
-        });
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::Cube,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("rust3d"),
             bind_group_layouts: &[
                 Some(&frame_layout),
                 Some(&object_layout),
-                Some(&shadow_layout),
+                Some(&surroundings_layout),
                 Some(texture_layout),
             ],
             immediate_size: 0,
@@ -842,7 +945,7 @@ impl Pipelines {
             shader,
             frame_layout,
             object_layout,
-            shadow_layout,
+            surroundings_layout,
             shadow,
             shadow_cutout,
             layout,
@@ -1076,9 +1179,24 @@ impl<'a> FrameData<'a> {
             shadow.map_or((-1.0, (Mat4::IDENTITY, 0.0)), |(light, fit)| (light as f32, fit));
         uniforms.extend([lights.len() as f32, shadow_light, texel * 2.0, 0.0]);
         uniforms.extend(shadow_from_world.to_cols_array());
+        let compress = f32::from(u8::from(scene.tone_mapping == ToneMapping::Neutral));
+        debug_assert_eq!(uniforms.len(), Self::ENVIRONMENT);
+        uniforms.extend([0.0, (environment::LEVELS - 1) as f32, compress, 0.0]);
+        uniforms.extend([0.0; 9 * 4]);
         uniforms.extend(lights.as_flattened());
         uniforms.resize(FRAME_FLOATS, 0.0);
         Ok(Self { uniforms, objects, draws, casts_shadows: shadow.is_some() })
+    }
+
+    /// Where `environment` starts in `uniforms`.
+    const ENVIRONMENT: usize = 16 + 4 + 4 + 4 + 16;
+
+    fn set_environment(&mut self, intensity: f32, soft_light: &SoftLight) {
+        self.uniforms[Self::ENVIRONMENT] = intensity;
+        let (rows, _) = self.uniforms[Self::ENVIRONMENT + 4..].as_chunks_mut::<4>();
+        for (row, light) in rows.iter_mut().zip(soft_light) {
+            *row = light.extend(0.0).to_array();
+        }
     }
 }
 

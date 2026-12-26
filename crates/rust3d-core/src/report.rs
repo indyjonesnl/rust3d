@@ -8,7 +8,8 @@ use glam::{Mat4, Vec3, Vec4};
 use serde::Serialize;
 
 use crate::{
-    Aabb, Camera, Color, Filter, Light, MapSlot, Material, ObjectKind, Scene, Texture, Visit, Wrap,
+    Aabb, Camera, Color, Filter, Light, MapSlot, Material, ObjectKind, Scene, Texture, ToneMapping,
+    Visit, Wrap,
 };
 
 /// A scene as seen by one camera. Serialises to JSON.
@@ -16,6 +17,10 @@ use crate::{
 pub struct SceneReport {
     /// Background colour.
     pub background: Color,
+    /// Light from all around, if there is any.
+    pub environment: Option<EnvironmentReport>,
+    /// How brightness beyond white is shown.
+    pub tone_mapping: ToneMapping,
     /// Totals over the whole scene.
     pub totals: Totals,
     /// World-space bounds of all visible meshes.
@@ -26,6 +31,13 @@ pub struct SceneReport {
     pub objects: Vec<ObjectReport>,
     /// Likely mistakes.
     pub warnings: Vec<Warning>,
+}
+
+/// Light from all around.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct EnvironmentReport {
+    /// Brightness multiplier.
+    pub intensity: f32,
 }
 
 /// Totals over the whole scene.
@@ -202,6 +214,11 @@ impl SceneReport {
         let eye = camera.transform();
         let mut report = Self {
             background: scene.background,
+            environment: scene
+                .environment
+                .as_ref()
+                .map(|environment| EnvironmentReport { intensity: environment.intensity }),
+            tone_mapping: scene.tone_mapping,
             totals: Totals::default(),
             bounds: None,
             camera: CameraReport {
@@ -211,7 +228,7 @@ impl SceneReport {
             objects: Vec::with_capacity(scene.len()),
             warnings: Vec::new(),
         };
-        let mut any_light = false;
+        let mut any_light = scene.environment.as_ref().is_some_and(|e| e.intensity > 0.0);
         let mut any_lit = false;
         let mut path: Vec<String> = Vec::new();
         for visit in scene.traverse() {
@@ -313,7 +330,7 @@ impl SceneReport {
             report.warnings.push(Warning {
                 code: "no-light",
                 object: None,
-                message: "standard materials need a light; without one they render black"
+                message: "standard materials need a light or an environment; without either they render black"
                     .to_owned(),
             });
         }
@@ -409,6 +426,9 @@ mod tests {
         assert_eq!(codes(&scene), ["nothing-visible"]);
         let id = scene.add(cube(StandardMaterial::new()));
         assert_eq!(codes(&scene), ["no-light"]);
+        scene.environment = Some(crate::Environment::studio());
+        assert_eq!(codes(&scene), [""; 0]);
+        scene.environment = None;
         scene[id].transform.position.z = 50.0;
         assert_eq!(codes(&scene), ["out-of-view", "no-light"]);
         scene[id].visible = false;

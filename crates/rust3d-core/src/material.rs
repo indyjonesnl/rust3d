@@ -83,8 +83,9 @@ pub struct BasicMaterial {
 
 /// A physically based surface: GGX specular over Lambertian diffuse.
 ///
-/// There are no environment maps yet, so a fully metallic surface shows only
-/// the highlights of direct lights and otherwise looks black.
+/// A metallic surface shows only what it reflects. Without a
+/// [`Scene::environment`](crate::Scene::environment), that is just the highlights of lights,
+/// and it otherwise looks black.
 #[derive(Clone, Debug, PartialEq)]
 #[must_use]
 pub struct StandardMaterial {

@@ -12,9 +12,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AlphaMode, AmbientLight, BasicMaterial, BoxGeometry, BufferGeometry, Camera, Color,
-    ConeGeometry, CylinderGeometry, DirectionalLight, Filter, Geometry, Light, MapSlot, Material,
-    Mesh, Object3D, ObjectKind, OrthographicCamera, PerspectiveCamera, PlaneGeometry, PointLight,
-    Scene, SphereGeometry, StandardMaterial, Texture, TorusGeometry, Transform, Wrap,
+    ConeGeometry, CylinderGeometry, DirectionalLight, Environment, Filter, Geometry, Light,
+    MapSlot, Material, Mesh, Object3D, ObjectKind, OrthographicCamera, PerspectiveCamera,
+    PlaneGeometry, PointLight, Scene, SphereGeometry, StandardMaterial, Texture, ToneMapping,
+    TorusGeometry, Transform, Wrap,
 };
 
 /// The only format version there is so far.
@@ -33,11 +34,57 @@ pub struct SceneFile {
     /// Background colour.
     #[serde(default)]
     pub background: Color,
+    /// Light from all around.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<EnvironmentSpec>,
+    /// How brightness beyond white is shown.
+    #[serde(default)]
+    pub tone_mapping: ToneMapping,
     /// The viewpoint.
     pub camera: CameraSpec,
     /// Top-level objects.
     #[serde(default)]
     pub objects: Vec<ObjectSpec>,
+}
+
+/// See [`Environment`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum EnvironmentSpec {
+    /// See [`Environment::studio`].
+    Studio {
+        /// Brightness multiplier.
+        #[serde(default = "defaults::one")]
+        intensity: f32,
+    },
+    /// See [`Environment::sky`].
+    Sky {
+        /// Colour overhead.
+        sky: Color,
+        /// Colour at the horizon.
+        horizon: Color,
+        /// Colour below.
+        ground: Color,
+        /// Brightness multiplier.
+        #[serde(default = "defaults::one")]
+        intensity: f32,
+    },
+}
+
+impl EnvironmentSpec {
+    fn intensity(&self) -> f32 {
+        match *self {
+            Self::Studio { intensity } | Self::Sky { intensity, .. } => intensity,
+        }
+    }
+
+    fn build(&self) -> Environment {
+        let environment = match *self {
+            Self::Studio { .. } => Environment::studio(),
+            Self::Sky { sky, horizon, ground, .. } => Environment::sky(sky, horizon, ground),
+        };
+        environment.intensity(self.intensity())
+    }
 }
 
 /// A camera. The aspect ratio comes from the output size.
@@ -666,6 +713,13 @@ impl SceneFile {
                 message: format!("must be {VERSION}, got {}", self.version),
             });
         }
+        let intensity = self.environment.as_ref().map_or(0.0, EnvironmentSpec::intensity);
+        if !intensity.is_finite() || intensity < 0.0 {
+            checker.problems.push(Problem {
+                path: "environment.intensity".to_owned(),
+                message: format!("must not be negative, got {intensity}"),
+            });
+        }
         checker.camera(&self.camera);
         for (i, object) in self.objects.iter().enumerate() {
             checker.object(&format!("objects[{i}]"), object);
@@ -724,6 +778,8 @@ impl SceneFile {
         }
         let mut scene = Scene::new();
         scene.background = self.background;
+        scene.environment = self.environment.as_ref().map(EnvironmentSpec::build);
+        scene.tone_mapping = self.tone_mapping;
         let mut pending: Vec<_> = self.objects.iter().rev().map(|o| (o, None)).collect();
         while let Some((spec, parent)) = pending.pop() {
             let object = spec.object(&files)?;

@@ -2,7 +2,7 @@ use std::ops::{Index, IndexMut};
 
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
-use crate::{Aabb, Color, Geometry, Light, Material, Transform};
+use crate::{Aabb, Color, Environment, Geometry, Light, Material, ToneMapping, Transform};
 
 /// A shape with a surface.
 #[derive(Clone, Debug)]
@@ -207,6 +207,10 @@ struct Slot {
 pub struct Scene {
     /// What is drawn where there are no objects.
     pub background: Color,
+    /// Light from all around, which shiny surfaces reflect.
+    pub environment: Option<Environment>,
+    /// How brightness beyond white is shown.
+    pub tone_mapping: ToneMapping,
     slots: Vec<Slot>,
     free: Vec<u32>,
     roots: Vec<ObjectId>,

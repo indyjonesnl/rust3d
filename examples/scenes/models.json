@@ -1,9 +1,10 @@
 {
   "version": 1,
   "background": "#8fb4d8",
+  "environment": { "type": "sky", "sky": "#4f86c6", "horizon": "#dce8f2", "ground": "#8a6a48" },
+  "tone_mapping": "neutral",
   "camera": { "type": "perspective", "fov": 40, "position": [5.5, 3.2, 8.5], "look_at": [0, 1.9, 0] },
   "objects": [
-    { "name": "sky", "light": { "type": "ambient", "color": "#cfe0ff", "intensity": 0.9 } },
     {
       "name": "sun",
       "light": { "type": "directional", "color": "#fff1dc", "intensity": 3.2, "cast_shadow": true },

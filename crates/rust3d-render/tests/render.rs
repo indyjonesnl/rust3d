@@ -557,3 +557,86 @@ fn an_unknown_adapter_is_reported_with_the_alternatives() {
     let RenderError::NoAdapter { available, .. } = error else { panic!("{error}") };
     assert!(!available.is_empty());
 }
+
+fn mirror() -> StandardMaterial {
+    StandardMaterial::new().metalness(1.0).roughness(0.0)
+}
+
+#[test]
+fn white_surfaces_vanish_in_an_evenly_lit_room() {
+    // Whatever they are made of, they send back exactly the light that arrives.
+    let light = Color::linear(0.5, 0.5, 0.5);
+    for metalness in [0.0, 1.0] {
+        for roughness in [0.0, 0.3, 0.6, 1.0] {
+            let mut scene = Scene::new();
+            scene.background = light;
+            scene.environment = Some(Environment::from_fn(|_| Color::WHITE).intensity(0.5));
+            let material = StandardMaterial::new().metalness(metalness).roughness(roughness);
+            scene.add(Mesh::new(SphereGeometry::new(0.9), material));
+            let image = render(&scene);
+            for (x, y) in [(32, 32), (12, 32), (32, 8), (45, 45), (5, 32)] {
+                assert_close(image.pixel(x, y).unwrap(), light);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_mirror_shows_what_is_behind_the_camera() {
+    let axes = [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];
+    let colors = [0xff0000, 0x00ff00, 0x0000ff, 0xffff00, 0xff00ff, 0x00ffff].map(Color::hex);
+    let environment = Environment::from_fn(|d| {
+        let nearest = (0..6).max_by(|&a, &b| axes[a].dot(d).total_cmp(&axes[b].dot(d)));
+        colors[nearest.unwrap()]
+    });
+    let mut scene = Scene::new();
+    scene.environment = Some(environment);
+    scene.add(Mesh::new(BoxGeometry::new(1.0, 1.0, 1.0), mirror()));
+    let mut renderer = Renderer::new(SIZE, SIZE).unwrap();
+    for (axis, color) in axes.into_iter().zip(colors) {
+        let position = axis * 5.0;
+        let mut camera = OrthographicCamera::new(0.5, 1.0, 0.1, 10.0);
+        camera = camera.at(position.x, position.y, position.z).looking_at(0.0, 0.0, 0.0);
+        assert_close(centre(&renderer.render_image(&scene, &camera).unwrap()), color);
+    }
+}
+
+#[test]
+fn a_rough_wall_gets_half_the_light_of_half_a_sky() {
+    let above = |d: Vec3| if d.y > 0.0 { Color::WHITE } else { Color::BLACK };
+    let mut scene = Scene::new();
+    scene.environment = Some(Environment::from_fn(above));
+    scene.add(square(StandardMaterial::new()));
+    let [r, ..] = centre(&render(&scene));
+    let [expected, ..] = Color::linear(0.5, 0.5, 0.5).to_srgb8();
+    assert!(r.abs_diff(expected) <= 3, "got {r}, expected {expected}");
+}
+
+#[test]
+fn an_environment_can_change_and_be_removed() {
+    let mut scene = Scene::new();
+    scene.add(square(mirror()));
+    let mut renderer = Renderer::new(SIZE, SIZE).unwrap();
+    for color in [Some(0xff0000), Some(0x0000ff), None] {
+        scene.environment = color.map(|color| Environment::from_fn(|_| Color::hex(color)));
+        let expected = color.map_or(Color::BLACK, Color::hex);
+        assert_close(centre(&renderer.render_image(&scene, &camera()).unwrap()), expected);
+    }
+}
+
+#[test]
+fn neutral_tone_mapping_compresses_highlights() {
+    // Khronos' formula by hand. Below 0.8 only 0.04 is subtracted; beyond it, 2 becomes
+    // 1 - 0.24^2 / (1.96 + 0.24 - 0.76) = 0.96.
+    for (light, expected) in [(0.5, 0.46), (2.0, 0.96)] {
+        let mut scene = Scene::new();
+        scene.tone_mapping = ToneMapping::Neutral;
+        scene.add(square(StandardMaterial::new()));
+        scene.add(AmbientLight::new(Color::WHITE, PI * light));
+        assert_close(centre(&render(&scene)), Color::linear(expected, expected, expected));
+    }
+    let mut scene = Scene::new();
+    scene.tone_mapping = ToneMapping::Neutral;
+    scene.add(square(BasicMaterial::new().color(0x44aa88)));
+    assert_close(centre(&render(&scene)), Color::hex(0x44aa88));
+}

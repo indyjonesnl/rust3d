@@ -60,10 +60,10 @@ pub mod prelude {
     pub use rust3d_assets::Image;
     pub use rust3d_core::{
         AlphaMode, AmbientLight, BasicMaterial, BoxGeometry, BufferGeometry, Camera, Color,
-        ConeGeometry, CylinderGeometry, DirectionalLight, Filter, Geometry, IntoObject, Mesh,
-        Object3D, ObjectId, OrbitControls, OrthographicCamera, PerspectiveCamera, PlaneGeometry,
-        PointLight, Scene, SphereGeometry, StandardMaterial, Texture, TorusGeometry, Transform,
-        Wrap, math::Vec3,
+        ConeGeometry, CylinderGeometry, DirectionalLight, Environment, Filter, Geometry,
+        IntoObject, Mesh, Object3D, ObjectId, OrbitControls, OrthographicCamera, PerspectiveCamera,
+        PlaneGeometry, PointLight, Scene, SphereGeometry, StandardMaterial, Texture, ToneMapping,
+        TorusGeometry, Transform, Wrap, math::Vec3,
     };
     pub use rust3d_render::{AdapterPreference, Renderer};
 }

@@ -28,3 +28,6 @@ a guide for AI agents.
 
 Then: browsers. Programs that use `window::run` compile to WebAssembly and draw with WebGPU or WebGL 2, and can be turned by touch;
 `scripts/web.sh` builds a page. New: `RendererBuilder::build_for_window_async`.
+
+Then: environments (`Scene::environment`, `environment` in JSON), which metal and other shiny surfaces
+reflect, and tone mapping (`Scene::tone_mapping`). Models shown by themselves now stand in a studio.

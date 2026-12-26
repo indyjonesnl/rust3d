@@ -1,6 +1,8 @@
 {
   "version": 1,
   "background": "#1a1d24",
+  "environment": { "type": "studio", "intensity": 0.5 },
+  "tone_mapping": "neutral",
   "camera": {
     "type": "perspective",
     "fov": 32,
@@ -405,7 +407,7 @@
       "light": {
         "type": "ambient",
         "color": "#b8c8ff",
-        "intensity": 0.7
+        "intensity": 0.1
       }
     },
     {

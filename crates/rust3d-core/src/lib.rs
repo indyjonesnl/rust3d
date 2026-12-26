@@ -10,6 +10,7 @@
 
 mod camera;
 mod color;
+mod environment;
 mod geometry;
 mod light;
 mod material;
@@ -24,6 +25,7 @@ mod transform;
 
 pub use camera::{Camera, OrthographicCamera, PerspectiveCamera};
 pub use color::{Color, ParseColorError};
+pub use environment::{Environment, ToneMapping};
 pub use geometry::{
     Aabb, BoxGeometry, BufferGeometry, ConeGeometry, CylinderGeometry, Geometry, GeometryData,
     GeometryError, PlaneGeometry, SphereGeometry, TorusGeometry,
