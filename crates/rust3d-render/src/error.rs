@@ -5,19 +5,10 @@ use crate::adapter::AdapterPreference;
 #[non_exhaustive]
 pub enum RenderError {
     /// No graphics driver matched the request.
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        error(
-            "no adapter matches {wanted:?}; available: {}. Without a GPU, install a software \
-             Vulkan driver (Debian/Ubuntu: mesa-vulkan-drivers)",
-            if available.is_empty() { "none".to_owned() } else { available.join(", ") }
-        )
-    )]
-    #[cfg_attr(
-        target_family = "wasm",
-        error(
-            "this browser offers neither WebGPU nor WebGL 2; check its settings for hardware acceleration"
-        )
+    #[error(
+        "no adapter matches {wanted:?}; available: {}. Without a GPU, install a software \
+         Vulkan driver (Debian/Ubuntu: mesa-vulkan-drivers)",
+        if available.is_empty() { "none".to_owned() } else { available.join(", ") }
     )]
     NoAdapter {
         /// What was asked for.
@@ -25,6 +16,9 @@ pub enum RenderError {
         /// Names of the adapters that do exist.
         available: Vec<String>,
     },
+    /// The browser has WebGPU or WebGL 2, but wgpu cannot use it.
+    #[error("cannot use this browser's WebGPU or WebGL 2: {0}")]
+    Browser(String),
     /// The driver refused to create a device.
     #[error("cannot create a device: {0}")]
     Device(#[from] wgpu::RequestDeviceError),

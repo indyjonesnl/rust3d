@@ -223,7 +223,7 @@ pub fn run<C: Camera>(
 ///
 /// Draws to the page's `<canvas id="rust3d">`, or adds a canvas if there is none.
 /// Returns at once. Later errors appear in the browser's console and in the
-/// canvas's `data-error` attribute.
+/// canvas's `data-error` attribute, as do panics.
 ///
 /// # Errors
 ///
@@ -237,6 +237,7 @@ pub fn run<C: Camera + 'static>(
 ) -> Result<(), Error> {
     use winit::platform::web::EventLoopExtWebSys;
 
+    web::show_panics();
     event_loop()?.spawn_app(App::new(title, scene, camera, update));
     Ok(())
 }
@@ -414,11 +415,19 @@ mod web {
 
     pub fn show(result: &Result<(), Error>) {
         if let Err(error) = result {
-            let text = format!("rust3d: {error}");
-            web_sys::console::error_1(&text.as_str().into());
-            // Failing to report a failure is not worth another.
-            let _ = canvas().map(|c| c.set_attribute("data-error", &text));
+            report(&format!("rust3d: {error}"));
         }
+    }
+
+    /// Without this, a panic says no more than "unreachable".
+    pub fn show_panics() {
+        std::panic::set_hook(Box::new(|info| report(&info.to_string())));
+    }
+
+    fn report(text: &str) {
+        web_sys::console::error_1(&text.into());
+        // Failing to report a failure is not worth another.
+        let _ = canvas().map(|c| c.set_attribute("data-error", text));
     }
 }
 

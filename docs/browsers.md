@@ -22,7 +22,7 @@ CI publishes the same page at <https://indyjonesnl.github.io/rust3d/> after ever
 | Where it draws | The page's `<canvas id="rust3d">`, sized by its style; without one, a canvas is added |
 | `window::run` | Returns at once. The scene lives on, so the update function must own what it uses (`move`) |
 | Starting a renderer | `RendererBuilder::build_for_window_async` only, because browsers do not let programs wait |
-| Errors after starting | In the console and the canvas's `data-error` attribute. An error returned from `main` is not shown anywhere |
+| Errors after starting, and panics | In the console and the canvas's `data-error` attribute. An error returned from `main` is not shown anywhere |
 | Files | Programs cannot read files. `Image::decode` and `Gltf::parse` take bytes, and a `Loader` gives scene files theirs. `examples/scenes.rs` builds them into the program |
 | Pictures | `render_image`, `read_image` and `snapshot` do not exist there yet |
 

@@ -112,14 +112,12 @@ pub(crate) async fn select(
         }
         _ => preference,
     };
+    if cfg!(target_family = "wasm") {
+        return select_in_browser(create_surface).await;
+    }
     for conformant_only in [true, false] {
-        let instance = usable_instance(conformant_only).await;
-        let surface = match create_surface(&instance) {
-            Ok(surface) => surface,
-            // Browsers without WebGL fail here already.
-            Err(_) if cfg!(target_family = "wasm") => continue,
-            Err(error) => return Err(error),
-        };
+        let instance = instance(conformant_only);
+        let surface = create_surface(&instance)?;
         if let Some(adapter) = find(&instance, surface.as_ref(), preference).await {
             let info = AdapterInfo::new(&adapter.get_info(), conformant_only);
             if !conformant_only {
@@ -135,22 +133,35 @@ pub(crate) async fn select(
     })
 }
 
+/// Browsers offer one adapter. Many, mostly on phones, have only WebGL, or have
+/// WebGPU without being able to use it, which takes time to find out.
+async fn select_in_browser(
+    create_surface: &dyn Fn(&wgpu::Instance) -> Result<Option<wgpu::Surface<'static>>, RenderError>,
+) -> Result<Selection, RenderError> {
+    // Conformance is the browser's business.
+    let instance = wgpu::util::new_instance_with_webgpu_detection(descriptor(false)).await;
+    let surface = create_surface(&instance)?;
+    let options = wgpu::RequestAdapterOptions {
+        // Browsers know best which GPU they can show pictures from. Asking for the
+        // fast one crashes Firefox on some laptops with two.
+        power_preference: wgpu::PowerPreference::None,
+        compatible_surface: surface.as_ref(),
+        ..Default::default()
+    };
+    let adapter = instance
+        .request_adapter(&options)
+        .await
+        .map_err(|error| RenderError::Browser(error.to_string()))?;
+    let info = AdapterInfo::new(&adapter.get_info(), true);
+    Ok(Selection { adapter, info, surface })
+}
+
 /// wgpu hides non-conformant Vulkan drivers unless it is told not to.
 fn instance(conformant_only: bool) -> wgpu::Instance {
     // Drivers are loaded here, which with NVIDIA's crashes if two threads do it.
     static LOADING: Mutex<()> = Mutex::new(());
     let _guard = LOADING.lock().unwrap_or_else(PoisonError::into_inner);
     wgpu::Instance::new(descriptor(conformant_only))
-}
-
-/// An instance for drawing. Many browsers, mostly on phones, have only WebGL, or
-/// have WebGPU without being able to use it. That takes time to find out.
-async fn usable_instance(conformant_only: bool) -> wgpu::Instance {
-    if cfg!(target_family = "wasm") {
-        wgpu::util::new_instance_with_webgpu_detection(descriptor(conformant_only)).await
-    } else {
-        instance(conformant_only)
-    }
 }
 
 fn descriptor(conformant_only: bool) -> wgpu::InstanceDescriptor {
@@ -169,13 +180,7 @@ async fn find(
     let matches: Box<dyn Fn(&wgpu::AdapterInfo) -> bool> = match preference {
         AdapterPreference::Auto => {
             let options = wgpu::RequestAdapterOptions {
-                // Browsers know best which GPU they can show pictures from. Asking for
-                // the fast one crashes Firefox on some laptops with two.
-                power_preference: if cfg!(target_family = "wasm") {
-                    wgpu::PowerPreference::None
-                } else {
-                    wgpu::PowerPreference::HighPerformance
-                },
+                power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: surface,
                 ..Default::default()
             };

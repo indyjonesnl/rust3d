@@ -13,7 +13,7 @@
   .touch { display: none; }
   @media (pointer: coarse) { .touch { display: inline; } .mouse { display: none; } }
   canvas { display: block; width: 100%; flex: 1; min-height: 0; outline: none; }
-  p { position: fixed; inset: 0; margin: auto; height: 4em; max-width: 30em; text-align: center; }
+  p { position: fixed; inset: 6em 1em auto; margin: auto; max-width: 34em; white-space: pre-line; overflow-wrap: anywhere; user-select: text; }
 </style>
 <header>
   <a href="https://github.com/indyjonesnl/rust3d"><strong>rust3d</strong></a>
@@ -35,7 +35,28 @@
   }
   addEventListener("hashchange", () => location.reload());
 
-  const tell = (text) => Object.assign(document.getElementById("message"), { textContent: text, hidden: false });
+  // What the browser says it can do, on a canvas of its own.
+  const ability = (kind) => {
+    const canvas = document.createElement("canvas");
+    let reason = "";
+    canvas.addEventListener("webglcontextcreationerror", (event) => (reason = event.statusMessage));
+    const gl = canvas.getContext(kind);
+    if (!gl) return "no. " + reason;
+    const names = gl.getExtension("WEBGL_debug_renderer_info");
+    return "yes, " + gl.getParameter(gl.VERSION) + ", " + gl.getParameter(names ? names.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
+  };
+  const tell = async (text) => {
+    const adapter = await navigator.gpu?.requestAdapter().catch(() => null);
+    const details = [
+      text,
+      "",
+      "WebGPU: " + (adapter ? "yes" : navigator.gpu ? "yes, but not on this device" : "no"),
+      "WebGL 2: " + ability("webgl2"),
+      "WebGL 1: " + ability("webgl"),
+      "Browser: " + navigator.userAgent,
+    ];
+    Object.assign(document.getElementById("message"), { textContent: details.join("\n"), hidden: false });
+  };
   const canvas = document.getElementById("rust3d");
   new MutationObserver(() => tell(canvas.dataset.error)).observe(canvas, { attributeFilter: ["data-error"] });
   start().catch((error) => tell(String(error)));
