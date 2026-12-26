@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>rust3d</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #101418; color: #dde; font: 16px system-ui; }
+  canvas { display: block; width: 100vw; height: 100vh; outline: none; }
+  p { position: fixed; inset: 0; margin: auto; height: 3em; width: 30em; text-align: center; }
+</style>
+<canvas id="rust3d"></canvas>
+<p id="message" hidden></p>
+<script type="module">
+  import start from "./app.js";
+  const tell = (text) => Object.assign(document.getElementById("message"), { textContent: text, hidden: false });
+  const canvas = document.getElementById("rust3d");
+  new MutationObserver(() => tell(canvas.dataset.error)).observe(canvas, { attributeFilter: ["data-error"] });
+  if (navigator.gpu) start().catch((error) => tell(String(error)));
+  else tell("This browser has no WebGPU. Try a recent Chrome, Edge, Safari or Firefox.");
+</script>
+</html>

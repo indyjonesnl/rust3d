@@ -27,6 +27,14 @@ else
     printf '\n== skipped: opening a window (xvfb-run is not installed)\n'
 fi
 
+# Browsers. Running there needs a browser with WebGPU, so this only compiles.
+if rustup target list --installed 2>/dev/null | grep -qx wasm32-unknown-unknown; then
+    step cargo clippy --locked --target wasm32-unknown-unknown -p rust3d -p rust3d-examples --all-features \
+        --lib --example rotating_cube --example scenes -- -D warnings
+else
+    printf '\n== skipped: compiling for browsers (rustup target add wasm32-unknown-unknown)\n'
+fi
+
 RUSTDOCFLAGS="-D warnings" step cargo doc --workspace --all-features --no-deps --locked
 
 if [[ $gallery -ne 0 ]]; then

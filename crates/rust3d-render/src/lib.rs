@@ -9,7 +9,9 @@ mod error;
 mod renderer;
 mod texture;
 
-pub use adapter::{AdapterInfo, AdapterPreference, list_adapters};
+#[cfg(not(target_family = "wasm"))]
+pub use adapter::list_adapters;
+pub use adapter::{AdapterInfo, AdapterPreference};
 pub use error::RenderError;
 pub use renderer::{MAX_LIGHTS, Renderer, RendererBuilder};
 pub use rust3d_assets::{Image, ImageDiff, ImageError};

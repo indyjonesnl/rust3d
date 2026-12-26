@@ -19,6 +19,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
       - name: Install a software Vulkan driver and a virtual display
         run: |
           sudo apt-get update
@@ -32,6 +33,20 @@ jobs:
           name: gallery
           path: out/gallery
           if-no-files-found: ignore
+
+  browser:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - run: scripts/web.sh scenes
+      - name: Keep the page
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-scenes
+          path: out/web/scenes
 
   oldest-rust:
     runs-on: ubuntu-24.04

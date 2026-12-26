@@ -1,9 +1,10 @@
 //! Showing a scene in a window.
 
-use std::{sync::Arc, time::Instant};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use rust3d_core::{Camera, OrbitControls, Scene, math::Vec2};
 use rust3d_render::Renderer;
+use web_time::Instant;
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalSize},
@@ -152,29 +153,58 @@ impl Frame {
 /// # Ok::<(), rust3d::Error>(())
 /// ```
 ///
+/// # In a browser
+///
+/// The same program works when compiled to WebAssembly, in browsers with WebGPU.
+/// It draws to the page's `<canvas id="rust3d">`, or adds a canvas if there is
+/// none. The canvas's style determines its size.
+///
+/// There, `run` returns at once while the scene lives on, so `update` must own
+/// what it uses: write `move |..|`. Later errors appear in the browser's console and
+/// in the canvas's `data-error` attribute.
+///
 /// # Errors
 ///
 /// Fails if there is no display, or if drawing fails.
+#[cfg(not(target_family = "wasm"))]
 pub fn run<C: Camera>(
     title: &str,
     scene: Scene,
     camera: C,
     update: impl FnMut(&mut Scene, &mut C, &mut Frame),
 ) -> Result<(), Error> {
-    let event_loop = EventLoop::new().map_err(WindowError::from)?;
-    event_loop.set_control_flow(ControlFlow::Poll);
-    let mut app = App {
-        title,
-        scene,
-        camera,
-        update,
-        view: None,
-        mouse: Mouse::default(),
-        clock: None,
-        result: Ok(()),
-    };
-    event_loop.run_app(&mut app).map_err(WindowError::from)?;
+    let mut app = App::new(title, scene, camera, update);
+    event_loop()?.run_app(&mut app).map_err(WindowError::from)?;
     app.result
+}
+
+/// Shows the scene in the page and calls `update` before every frame. The camera's
+/// aspect ratio follows the canvas.
+///
+/// Draws to the page's `<canvas id="rust3d">`, or adds a canvas if there is none.
+/// Returns at once. Later errors appear in the browser's console and in the
+/// canvas's `data-error` attribute.
+///
+/// # Errors
+///
+/// Fails if the program already called this.
+#[cfg(target_family = "wasm")]
+pub fn run<C: Camera + 'static>(
+    title: &str,
+    scene: Scene,
+    camera: C,
+    update: impl FnMut(&mut Scene, &mut C, &mut Frame) + 'static,
+) -> Result<(), Error> {
+    use winit::platform::web::EventLoopExtWebSys;
+
+    event_loop()?.spawn_app(App::new(title, scene, camera, update));
+    Ok(())
+}
+
+fn event_loop() -> Result<EventLoop<()>, WindowError> {
+    let event_loop = EventLoop::new()?;
+    event_loop.set_control_flow(ControlFlow::Poll);
+    Ok(event_loop)
 }
 
 struct View {
@@ -183,32 +213,68 @@ struct View {
     window: Arc<Window>,
 }
 
-struct App<'a, C, U> {
-    title: &'a str,
+struct App<C, U> {
+    title: String,
     scene: Scene,
     camera: C,
     update: U,
     view: Option<View>,
+    /// Where a renderer that takes time to start will appear.
+    starting: Rc<RefCell<Option<Result<View, Error>>>>,
     mouse: Mouse,
     /// Times of the first and the latest frame.
     clock: Option<(Instant, Instant)>,
     result: Result<(), Error>,
 }
 
-impl<C: Camera, U: FnMut(&mut Scene, &mut C, &mut Frame)> App<'_, C, U> {
+impl<C: Camera, U: FnMut(&mut Scene, &mut C, &mut Frame)> App<C, U> {
+    fn new(title: &str, scene: Scene, camera: C, update: U) -> Self {
+        Self {
+            title: title.to_owned(),
+            scene,
+            camera,
+            update,
+            view: None,
+            starting: Rc::default(),
+            mouse: Mouse::default(),
+            clock: None,
+            result: Ok(()),
+        }
+    }
+
     fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Error> {
         let attributes = Window::default_attributes()
-            .with_title(self.title)
+            .with_title(&self.title)
             .with_inner_size(LogicalSize::new(1280, 720));
+        #[cfg(target_family = "wasm")]
+        let attributes = web::in_page(attributes);
         let window = Arc::new(event_loop.create_window(attributes).map_err(WindowError::from)?);
         let size = window.inner_size();
-        let renderer = Renderer::builder(size.width.max(1), size.height.max(1))
-            .build_for_window(Arc::clone(&window))?;
-        self.view = Some(View { renderer, window });
+        let renderer = Renderer::builder(size.width.max(1), size.height.max(1));
+
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let renderer = renderer.build_for_window(Arc::clone(&window))?;
+            self.view = Some(View { renderer, window });
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            let starting = Rc::clone(&self.starting);
+            wasm_bindgen_futures::spawn_local(async move {
+                let renderer = renderer.build_for_window_async(Arc::clone(&window)).await;
+                let redraw = Arc::clone(&window);
+                let view = renderer.map(|renderer| View { renderer, window });
+                *starting.borrow_mut() = Some(view.map_err(Error::from));
+                redraw.request_redraw();
+            });
+        }
         Ok(())
     }
 
     fn draw(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Error> {
+        if let Some(view) = self.starting.take() {
+            self.view = Some(view?);
+        }
         let Some(View { renderer, window }) = &mut self.view else { return Ok(()) };
         // Minimised windows have no size on some systems.
         let PhysicalSize { width, height } = window.inner_size();
@@ -244,13 +310,15 @@ impl<C: Camera, U: FnMut(&mut Scene, &mut C, &mut Frame)> App<'_, C, U> {
     /// Stops the program on the first error; `run` returns it.
     fn finish_on_error(&mut self, event_loop: &ActiveEventLoop, result: Result<(), Error>) {
         if result.is_err() {
+            #[cfg(target_family = "wasm")]
+            web::show(&result);
             self.result = result;
             event_loop.exit();
         }
     }
 }
 
-impl<C: Camera, U: FnMut(&mut Scene, &mut C, &mut Frame)> ApplicationHandler for App<'_, C, U> {
+impl<C: Camera, U: FnMut(&mut Scene, &mut C, &mut Frame)> ApplicationHandler for App<C, U> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.view.is_none() {
             let result = self.open(event_loop);
@@ -275,6 +343,41 @@ impl<C: Camera, U: FnMut(&mut Scene, &mut C, &mut Frame)> ApplicationHandler for
                 }
             }
             _ => {}
+        }
+    }
+}
+
+/// What only browsers need.
+#[cfg(target_family = "wasm")]
+mod web {
+    use wasm_bindgen::JsCast;
+    use web_sys::{Element, HtmlCanvasElement};
+    use winit::{platform::web::WindowAttributesExtWebSys, window::WindowAttributes};
+
+    use crate::Error;
+
+    const CANVAS: &str = "rust3d";
+
+    fn canvas() -> Option<Element> {
+        web_sys::window()?.document()?.get_element_by_id(CANVAS)
+    }
+
+    /// Uses the page's canvas, or adds one. A canvas in the page has a size from its
+    /// style, which must not be overruled.
+    pub fn in_page(mut attributes: WindowAttributes) -> WindowAttributes {
+        let canvas = canvas().and_then(|c| c.dyn_into::<HtmlCanvasElement>().ok());
+        if canvas.is_some() {
+            attributes.inner_size = None;
+        }
+        attributes.with_canvas(canvas).with_append(true)
+    }
+
+    pub fn show(result: &Result<(), Error>) {
+        if let Err(error) = result {
+            let text = format!("rust3d: {error}");
+            web_sys::console::error_1(&text.as_str().into());
+            // Failing to report a failure is not worth another.
+            let _ = canvas().map(|c| c.set_attribute("data-error", &text));
         }
     }
 }

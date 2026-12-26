@@ -13,7 +13,7 @@ json = ["dep:serde_json", "rust3d-assets/json", "rust3d-core/json"]
 # glTF models.
 gltf = ["rust3d-assets/gltf"]
 # Show a scene in a window (`window::run`).
-window = ["dep:winit"]
+window = ["dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys", "dep:web-time", "dep:winit"]
 
 [dependencies]
 rust3d-assets.workspace = true
@@ -21,7 +21,13 @@ rust3d-core.workspace = true
 rust3d-render.workspace = true
 serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
+web-time = { workspace = true, optional = true }
 winit = { workspace = true, optional = true }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+wasm-bindgen = { workspace = true, optional = true }
+wasm-bindgen-futures = { workspace = true, optional = true }
+web-sys = { workspace = true, optional = true }
 
 [lints]
 workspace = true

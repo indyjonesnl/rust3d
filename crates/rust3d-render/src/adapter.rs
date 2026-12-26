@@ -75,15 +75,20 @@ impl fmt::Display for AdapterInfo {
     }
 }
 
-/// Every adapter on this machine.
+/// Every adapter on this machine. Not available in browsers, which offer one.
+#[cfg(not(target_family = "wasm"))]
 pub fn list_adapters() -> Vec<AdapterInfo> {
-    let list = |conformant_only| {
-        let instance = instance(conformant_only);
-        let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+    pollster::block_on(all_adapters())
+}
+
+async fn all_adapters() -> Vec<AdapterInfo> {
+    let list = async |conformant_only| {
+        let adapters = instance(conformant_only).enumerate_adapters(wgpu::Backends::all()).await;
         adapters.iter().map(wgpu::Adapter::get_info).collect::<Vec<_>>()
     };
-    let conformant = list(true);
-    list(false).iter().map(|info| AdapterInfo::new(info, conformant.contains(info))).collect()
+    let conformant = list(true).await;
+    let all = list(false).await;
+    all.iter().map(|info| AdapterInfo::new(info, conformant.contains(info))).collect()
 }
 
 /// An adapter, plus the surface it was chosen for, if any.
@@ -95,7 +100,7 @@ pub(crate) struct Selection {
 
 /// Finds an adapter. `create_surface` may be called more than once, because a
 /// surface is tied to the instance that made it.
-pub(crate) fn select(
+pub(crate) async fn select(
     preference: &AdapterPreference,
     create_surface: &dyn Fn(&wgpu::Instance) -> Result<Option<wgpu::Surface<'static>>, RenderError>,
 ) -> Result<Selection, RenderError> {
@@ -110,7 +115,7 @@ pub(crate) fn select(
     for conformant_only in [true, false] {
         let instance = instance(conformant_only);
         let surface = create_surface(&instance)?;
-        if let Some(adapter) = pollster::block_on(find(&instance, surface.as_ref(), preference)) {
+        if let Some(adapter) = find(&instance, surface.as_ref(), preference).await {
             let info = AdapterInfo::new(&adapter.get_info(), conformant_only);
             if !conformant_only {
                 log::warn!("{info} is not a conformant driver; rendering may be incorrect");
@@ -121,7 +126,7 @@ pub(crate) fn select(
     }
     Err(RenderError::NoAdapter {
         wanted: preference.clone(),
-        available: list_adapters().iter().map(ToString::to_string).collect(),
+        available: all_adapters().await.iter().map(ToString::to_string).collect(),
     })
 }
 

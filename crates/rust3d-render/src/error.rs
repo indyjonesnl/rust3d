@@ -5,10 +5,19 @@ use crate::adapter::AdapterPreference;
 #[non_exhaustive]
 pub enum RenderError {
     /// No graphics driver matched the request.
-    #[error(
-        "no adapter matches {wanted:?}; available: {}. Without a GPU, install a software \
-         Vulkan driver (Debian/Ubuntu: mesa-vulkan-drivers)",
-        if available.is_empty() { "none".to_owned() } else { available.join(", ") }
+    #[cfg_attr(
+        not(target_family = "wasm"),
+        error(
+            "no adapter matches {wanted:?}; available: {}. Without a GPU, install a software \
+             Vulkan driver (Debian/Ubuntu: mesa-vulkan-drivers)",
+            if available.is_empty() { "none".to_owned() } else { available.join(", ") }
+        )
+    )]
+    #[cfg_attr(
+        target_family = "wasm",
+        error(
+            "this browser cannot use WebGPU on this machine; check its settings for hardware acceleration"
+        )
     )]
     NoAdapter {
         /// What was asked for.

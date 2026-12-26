@@ -9,11 +9,14 @@ license.workspace = true
 [dependencies]
 bytemuck.workspace = true
 log.workspace = true
-pollster.workspace = true
 rust3d-assets.workspace = true
 rust3d-core.workspace = true
 thiserror.workspace = true
 wgpu.workspace = true
+
+# Browsers do not let programs wait, so there everything is asynchronous.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+pollster.workspace = true
 
 [lints]
 workspace = true

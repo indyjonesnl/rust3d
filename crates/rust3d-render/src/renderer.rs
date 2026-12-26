@@ -10,7 +10,7 @@ use rust3d_core::{
 use wgpu::util::DeviceExt;
 
 use crate::{
-    Image, RenderError,
+    RenderError,
     adapter::{self, AdapterInfo, AdapterPreference},
     texture::Textures,
 };
@@ -59,8 +59,9 @@ impl RendererBuilder {
     /// # Errors
     ///
     /// Fails if there is no suitable driver or the size is unusable.
+    #[cfg(not(target_family = "wasm"))]
     pub fn build(self) -> Result<Renderer, RenderError> {
-        self.build_with(&|_| Ok(None))
+        pollster::block_on(self.build_with(&|_| Ok(None)))
     }
 
     /// Creates a renderer that draws to a window, such as an
@@ -69,14 +70,28 @@ impl RendererBuilder {
     /// # Errors
     ///
     /// Fails if there is no driver that can draw to the window.
+    #[cfg(not(target_family = "wasm"))]
     pub fn build_for_window<W>(self, window: W) -> Result<Renderer, RenderError>
     where
         W: Into<wgpu::SurfaceTarget<'static>> + Clone,
     {
-        self.build_with(&|instance| Ok(Some(instance.create_surface(window.clone())?)))
+        pollster::block_on(self.build_for_window_async(window))
     }
 
-    fn build_with(
+    /// As `build_for_window`, without blocking. Browsers have only this, and there
+    /// the window can also be a `wgpu::SurfaceTarget::Canvas`.
+    ///
+    /// # Errors
+    ///
+    /// Fails if there is no driver that can draw to the window.
+    pub async fn build_for_window_async<W>(self, window: W) -> Result<Renderer, RenderError>
+    where
+        W: Into<wgpu::SurfaceTarget<'static>> + Clone,
+    {
+        self.build_with(&|instance| Ok(Some(instance.create_surface(window.clone())?))).await
+    }
+
+    async fn build_with(
         self,
         create_surface: &dyn Fn(
             &wgpu::Instance,
@@ -85,17 +100,19 @@ impl RendererBuilder {
         if !matches!(self.samples, 1 | 4) {
             return Err(RenderError::Samples(self.samples));
         }
-        let selection = adapter::select(&self.adapter, create_surface)?;
+        let selection = adapter::select(&self.adapter, create_surface).await?;
         let limits =
             wgpu::Limits::downlevel_defaults().using_resolution(selection.adapter.limits());
         let max_size = limits.max_texture_dimension_2d;
         check_size(self.width, self.height, max_size)?;
-        let (device, queue) =
-            pollster::block_on(selection.adapter.request_device(&wgpu::DeviceDescriptor {
+        let (device, queue) = selection
+            .adapter
+            .request_device(&wgpu::DeviceDescriptor {
                 label: Some("rust3d"),
                 required_limits: limits,
                 ..Default::default()
-            }))?;
+            })
+            .await?;
 
         // wgpu's default is to panic. Keep the first error for `check` instead.
         let error = Arc::new(Mutex::new(None));
@@ -198,6 +215,7 @@ impl Renderer {
     /// # Errors
     ///
     /// See [`RendererBuilder::build`].
+    #[cfg(not(target_family = "wasm"))]
     pub fn new(width: u32, height: u32) -> Result<Self, RenderError> {
         Self::builder(width, height).build()
     }
@@ -286,11 +304,12 @@ impl Renderer {
     /// # Errors
     ///
     /// As [`render`](Self::render) and [`read_image`](Self::read_image).
+    #[cfg(not(target_family = "wasm"))]
     pub fn render_image(
         &mut self,
         scene: &Scene,
         camera: &dyn Camera,
-    ) -> Result<Image, RenderError> {
+    ) -> Result<crate::Image, RenderError> {
         self.render(scene, camera)?;
         self.read_image()
     }
@@ -301,7 +320,8 @@ impl Renderer {
     /// # Errors
     ///
     /// Fails if this renderer draws to a window or the driver reports an error.
-    pub fn read_image(&self) -> Result<Image, RenderError> {
+    #[cfg(not(target_family = "wasm"))]
+    pub fn read_image(&self) -> Result<crate::Image, RenderError> {
         let Output::Offscreen(texture) = &self.output else {
             return Err(RenderError::NotOffscreen);
         };
@@ -339,7 +359,7 @@ impl Renderer {
             .chunks_exact(padded_row as usize)
             .flat_map(|padded| padded[..row].as_chunks::<4>().0.iter().copied())
             .collect();
-        Image::from_pixels(width, height, pixels).ok_or_else(|| {
+        crate::Image::from_pixels(width, height, pixels).ok_or_else(|| {
             RenderError::Gpu("readback returned the wrong amount of data".to_owned())
         })
     }

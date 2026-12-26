@@ -25,3 +25,6 @@ several threads created renderers at once.
 
 Then: `rust3d::snapshot`, which writes a picture and a report of a scene made by a program, and
 a guide for AI agents.
+
+Then: browsers. Programs that use `window::run` compile to WebAssembly and draw with WebGPU;
+`scripts/web.sh` builds a page. New: `RendererBuilder::build_for_window_async`.

@@ -69,8 +69,17 @@ Only Linux on x86-64 has been tested so far.
 | `cargo run --example rotating_cube` | A cube turning in a window |
 | `cargo run --example headless -- out` | The same cube, written to PNGs |
 | `cargo run --example lighting` | Materials and lights |
+| `cargo run --example scenes -- castle` | A scene file to look around in, built into the program |
 | `cargo run --example snapshot -- out` | A staircase made by code, with a picture and a description of it |
 | `cargo run --example procedural_geometry` | Terrain from a function, with transparent water |
+
+The same programs run in browsers with WebGPU. This makes a page with all example scenes, to turn
+with the mouse (needs `rustup target add wasm32-unknown-unknown`; see [browsers](docs/browsers.md)):
+
+```console
+$ scripts/web.sh scenes
+$ python3 -m http.server --directory out/web/scenes
+```
 
 ## For AI agents and scripts
 
@@ -131,8 +140,8 @@ programs are in [docs/rendering-backends.md](docs/rendering-backends.md).
 | | |
 | --- | --- |
 | **Works, tested** | Scene graph; box, sphere, plane, cylinder, cone, torus and custom geometry; unlit and metallic-roughness materials; textures from PNG, JPEG or code for colour, roughness, metalness, normals, occlusion and emission; opacity and alpha cutoff; glTF models without animation; wireframe; ambient, directional and point lights; shadows from one directional light; perspective and orthographic cameras; offscreen rendering; PNG; JSON scenes; scene reports; image comparison; gallery page; orbit controls |
-| **Experimental** | Windows and `rust3d view` (tested on Linux only); VROOOM, which is weeks old |
-| **Planned, not started** | Picking, animation, skins, spotlights, instancing, environment maps, browsers. See the [roadmap](docs/ROADMAP.md) |
+| **Experimental** | Browsers with WebGPU (tested in Chrome only); windows and `rust3d view` (tested on Linux only); VROOOM, which is weeks old |
+| **Planned, not started** | Picking, animation, skins, spotlights, instancing, environment maps. See the [roadmap](docs/ROADMAP.md) |
 
 Known limitations: at most 16 directional and point lights, of which one directional light can cast
 shadows, no tone mapping
@@ -142,6 +151,7 @@ view, and metals look dark because there is nothing to reflect. For glTF, see wh
 
 ## Documentation
 
+- [Browsers](docs/browsers.md)
 - [Guide for AI agents](docs/agents.md)
 - [Architecture](docs/ARCHITECTURE.md) and [decisions](docs/decisions/)
 - [Research](docs/RESEARCH.md): how rust3d relates to three.js, Bevy, three-d, threers, three-rs and others

@@ -42,7 +42,7 @@ struct Readme;
 #[doc = include_str!("../../../docs/agents.md")]
 struct AgentGuide;
 
-#[cfg(feature = "json")]
+#[cfg(all(feature = "json", not(target_family = "wasm")))]
 mod snapshot;
 #[cfg(feature = "window")]
 pub mod window;
@@ -50,7 +50,7 @@ pub mod window;
 pub use rust3d_assets as assets;
 pub use rust3d_core as core;
 pub use rust3d_render as render;
-#[cfg(feature = "json")]
+#[cfg(all(feature = "json", not(target_family = "wasm")))]
 pub use snapshot::{SnapshotError, snapshot};
 
 /// Everything a typical program needs.
@@ -99,7 +99,7 @@ pub enum Error {
     #[error(transparent)]
     SceneFile(#[from] rust3d_core::scene_file::SceneFileError),
     /// A snapshot could not be written.
-    #[cfg(feature = "json")]
+    #[cfg(all(feature = "json", not(target_family = "wasm")))]
     #[error(transparent)]
     Snapshot(#[from] SnapshotError),
     /// No window could be opened.

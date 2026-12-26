@@ -1,0 +1,75 @@
+//! Shows a scene from `examples/scenes`, built into the program, to look around in.
+//!
+//!     cargo run --example scenes -- castle
+//!
+//! Also runs in a browser: `scripts/web.sh scenes` makes a page with all of them.
+//! There, programs cannot read files, so this also shows how to give scene files
+//! their images and models in another way.
+
+use rust3d::{
+    core::scene_file::{Loader, SceneFile},
+    prelude::*,
+};
+
+macro_rules! files {
+    ($($name:literal),* $(,)?) => {
+        &[$(($name, include_bytes!(concat!("scenes/", $name)))),*]
+    };
+}
+
+/// Every file that the scenes consist of.
+const FILES: &[(&str, &[u8])] = files![
+    "castle.json",
+    "city.json",
+    "materials.json",
+    "models.json",
+    "models/rocket.glb",
+    "shapes.json",
+    "table.json",
+    "textures.json",
+    "textures/bricks.png",
+    "textures/crate.png",
+    "textures/fence.png",
+];
+
+fn find(name: &str) -> Result<&'static [u8], String> {
+    let file = FILES.iter().find(|(known, _)| *known == name);
+    file.map(|(_, data)| *data).ok_or_else(|| format!("there is no {name}"))
+}
+
+/// Gets images and models out of the program itself.
+struct BuiltIn;
+
+impl Loader for BuiltIn {
+    fn image(&mut self, path: &str) -> Result<Texture, String> {
+        Image::decode(find(path)?).map(Texture::from).map_err(|e| e.to_string())
+    }
+
+    fn model(&mut self, path: &str) -> Result<Scene, String> {
+        let no_files = |name: &str| Err(std::io::Error::other(format!("cannot read {name}")));
+        Gltf::parse(find(path)?, no_files).map(|model| model.scene).map_err(|e| e.to_string())
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let name = wanted().unwrap_or_else(|| "castle".to_owned());
+    let file = SceneFile::parse(str::from_utf8(find(&format!("{name}.json"))?)?)?;
+    let (scene, camera) = file.build_with(&mut BuiltIn)?;
+    let mut controls = OrbitControls::new(file.camera.look_at());
+    rust3d::window::run(&name, scene, camera, move |_scene, camera, frame| {
+        frame.input.orbit(&mut controls, camera);
+    })?;
+    Ok(())
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn wanted() -> Option<String> {
+    std::env::args().nth(1)
+}
+
+/// The page's address ends in `#castle`.
+#[cfg(target_family = "wasm")]
+fn wanted() -> Option<String> {
+    let hash = web_sys::window()?.location().hash().ok()?;
+    hash.strip_prefix('#').filter(|name| !name.is_empty()).map(ToOwned::to_owned)
+}

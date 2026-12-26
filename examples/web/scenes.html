@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>rust3d scenes</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #101418; color: #dde; font: 16px system-ui; }
+  body { display: flex; flex-direction: column; }
+  header { padding: 0.6em 1em; display: flex; flex-wrap: wrap; gap: 0.4em 1em; align-items: baseline; }
+  a { color: #8cf; }
+  a[aria-current] { color: inherit; font-weight: bold; text-decoration: none; }
+  small { margin-left: auto; color: #99a; }
+  canvas { display: block; width: 100%; flex: 1; min-height: 0; outline: none; }
+  p { position: fixed; inset: 0; margin: auto; height: 4em; max-width: 30em; text-align: center; }
+</style>
+<header>
+  <strong>rust3d</strong>
+  <nav></nav>
+  <small>Drag to turn, right-drag to move, scroll to zoom</small>
+</header>
+<canvas id="rust3d"></canvas>
+<p id="message" hidden></p>
+<script type="module">
+  import start from "./app.js";
+  const scenes = ["castle", "city", "materials", "models", "shapes", "table", "textures"];
+  if (!scenes.includes(location.hash.slice(1))) history.replaceState(null, "", "#" + scenes[0]);
+  const current = location.hash.slice(1);
+  for (const scene of scenes) {
+    const link = Object.assign(document.createElement("a"), { href: "#" + scene, textContent: scene });
+    if (scene === current) link.setAttribute("aria-current", "page");
+    document.querySelector("nav").append(link, " ");
+  }
+  addEventListener("hashchange", () => location.reload());
+
+  const tell = (text) => Object.assign(document.getElementById("message"), { textContent: text, hidden: false });
+  const canvas = document.getElementById("rust3d");
+  new MutationObserver(() => tell(canvas.dataset.error)).observe(canvas, { attributeFilter: ["data-error"] });
+  if (navigator.gpu) start().catch((error) => tell(String(error)));
+  else tell("This browser has no WebGPU. Try a recent Chrome, Edge, Safari or Firefox.");
+</script>
+</html>
