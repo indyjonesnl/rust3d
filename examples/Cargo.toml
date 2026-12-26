@@ -17,6 +17,10 @@ name = "rotating_cube"
 path = "rotating_cube.rs"
 
 [[example]]
+name = "asteroids"
+path = "asteroids/main.rs"
+
+[[example]]
 name = "headless"
 path = "headless.rs"
 

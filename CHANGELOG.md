@@ -40,3 +40,6 @@ Then: animation of position, rotation and scale. `Scene::animations`, `Scene::an
 
 Then: skeletons. Characters from glTF move; `Mesh::joints`, `BufferGeometry::influences` and
 `Scene::joint_matrices`. `Mesh` has a new field, so make meshes with `Mesh::new`.
+
+Then: speed with many objects. Meshes that share a geometry and textures are drawn together, and those out of
+view are skipped. Equal shapes in scene files share a geometry. New example: `asteroids`.

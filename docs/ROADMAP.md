@@ -24,7 +24,7 @@ Done: orbit controls; raycasting and picking; `rust3d view`, which follows chang
 Done: animation of transforms with blending, from Rust, JSON and glTF; skeletons from glTF.
 
 - Morph targets
-- Instancing and culling
+- Done: drawing equal meshes together, and skipping what is out of view
 
 ## Later
 

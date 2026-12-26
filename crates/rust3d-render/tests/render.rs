@@ -641,6 +641,49 @@ fn neutral_tone_mapping_compresses_highlights() {
     assert_close(centre(&render(&scene)), Color::hex(0x44aa88));
 }
 
+#[test]
+fn many_equal_meshes_keep_their_own_places_and_colours() {
+    // 16 x 16 squares, of which one draw can have 64. One in five is out of view, which
+    // must not shift the others.
+    let mut scene = Scene::new();
+    let geometry = Geometry::from(PlaneGeometry::new(1.0, 1.0));
+    let color = |i: u32| 0x0080ff ^ (i * 0x010301);
+    for i in 0..256 {
+        let material = BasicMaterial::new().color(color(i));
+        let (x, y) = ((i % 16) as f32 - 7.5, 7.5 - (i / 16) as f32);
+        let away = if i % 5 == 0 { 100.0 } else { 0.0 };
+        scene.add(Mesh::new(geometry.clone(), material).at(x + away, y, 0.0));
+    }
+    let camera = OrthographicCamera::new(16.0, 1.0, 0.1, 10.0).at(0.0, 0.0, 5.0);
+    let mut renderer = Renderer::builder(64, 64).samples(1).build().unwrap();
+    let image = renderer.render_image(&scene, &camera).unwrap();
+    for i in 0..256 {
+        let hex = if i % 5 == 0 { 0 } else { color(i) };
+        let [_, r, g, b] = hex.to_be_bytes();
+        // Each square is 4 pixels wide.
+        let actual = image.pixel(i % 16 * 4 + 1, i / 16 * 4 + 2).unwrap();
+        assert_eq!(actual, [r, g, b, 255], "square {i}");
+    }
+}
+
+#[test]
+fn objects_out_of_view_cast_shadows_into_it() {
+    // Light at 45 degrees from the right, so a square at x = 3 and z = 3 shades x = 0.
+    // The camera sees x from -1 to 1.
+    let mut scene = Scene::new();
+    let light = DirectionalLight::new(Color::WHITE, 2.0).cast_shadow(true);
+    scene.add(light.at(5.0, 0.0, 5.0).looking_at(0.0, 0.0, 0.0));
+    let wall = Mesh::new(PlaneGeometry::new(2.0, 2.0), StandardMaterial::new());
+    scene.add(wall);
+    assert!(centre(&render(&scene))[0] > 100);
+    let blocker = Mesh::new(PlaneGeometry::new(1.0, 1.0), StandardMaterial::new());
+    scene.add(blocker.at(3.0, 0.0, 3.0));
+    let image = render(&scene);
+    assert_eq!(centre(&image)[0], 0);
+    // At x = -0.75 the light passes the blocker, which ends at x = 2.5.
+    assert!(image.pixel(SIZE / 8, SIZE / 2).unwrap()[0] > 100);
+}
+
 /// An upright tube from y = -1 to 1 that follows two joints, one half way up, with a
 /// gradual transition. Returns the upper joint.
 fn tube(scene: &mut Scene, material: impl Into<Material>) -> ObjectId {

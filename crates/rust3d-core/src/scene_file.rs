@@ -5,7 +5,7 @@
 //! the path to the offending field. The format is documented in
 //! `docs/scene-format.md`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use glam::{EulerRot, Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -902,9 +902,10 @@ impl SceneFile {
         scene.background = self.background;
         scene.environment = self.environment.as_ref().map(EnvironmentSpec::build);
         scene.tone_mapping = self.tone_mapping;
+        let mut geometries = HashMap::new();
         let mut pending: Vec<_> = self.objects.iter().rev().map(|o| (o, None)).collect();
         while let Some((spec, parent)) = pending.pop() {
-            let object = spec.object(&files)?;
+            let object = spec.object(&files, &mut geometries)?;
             let id = match parent {
                 Some(parent) => scene.add_child(parent, object).expect("parents are added first"),
                 None => scene.add(object),
@@ -948,13 +949,27 @@ impl CameraSpec {
 }
 
 impl ObjectSpec {
-    fn object(&self, files: &Files) -> Result<Object3D, SceneFileError> {
+    /// `geometries` has those made before, by description: objects of the same shape
+    /// share one, so that they are drawn together.
+    fn object(
+        &self,
+        files: &Files,
+        geometries: &mut HashMap<String, Geometry>,
+    ) -> Result<Object3D, SceneFileError> {
         let kind = match (&self.mesh, &self.light) {
             (Some(mesh), _) => {
-                let geometry = mesh.geometry.build().map_err(|error| {
-                    let path = "mesh.geometry".to_owned();
-                    SceneFileError::Invalid(vec![Problem { path, message: error.to_string() }])
-                })?;
+                let description = format!("{:?}", mesh.geometry);
+                let geometry = match geometries.get(&description) {
+                    Some(geometry) => geometry.clone(),
+                    None => {
+                        let geometry = mesh.geometry.build().map_err(|error| {
+                            let (path, message) = ("mesh.geometry".to_owned(), error.to_string());
+                            SceneFileError::Invalid(vec![Problem { path, message }])
+                        })?;
+                        geometries.insert(description, geometry.clone());
+                        geometry
+                    }
+                };
                 ObjectKind::Mesh(Mesh::new(geometry, mesh.material.build(files)))
             }
             (None, Some(light)) => ObjectKind::Light(light.build()),
@@ -1266,6 +1281,21 @@ mod tests {
         };
         let paths: Vec<_> = problems.iter().map(|p| p.path.as_str()).collect();
         assert_eq!(paths, ["objects[0].model", "objects[1].model"]);
+    }
+
+    #[test]
+    fn equal_shapes_share_a_geometry() {
+        let mesh =
+            |size| format!(r#"{{"mesh": {{"geometry": {{"type": "box", "size": {size}}}}}}}"#);
+        let [a, b] = ["[1, 2, 3]", "[1, 2, 4]"].map(mesh);
+        let file = with_objects(&format!("[{a}, {b}, {a}]"));
+        let (scene, _) = file.build_with(&mut NoLoader).unwrap();
+        let shapes: Vec<_> = scene
+            .traverse()
+            .map(|visit| std::sync::Arc::as_ptr(visit.object.mesh().unwrap().geometry.as_arc()))
+            .collect();
+        assert_eq!(shapes[0], shapes[2]);
+        assert_ne!(shapes[0], shapes[1]);
     }
 
     #[test]

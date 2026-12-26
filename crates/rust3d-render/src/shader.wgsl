@@ -3,6 +3,7 @@
 
 const PI = 3.14159265358979;
 const MAX_LIGHTS = 16u;
+const MAX_INSTANCES = 64u;
 
 // Whether there are textures other than of colour. Skipping those saves time.
 override DETAILED = false;
@@ -47,10 +48,13 @@ struct Object {
     detail: vec4f,
     // how often the other maps repeat: metallic-roughness and normal, occlusion and emissive
     repeats: array<vec4f, 2>,
+    // Fills up to 256 bytes.
+    padding: array<vec4f, 3>,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
-@group(1) @binding(0) var<uniform> object: Object;
+// Those that one call draws. As many as WebGL allows: 16 KiB.
+@group(1) @binding(0) var<uniform> objects: array<Object, MAX_INSTANCES>;
 // The upper three rows of each matrix, one after another. A texture, because WebGL
 // has no storage buffers.
 @group(1) @binding(1) var joint_matrices: texture_2d<f32>;
@@ -73,30 +77,37 @@ struct Object {
 @group(3) @binding(8) var emissive_map: texture_2d<f32>;
 @group(3) @binding(9) var emissive_sampler: sampler;
 
+// Which of `objects` is being drawn. Entry points set it first.
+var<private> instance: u32;
+
 struct Varyings {
     @builtin(position) clip: vec4f,
     @location(0) world: vec3f,
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
+    @location(3) @interpolate(flat, either) instance: u32,
 }
 
 @vertex
 fn vertex(
+    @builtin(instance_index) index: u32,
     @location(0) position: vec3f,
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
 ) -> Varyings {
+    let object = &objects[index];
     let world = object.world_from_local * vec4f(position, 1.0);
     let normal_matrix = mat3x3f(object.normal_x.xyz, object.normal_y.xyz, object.normal_z.xyz);
-    return Varyings(frame.clip_from_world * world, world.xyz, normal_matrix * normal, uv);
+    return Varyings(frame.clip_from_world * world, world.xyz, normal_matrix * normal, uv, index);
 }
 
 // The average of the matrices of a vertex's joints.
 fn posed(joints: vec4u, weights: vec4f) -> mat4x4f {
+    let first = u32(objects[instance].detail.z);
     let width = textureDimensions(joint_matrices).x;
     var rows = array<vec4f, 3>();
     for (var i = 0; i < 4; i++) {
-        let start = (u32(object.detail.z) + joints[i]) * 3u;
+        let start = (first + joints[i]) * 3u;
         for (var row = 0u; row < 3u; row++) {
             let at = vec2u((start + row) % width, (start + row) / width);
             rows[row] += textureLoad(joint_matrices, at, 0) * weights[i];
@@ -107,12 +118,14 @@ fn posed(joints: vec4u, weights: vec4f) -> mat4x4f {
 
 @vertex
 fn vertex_posed(
+    @builtin(instance_index) index: u32,
     @location(0) position: vec3f,
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
     @location(3) joints: vec4u,
     @location(4) weights: vec4f,
 ) -> Varyings {
+    instance = index;
     let m = posed(joints, weights);
     let world = m * vec4f(position, 1.0);
     // As `normal_matrix` in the renderer.
@@ -120,51 +133,66 @@ fn vertex_posed(
     let side = select(1.0, -1.0, dot(m[0].xyz, cofactors[0]) < 0.0);
     // Joints can be tiny, and lengths near 0 do not survive.
     let n = normalize(cofactors * normal * side);
-    return Varyings(frame.clip_from_world * world, world.xyz, n, uv);
+    return Varyings(frame.clip_from_world * world, world.xyz, n, uv, index);
 }
 
 fn shadow_clip(position: vec3f) -> vec4f {
-    return frame.shadow_from_world * object.world_from_local * vec4f(position, 1.0);
+    return frame.shadow_from_world * objects[instance].world_from_local * vec4f(position, 1.0);
 }
 
 @vertex
-fn vertex_shadow(@location(0) position: vec3f) -> @builtin(position) vec4f {
+fn vertex_shadow(
+    @builtin(instance_index) index: u32,
+    @location(0) position: vec3f,
+) -> @builtin(position) vec4f {
+    instance = index;
     return shadow_clip(position);
 }
 
 @vertex
 fn vertex_shadow_posed(
+    @builtin(instance_index) index: u32,
     @location(0) position: vec3f,
     @location(3) joints: vec4u,
     @location(4) weights: vec4f,
 ) -> @builtin(position) vec4f {
+    instance = index;
     return frame.shadow_from_world * posed(joints, weights) * vec4f(position, 1.0);
 }
 
 struct CutoutVaryings {
     @builtin(position) clip: vec4f,
     @location(0) uv: vec2f,
+    @location(1) @interpolate(flat, either) instance: u32,
 }
 
 @vertex
-fn vertex_shadow_cutout(@location(0) position: vec3f, @location(2) uv: vec2f) -> CutoutVaryings {
-    return CutoutVaryings(shadow_clip(position), uv);
+fn vertex_shadow_cutout(
+    @builtin(instance_index) index: u32,
+    @location(0) position: vec3f,
+    @location(2) uv: vec2f,
+) -> CutoutVaryings {
+    instance = index;
+    return CutoutVaryings(shadow_clip(position), uv, index);
 }
 
 @vertex
 fn vertex_shadow_cutout_posed(
+    @builtin(instance_index) index: u32,
     @location(0) position: vec3f,
     @location(2) uv: vec2f,
     @location(3) joints: vec4u,
     @location(4) weights: vec4f,
 ) -> CutoutVaryings {
+    instance = index;
     let clip = frame.shadow_from_world * posed(joints, weights) * vec4f(position, 1.0);
-    return CutoutVaryings(clip, uv);
+    return CutoutVaryings(clip, uv, index);
 }
 
 @fragment
 fn fragment_shadow_cutout(in: CutoutVaryings) {
-    if surface_color(in.uv).a < object.detail.y {
+    instance = in.instance;
+    if surface_color(in.uv).a < objects[instance].detail.y {
         discard;
     }
 }
@@ -176,6 +204,7 @@ fn map_uv(uv: vec2f, repeat: vec2f) -> vec2f {
 }
 
 fn surface_color(uv: vec2f) -> vec4f {
+    let object = &objects[instance];
     return object.color * textureSample(color_map, color_sampler, map_uv(uv, object.surface.zw));
 }
 
@@ -198,7 +227,7 @@ fn bumped(n: vec3f, world: vec3f, uv: vec2f) -> vec3f {
     if longest == 0.0 {
         return n;
     }
-    let tilt = (tangent * texel.x + bitangent * texel.y) * object.detail.x / sqrt(longest);
+    let tilt = (tangent * texel.x + bitangent * texel.y) * objects[instance].detail.x / sqrt(longest);
     return normalize(tilt + n * texel.z);
 }
 
@@ -286,6 +315,8 @@ fn compress_highlights(light: vec3f) -> vec3f {
 
 @fragment
 fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    instance = in.instance;
+    let object = &objects[instance];
     let surface = surface_color(in.uv);
     var n = normalize(in.normal);
     var roughness = object.surface.x;

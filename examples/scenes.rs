@@ -8,6 +8,9 @@
 //! There, programs cannot read files, so this also shows how to give scene files
 //! their images and models in another way.
 
+#[path = "asteroids/scene.rs"]
+mod asteroids;
+
 use rust3d::{
     core::{
         Material,
@@ -65,9 +68,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some((name, time)) => (name, Some(time.parse::<f32>()?)),
         None => (wanted.as_str(), None),
     };
-    let file = SceneFile::parse(str::from_utf8(find(&format!("{name}.json"))?)?)?;
-    let (scene, camera) = file.build_with(&mut BuiltIn)?;
-    let mut controls = OrbitControls::new(file.camera.look_at());
+    let (scene, camera, target) = open(name)?;
+    let mut controls = OrbitControls::new(target);
     let mut fitted = false;
     let mut selected: Option<(ObjectId, Material)> = None;
     rust3d::window::run(name, scene, camera, move |scene, camera, frame| {
@@ -98,6 +100,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     })?;
     Ok(())
+}
+
+/// A scene, a camera, and what that looks at.
+type Opened = (Scene, Box<dyn Camera>, Vec3);
+
+fn open(name: &str) -> Result<Opened, Box<dyn std::error::Error>> {
+    // The only one that is made by code: thousands of objects make a large file.
+    if name == "asteroids" {
+        let camera = PerspectiveCamera::new(40.0, 16.0 / 9.0, 0.1, 200.0).at(0.0, 5.0, 25.0);
+        let target = Vec3::ZERO;
+        return Ok((
+            asteroids::asteroids(3000)?,
+            Box::new(camera.looking_at(0.0, 0.0, 0.0)),
+            target,
+        ));
+    }
+    let file = SceneFile::parse(str::from_utf8(find(&format!("{name}.json"))?)?)?;
+    let (scene, camera) = file.build_with(&mut BuiltIn)?;
+    Ok((scene, camera, file.camera.look_at()))
 }
 
 #[cfg(not(target_family = "wasm"))]

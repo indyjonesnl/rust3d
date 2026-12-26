@@ -23,6 +23,7 @@ progress. Public on GitHub; no crates published.
 - **Gallery**: `rust3d gallery` draws all scenes, compares them with approved pictures and writes a page; nine example scenes
 - **Picking**: `Camera::ray` and `Scene::raycast`, clicks and taps in windows and browsers, and `rust3d pick` for a pixel
 - **Animation**: position, rotation and scale over time, blended by weight; from Rust, JSON and glTF. `--time` shows any moment
+- **Many objects**: equal meshes are drawn together, and what is out of view is skipped; `examples/asteroids` has 10,000
 - **Skeletons**: glTF characters move, on the GPU; picking, bounds and shadows follow
 - **Looking around**: `OrbitControls`, mouse input, and `rust3d view`, which follows changes to a scene file, its images and its models
 
@@ -36,6 +37,7 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 | Picking | Rays through every pixel of two pictures hit the mesh that was drawn there, but for at most 8 pixels on edges |
 | Animation | Curves against polynomials and hand-computed positions. Khronos' InterpolationTest, BoxAnimated and CesiumMilkTruck looked at by eye at several times |
 | Skeletons | Rays against a picture of 150 bent tubes, light and shadow of a bent one; Khronos' Fox, CesiumMan and BrainStem looked at by eye at several times |
+| Many objects | 256 squares with their own colours, some out of view; a shadow from out of view; the asteroids before and after: 11 of 921,600 pixels differ |
 | Pictures looked at by eye | All scenes in `examples/scenes`; `lighting`, `procedural_geometry`, `headless` |
 | glTF | 35 of Khronos' sample models, looked at by eye; all of their test cards pass for what is supported. They are not in this repository. 60,000 randomly damaged ones, some animated or with a skeleton, caused no panic |
 | `rotating_cube` | X11 (through Xwayland): two screenshots show it turning. Wayland: ran without errors, picture not captured |
@@ -57,7 +59,7 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 - Blended meshes cast no shadow; use an alpha cutoff for leaves and fences.
 - Textures blur at shallow angles (no anisotropic filtering).
 - The shadow map covers all opaque meshes, so shadows are coarse in scenes with a very large floor.
-- Every object is drawn, even out of view, with one draw call each.
+- Every object costs the CPU some time in every frame, also out of view: about 3 ms for 10,000 of them. [ADR 14](decisions/0014-equal-meshes-are-drawn-together.md) says where it goes.
 - Raycasting looks at every triangle of each mesh whose box the ray touches, which is slow for very detailed models.
 - Shadows are fitted to the scene in every frame, so their edges can shimmer when something moves at its border.
 - glTF files with `KHR_animation_pointer` channels without a node are refused, because the `gltf` crate cannot read them.
@@ -81,9 +83,8 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 
 ## Next tasks
 
-1. **Culling and instancing**, for scenes with thousands of objects.
-2. **Vertex colours, spotlights and morph targets**, the most common things that glTF import still leaves out.
-3. **Environments from `.hdr` files**, and showing them as the background.
-4. **Browsers, continued**: iPhones, Safari, other systems.
+1. **Vertex colours, spotlights and morph targets**, the most common things that glTF import still leaves out.
+2. **Environments from `.hdr` files**, and showing them as the background.
+3. **Browsers, continued**: iPhones, Safari, other systems.
 
 Before publishing crates: test Windows and macOS.

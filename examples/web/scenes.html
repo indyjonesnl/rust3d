@@ -28,7 +28,7 @@
 <output id="selected" hidden></output>
 <script type="module">
   import start from "./app.js";
-  const scenes = ["castle", "city", "fair", "materials", "models", "park", "shapes", "table", "textures"];
+  const scenes = ["asteroids", "castle", "city", "fair", "materials", "models", "park", "shapes", "table", "textures"];
   // "#fair&time=3" shows how it is after 3 seconds, without moving.
   const wanted = () => location.hash.slice(1).split("&")[0];
   if (!scenes.includes(wanted())) history.replaceState(null, "", "#" + scenes[0]);

@@ -14,7 +14,7 @@ use crate::{
     RenderError,
     adapter::{self, AdapterInfo, AdapterPreference},
     environment::{self, SoftLight},
-    texture::Textures,
+    texture::{MaterialKey, Textures, material_key},
 };
 
 /// Most directional and point lights a scene can have. Must match the shader.
@@ -25,11 +25,14 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// `Frame` in the shader, in floats.
 const FRAME_FLOATS: usize = 16 + 4 + 4 + 4 + 16 + 4 + 9 * 4 + MAX_LIGHTS * 8;
-/// `Object` in the shader, in floats.
-const OBJECT_FLOATS: usize = 16 + 12 + 12 + 4 + 8;
-/// Distance between `Object`s, in floats: 256 bytes, the largest alignment any
-/// adapter may require of dynamic offsets.
+/// `Object` in the shader, in floats: 256 bytes, the largest alignment any adapter may
+/// require of dynamic offsets, so that a draw can start at any object.
 const OBJECT_STRIDE: usize = 64;
+/// Most objects in one draw: 16 KiB, the largest binding that WebGL guarantees. Must
+/// match the shader.
+const MAX_INSTANCES: usize = 64;
+/// `objects` in the shader, in floats.
+const OBJECTS_FLOATS: usize = MAX_INSTANCES * OBJECT_STRIDE;
 /// Matrices in each row of the texture with joints.
 const JOINTS_PER_ROW: usize = 256;
 /// Floats per joint: three texels, the upper rows of a matrix.
@@ -163,8 +166,8 @@ impl RendererBuilder {
         let object_uniforms = Uniforms::with_texture(
             &device,
             &pipelines.object_layout,
-            OBJECT_STRIDE * 64,
-            OBJECT_FLOATS,
+            OBJECTS_FLOATS * 2,
+            OBJECTS_FLOATS,
             Some(&joints.create_view(&Default::default())),
         );
         let renderer = Renderer {
@@ -409,7 +412,9 @@ impl Renderer {
             bytemuck::cast_slice(&frame.objects),
         );
         for draw in &frame.draws {
-            self.pipelines.prepare(&self.device, draw.pipeline);
+            if draw.visible > 0 {
+                self.pipelines.prepare(&self.device, draw.pipeline);
+            }
             if frame.casts_shadows && draw.pipeline.casts_shadow() {
                 self.pipelines.prepare_shadow(&self.device, draw.shadow_pipeline());
             }
@@ -459,10 +464,10 @@ impl Renderer {
         });
         pass.set_bind_group(0, &self.frame_uniforms.bind_group, &[0]);
         pass.set_bind_group(2, &self.surroundings.bind_group, &[]);
-        for draw in &frame.draws {
+        for draw in frame.draws.iter().filter(|draw| draw.visible > 0) {
             pass.set_pipeline(&self.pipelines.cache[&draw.pipeline]);
-            pass.set_bind_group(3, self.textures.bind_group(&draw.mesh.material), &[]);
-            self.draw_mesh(&mut pass, draw);
+            pass.set_bind_group(3, self.textures.bind_group(&draw.textures), &[]);
+            self.draw_meshes(&mut pass, draw, draw.visible);
         }
         drop(pass);
         self.queue.submit([encoder.finish()]);
@@ -472,8 +477,10 @@ impl Renderer {
     fn reserve_objects(&mut self, frame: &FrameData<'_>) {
         let rows = frame.joints.len().div_ceil(JOINTS_PER_ROW * JOINT_FLOATS) as u32;
         let floats = self.object_uniforms.floats();
+        // The shader sees a whole array, also from the last object on.
+        let needed = frame.objects.len() + OBJECTS_FLOATS;
         let enlarge_joints = rows > self.joints.height();
-        if !enlarge_joints && frame.objects.len() <= floats {
+        if !enlarge_joints && needed <= floats {
             return;
         }
         if enlarge_joints {
@@ -483,8 +490,8 @@ impl Renderer {
         self.object_uniforms = Uniforms::with_texture(
             &self.device,
             &self.pipelines.object_layout,
-            frame.objects.len().next_power_of_two().max(floats),
-            OBJECT_FLOATS,
+            needed.next_power_of_two().max(floats),
+            OBJECTS_FLOATS,
             Some(&self.joints.create_view(&Default::default())),
         );
     }
@@ -531,26 +538,26 @@ impl Renderer {
         pass.set_bind_group(0, &self.frame_uniforms.bind_group, &[0]);
         for draw in frame.draws.iter().filter(|draw| draw.pipeline.casts_shadow()) {
             if matches!(draw.mesh.material.alpha_mode(), AlphaMode::Cutoff(_)) {
-                pass.set_bind_group(3, self.textures.bind_group(&draw.mesh.material), &[]);
+                pass.set_bind_group(3, self.textures.bind_group(&draw.textures), &[]);
             }
             pass.set_pipeline(&self.pipelines.shadows[&draw.shadow_pipeline()]);
-            self.draw_mesh(&mut pass, draw);
+            self.draw_meshes(&mut pass, draw, draw.count);
         }
     }
 
-    /// Draws one mesh with whichever pipeline is set.
-    fn draw_mesh(&self, pass: &mut wgpu::RenderPass<'_>, draw: &Draw<'_>) {
+    /// Draws the first `count` meshes with whichever pipeline is set.
+    fn draw_meshes(&self, pass: &mut wgpu::RenderPass<'_>, draw: &Draw<'_>, count: u32) {
         let geometry = &self.geometries[&address(&draw.mesh.geometry)];
         let indices = if draw.pipeline.lines { &geometry.lines } else { &geometry.triangles };
-        let Some((indices, count)) = indices else { return };
-        let offset = draw.object * OBJECT_STRIDE * size_of::<f32>();
+        let Some((indices, length)) = indices else { return };
+        let offset = draw.first * OBJECT_STRIDE * size_of::<f32>();
         pass.set_bind_group(1, &self.object_uniforms.bind_group, &[offset as u32]);
         pass.set_vertex_buffer(0, geometry.vertices.slice(..));
         if let (true, Some(influences)) = (draw.pipeline.posed, &geometry.influences) {
             pass.set_vertex_buffer(1, influences.slice(..));
         }
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..*count, 0, 0..1);
+        pass.draw_indexed(0..*length, 0, 0..count);
     }
 }
 
@@ -1028,7 +1035,7 @@ impl Pipelines {
             },
             count: None,
         };
-        let object_layout = bind_group_layout(OBJECT_FLOATS, Some(joints));
+        let object_layout = bind_group_layout(OBJECTS_FLOATS, Some(joints));
         let surroundings_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("rust3d surroundings"),
@@ -1207,14 +1214,37 @@ fn shadow_pipeline(
     })
 }
 
-/// One mesh to draw.
-struct Draw<'a> {
+/// What meshes must have in common to be drawn together: pipeline, whether there are
+/// holes, address of the geometry, and textures.
+type Group = (PipelineKey, bool, usize, MaterialKey);
+
+/// One mesh in the scene.
+struct Item<'a> {
     mesh: &'a Mesh,
+    world: Mat4,
+    first_joint: usize,
     pipeline: PipelineKey,
-    /// Index into `FrameData::objects`, in strides.
-    object: usize,
+    textures: MaterialKey,
+    /// Number of its `Group`, in order of appearance.
+    group: usize,
+    /// It may be in view. If not, its shadow still may.
+    visible: bool,
     /// Distance in front of the camera.
     depth: f32,
+}
+
+/// Meshes to draw together.
+struct Draw<'a> {
+    /// One of them.
+    mesh: &'a Mesh,
+    pipeline: PipelineKey,
+    textures: MaterialKey,
+    /// Index of the first into `FrameData::objects`, in strides.
+    first: usize,
+    /// All of them, for shadows.
+    count: u32,
+    /// How many are in view. Those come first.
+    visible: u32,
 }
 
 impl Draw<'_> {
@@ -1249,9 +1279,9 @@ impl<'a> FrameData<'a> {
 
         let mut ambient = Vec3::ZERO;
         let mut lights: Vec<[f32; 8]> = Vec::new();
-        let mut objects = Vec::new();
+        let mut groups: HashMap<Group, usize> = HashMap::new();
         let mut joints: Vec<f32> = Vec::new();
-        let mut draws = Vec::new();
+        let mut items = Vec::new();
         // Index of, and direction towards, lights that cast shadows.
         let mut shadow_lights: Vec<(usize, Vec3)> = Vec::new();
         let mut casters = Vec::new();
@@ -1288,10 +1318,8 @@ impl<'a> FrameData<'a> {
                             return Err(RenderError::TextureSize { name, width, height, max });
                         }
                     }
-                    let object = objects.len() / OBJECT_STRIDE;
                     let pose = scene.joint_matrices(mesh);
                     let first_joint = joints.len() / JOINT_FLOATS;
-                    push_object(&mut objects, visit.world, &mesh.material, first_joint);
                     let (bounds, mirrored) = match &pose {
                         Some(pose) => {
                             if !pose.iter().all(Mat4::is_finite) {
@@ -1324,10 +1352,18 @@ impl<'a> FrameData<'a> {
                     if pipeline.casts_shadow() {
                         casters.push(bounds);
                     }
-                    draws.push(Draw {
+                    let cutout = matches!(mesh.material.alpha_mode(), AlphaMode::Cutoff(_));
+                    let textures = material_key(&mesh.material);
+                    let group = (pipeline, cutout, address(&mesh.geometry), textures);
+                    let next = groups.len();
+                    items.push(Item {
                         mesh,
+                        world: visit.world,
+                        first_joint,
                         pipeline,
-                        object,
+                        textures,
+                        group: *groups.entry(group).or_insert(next),
+                        visible: may_be_in_view(clip_from_world, &bounds),
                         depth: -view.transform_point3(centre).z,
                     });
                 }
@@ -1348,11 +1384,29 @@ impl<'a> FrameData<'a> {
         let shadow = shadow_lights
             .first()
             .and_then(|&(light, towards)| Some((light, fit_shadow(towards, &casters)?)));
-        // Opaque meshes in scene order, then transparent ones from back to front.
-        draws.sort_by(|a, b| match (a.pipeline.transparent, b.pipeline.transparent) {
+        items.retain(|i| i.visible || (shadow.is_some() && i.pipeline.casts_shadow()));
+        // Opaque meshes by group, then transparent ones from back to front.
+        items.sort_by(|a, b| match (a.pipeline.transparent, b.pipeline.transparent) {
             (true, true) => b.depth.total_cmp(&a.depth),
+            (false, false) => (a.group, !a.visible).cmp(&(b.group, !b.visible)),
             (a, b) => a.cmp(&b),
         });
+        let mut objects = Vec::with_capacity(items.len() * OBJECT_STRIDE);
+        let mut draws = Vec::new();
+        let together = items.chunk_by(|a, b| a.group == b.group);
+        for items in together.flat_map(|items| items.chunks(MAX_INSTANCES)) {
+            draws.push(Draw {
+                mesh: items[0].mesh,
+                pipeline: items[0].pipeline,
+                textures: items[0].textures,
+                first: objects.len() / OBJECT_STRIDE,
+                count: items.len() as u32,
+                visible: items.iter().filter(|item| item.visible).count() as u32,
+            });
+            for item in items {
+                push_object(&mut objects, item.world, &item.mesh.material, item.first_joint);
+            }
+        }
 
         // Perspective cameras see each point from a different direction;
         // orthographic ones see every point from the same direction.
@@ -1388,6 +1442,20 @@ impl<'a> FrameData<'a> {
             *row = light.extend(0.0).to_array();
         }
     }
+}
+
+/// Whether any of a box can be in the picture. When in doubt, yes.
+fn may_be_in_view(clip_from_world: Mat4, bounds: &Aabb) -> bool {
+    let [x, y, z, w] = [0, 1, 2, 3].map(|i| clip_from_world.row(i));
+    // A little more than the picture, because of rounding and the width of lines.
+    let edge = w * 1.01;
+    let planes = [edge + x, edge - x, edge + y, edge - y, z + w * 0.01, edge - z];
+    !planes.iter().any(|plane| {
+        // The corner that is furthest inside.
+        let normal = plane.truncate();
+        let inside = (normal * bounds.min).max(normal * bounds.max);
+        inside.element_sum() + plane.w < 0.0
+    })
 }
 
 /// Appends an `Object` for the shader, padded to the stride.
@@ -1489,13 +1557,83 @@ mod tests {
     }
 
     #[test]
+    fn boxes_out_of_view_are_recognised() {
+        use rust3d_core::{OrthographicCamera, PerspectiveCamera};
+
+        // Sees 45 degrees to each side, from z = -1 to -10.
+        let perspective = PerspectiveCamera::new(90.0, 1.0, 1.0, 10.0);
+        // Sees x and y from -5 to 5.
+        let orthographic = OrthographicCamera::new(10.0, 1.0, 1.0, 10.0);
+        let cameras: [&dyn Camera; 2] = [&perspective, &orthographic];
+        for (centre, expected) in [
+            ([0.0, 0.0, -5.0], [true, true]),
+            // The edge of the view cuts through these.
+            ([5.5, 0.0, -5.0], [true, true]),
+            ([0.0, -5.5, -5.0], [true, true]),
+            // Its nearest corner is at x = 7 and z = -9, inside only one of them.
+            ([8.0, 0.0, -8.0], [true, false]),
+            ([-8.0, 0.0, -5.0], [false, false]),
+            ([0.0, 8.0, -5.0], [false, false]),
+            // Behind the camera, too close, and too far.
+            ([0.0, 0.0, 5.0], [false, false]),
+            ([0.0, 0.0, 1.0], [false, false]),
+            ([0.0, 0.0, -12.0], [false, false]),
+        ] {
+            let centre = Vec3::from(centre);
+            let bounds = Aabb { min: centre - 1.0, max: centre + 1.0 };
+            let actual =
+                cameras.map(|c| may_be_in_view(c.projection_matrix() * c.view_matrix(), &bounds));
+            assert_eq!(actual, expected, "{centre}");
+        }
+        // One that surrounds the camera.
+        let bounds = Aabb { min: Vec3::splat(-99.0), max: Vec3::splat(99.0) };
+        for camera in cameras {
+            assert!(may_be_in_view(camera.projection_matrix() * camera.view_matrix(), &bounds));
+        }
+    }
+
+    #[test]
+    fn equal_meshes_are_drawn_together() {
+        use rust3d_core::{
+            BasicMaterial, DirectionalLight, IntoObject, OrthographicCamera, PlaneGeometry,
+        };
+
+        let camera = OrthographicCamera::new(10.0, 1.0, 0.1, 10.0).at(0.0, 0.0, 5.0);
+        let geometry = Geometry::from(PlaneGeometry::new(1.0, 1.0));
+        let mut scene = Scene::new();
+        // Every third is out of view.
+        for i in 0..150 {
+            let material = BasicMaterial::new().color(i);
+            let x = if i % 3 == 0 { 50.0 } else { 0.0 };
+            scene.add(Mesh::new(geometry.clone(), material).at(x, 0.0, 0.0));
+        }
+        let glass = BasicMaterial::new().opacity(0.5);
+        for z in [1.0, 3.0, 2.0] {
+            scene.add(Mesh::new(geometry.clone(), glass.clone()).at(0.0, 0.0, z));
+        }
+        let other = Geometry::from(PlaneGeometry::new(1.0, 1.0));
+        scene.add(Mesh::new(other, glass).at(0.0, 0.0, 2.5));
+        let draws = |scene: &Scene| -> Vec<(u32, u32)> {
+            let frame = FrameData::collect(scene, &camera, 1024).unwrap();
+            frame.draws.iter().map(|draw| (draw.visible, draw.count)).collect()
+        };
+        // Glass from back to front: two of a kind, another, and the third.
+        assert_eq!(draws(&scene), [(64, 64), (36, 36), (2, 2), (1, 1), (1, 1)]);
+        // What is out of view still casts shadows.
+        scene.add(DirectionalLight::new(Color::WHITE, 1.0).cast_shadow(true));
+        assert_eq!(draws(&scene), [(64, 64), (36, 64), (0, 22), (2, 2), (1, 1), (1, 1)]);
+    }
+
+    #[test]
     fn shared_edges_are_listed_once() {
         assert_eq!(edges(&[0, 1, 2, 2, 1, 3]).len(), 5);
     }
 
     #[test]
-    fn shader_and_renderer_agree_on_the_light_limit() {
+    fn shader_and_renderer_agree_on_limits() {
         let declaration = format!("const MAX_LIGHTS = {MAX_LIGHTS}u;");
+        assert!(include_str!("shader.wgsl").contains(&declaration));
+        let declaration = format!("const MAX_INSTANCES = {MAX_INSTANCES}u;");
         assert!(include_str!("shader.wgsl").contains(&declaration));
     }
 }

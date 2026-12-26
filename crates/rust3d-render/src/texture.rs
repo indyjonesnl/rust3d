@@ -18,7 +18,7 @@ type Sampling = (Filter, [Wrap; 2]);
 type TextureKey = (usize, bool);
 
 /// Identifies what a material binds, in the order of [`MapSlot::ALL`].
-type MaterialKey = [Option<(TextureKey, Sampling)>; MapSlot::ALL.len()];
+pub(crate) type MaterialKey = [Option<(TextureKey, Sampling)>; MapSlot::ALL.len()];
 
 /// Textures that scenes use, and what is needed to bind them.
 #[derive(Debug)]
@@ -129,8 +129,8 @@ impl Textures {
     }
 
     /// What to bind for a material that has been prepared.
-    pub(crate) fn bind_group(&self, material: &Material) -> &wgpu::BindGroup {
-        &self.bind_groups[&material_key(material)]
+    pub(crate) fn bind_group(&self, key: &MaterialKey) -> &wgpu::BindGroup {
+        &self.bind_groups[key]
     }
 
     /// Frees textures that the program has dropped.
@@ -152,7 +152,7 @@ fn texture_key(slot: MapSlot, texture: &Texture) -> TextureKey {
     (Arc::as_ptr(texture.data()).addr(), slot.is_srgb())
 }
 
-fn material_key(material: &Material) -> MaterialKey {
+pub(crate) fn material_key(material: &Material) -> MaterialKey {
     MapSlot::ALL.map(|slot| {
         let texture = material.map(slot)?;
         Some((texture_key(slot, texture), (texture.filter, texture.wrap)))

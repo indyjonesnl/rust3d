@@ -112,19 +112,6 @@ try {
     const diff = spawnSync(rust3d, ["diff", ...tolerance, expected, actual], { encoding: "utf8" });
     check(scene, diff.status === 0, diff.stdout.replace(/\s+/g, " ") + diff.stderr);
 
-    // One moves whole objects, the other bends figures.
-    if (["fair.png", "park.png"].includes(scene)) {
-      await call("Page.navigate", { url: "about:blank" });
-      await call("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/#${path.parse(scene).name}` });
-      const frames = new Set();
-      for (let i = 0; i < 40 && frames.size < 4; i++) {
-        await sleep(250);
-        const { data } = await call("Page.captureScreenshot");
-        if (data.length > 20000) frames.add(data);
-      }
-      check(`${path.parse(scene).name} moves`, frames.size === 4, `${frames.size} different pictures`);
-    }
-
     if (scene === scenes[0]) {
       const touch = (type, ...points) =>
         call("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
@@ -145,6 +132,20 @@ try {
       check("a tap selects an object", name && tapped !== turned, name);
       await call("Emulation.setTouchEmulationEnabled", { enabled: false });
     }
+  }
+
+  // One moves many objects at once, one moves some of them, and one bends figures.
+  for (const scene of ["asteroids", "fair", "park"]) {
+    await call("Page.navigate", { url: "about:blank" });
+    await call("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/#${scene}` });
+    const frames = new Set();
+    for (let i = 0; i < 60 && frames.size < 4; i++) {
+      await sleep(250);
+      const { data } = await call("Page.captureScreenshot");
+      if (data.length > 20000) frames.add(data);
+      if (frames.size === 4) writeFileSync(path.join(out, `${scene}-moving.png`), Buffer.from(data, "base64"));
+    }
+    check(`${scene} moves`, frames.size === 4, `${frames.size} different pictures`);
   }
 } catch (error) {
   check("the page works", false, error.message);

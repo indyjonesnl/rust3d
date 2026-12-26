@@ -55,7 +55,9 @@ sRGB and stored linear. Light intensities have three.js's meaning.
 `Renderer::render(&scene, &camera)`:
 
 1. **Collect.** Walk the scene once. Pack lights and per-object data into float arrays and
-   list the draws: opaque in scene order, then transparent from back to front. Bad input
+   list the draws. Meshes that share geometry, textures and pipeline are drawn together, up to 64 at a time; those out of
+   view are skipped, except for their shadows ([ADR 14](decisions/0014-equal-meshes-are-drawn-together.md)). Opaque
+   ones come first, then transparent ones from back to front. Bad input
    (non-finite matrices, too many lights) is an error here, before the GPU is involved.
 2. **Upload.** Write uniforms, and the matrices of all joints into one texture, which works in WebGL too. The vertex shader blends them. Upload geometries and textures not seen before, the latter with
    mipmaps, and build pipelines for

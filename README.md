@@ -67,6 +67,7 @@ Only Linux on x86-64 has been tested so far.
 | Command | Shows |
 | --- | --- |
 | `cargo run --example rotating_cube` | A cube turning in a window |
+| `cargo run --release --example asteroids` | Ten thousand rocks around a planet, and how long a frame takes |
 | `cargo run --example headless -- out` | The same cube, written to PNGs |
 | `cargo run --example lighting` | Materials and lights |
 | `cargo run --example scenes -- fair` | A moving scene file to look around in, built into the program |
@@ -143,10 +144,10 @@ programs are in [docs/rendering-backends.md](docs/rendering-backends.md).
 | --- | --- |
 | **Works, tested** | Scene graph; box, sphere, plane, cylinder, cone, torus and custom geometry; unlit and metallic-roughness materials; textures from PNG, JPEG or code for colour, roughness, metalness, normals, occlusion and emission; opacity and alpha cutoff; glTF models; animation of position, rotation and scale, from code, JSON or glTF; characters with skeletons; wireframe; ambient, directional and point lights; shadows from one directional light; perspective and orthographic cameras; offscreen rendering; PNG; JSON scenes; scene reports; reflections and soft light from a studio, a sky or a function; tone mapping; image comparison; gallery page; orbit controls; picking objects by click, tap or pixel |
 | **Experimental** | Browsers with WebGPU or WebGL 2 (tested in Chrome and Firefox on Linux); windows and `rust3d view` (tested on Linux only); VROOOM, which is weeks old |
-| **Planned, not started** | Morph targets, spotlights, instancing, environments from files. See the [roadmap](docs/ROADMAP.md) |
+| **Planned, not started** | Morph targets, spotlights, environments from files. See the [roadmap](docs/ROADMAP.md) |
 
 Known limitations: at most 16 directional and point lights, of which one directional light can cast
-shadows, no culling of objects out of view, and objects do not reflect each other. Metal needs a
+shadows, and objects do not reflect each other. Metal needs a
 `Scene::environment` to not look dark, and bright areas clip unless `Scene::tone_mapping` is set,
 both as in three.js. For glTF, see what is
 [not supported](docs/scene-format.md#models).
