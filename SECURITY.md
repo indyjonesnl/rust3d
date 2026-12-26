@@ -2,8 +2,8 @@
 
 rust3d is at version 0.1; only the latest commit is supported.
 
-Do not report vulnerabilities in public issues. Use the hosting platform's private
-vulnerability reporting once the project is public.
+Do not report vulnerabilities in public issues. On GitHub, open the *Security* tab and
+choose *Report a vulnerability*; only the maintainers can read it.
 
 ## What to expect
 

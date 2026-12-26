@@ -43,8 +43,8 @@ he3d-renderer. All small, new or dormant.
 
 **Join one of them?** Considered seriously. three-rs is impressive, and the better choice for anyone who wants
 three.js itself in Rust. But its purpose is to match three.js, including its shared mutable object model, and ours is to be small
-and idiomatic. threers is orders of magnitude larger than what this project wants to maintain or ask others to understand. Changing the direction of either would be unwelcome. Contributing specific
-improvements is not.
+and idiomatic. threers is orders of magnitude larger than what this project wants to maintain or ask others to understand.
+Changing the direction of either would be unwelcome. Contributing specific improvements is not.
 
 ## Rendering options
 
