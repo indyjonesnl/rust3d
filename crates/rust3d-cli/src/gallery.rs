@@ -13,7 +13,7 @@ use rust3d::render::{AdapterPreference, Image, Renderer};
 use serde_json::{Value, json};
 
 use crate::{
-    Size,
+    Shot,
     open::{Opened, is_model},
 };
 
@@ -37,7 +37,7 @@ pub struct Gallery {
     #[arg(long, default_value_t = 0.002)]
     max_fraction: f64,
     #[command(flatten)]
-    size: Size,
+    shot: Shot,
     /// Graphics driver: auto, software, or part of an adapter's name
     #[arg(long, default_value = "auto")]
     adapter: AdapterPreference,
@@ -76,7 +76,7 @@ pub fn run(args: &Gallery) -> Result<(bool, Value), Box<dyn Error>> {
         fs::create_dir_all(expected)?;
     }
 
-    let mut renderer = Renderer::builder(args.size.width, args.size.height)
+    let mut renderer = Renderer::builder(args.shot.width, args.shot.height)
         .adapter(args.adapter.clone())
         .build()?;
     let mut entries = Vec::new();
@@ -116,7 +116,7 @@ fn process(
     path: &Path,
     name: &str,
 ) -> Result<Entry, Box<dyn Error>> {
-    let Opened { scene, camera, warnings, .. } = crate::load(path, &args.size)?;
+    let Opened { scene, camera, warnings, .. } = crate::load(path, &args.shot)?;
     let image = renderer.render_image(&scene, camera.as_ref())?;
     let file = format!("{name}.png");
     image.save_png(args.output.join(&file))?;

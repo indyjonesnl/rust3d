@@ -237,6 +237,95 @@ fn unusable_files_are_explained() {
     assert!(message(b"hello").contains("not a valid glTF file"));
 }
 
+/// Two animations of the square's node, and one of a node that is not in the scene.
+/// Times 0, 1 and 2 are at byte 92, values from byte 104.
+fn animated(interpolation: &str, path: &str, kind: &str, values: &[f32]) -> Vec<u8> {
+    let extra = [floats(&[0.0, 1.0, 2.0]), floats(values)].concat();
+    let components = if kind == "VEC4" { 4 } else { 3 };
+    let animation = |name: &str, node: u32, input: u32| {
+        format!(
+            r#"{{"name": "{name}", "samplers": [{{"input": {input}, "output": 4, "interpolation": "{interpolation}"}}],
+            "channels": [{{"sampler": 0, "target": {{"node": {node}, "path": "{path}"}}}}]}}"#
+        )
+    };
+    let all = [animation("first", 0, 3), animation("second", 0, 3), animation("elsewhere", 1, 3)];
+    let file = square("", &format!(r#", "animations": [{}]"#, all.join(", ")));
+    let json_size = u32::from_le_bytes(file[12..16].try_into().unwrap()) as usize;
+    let json = str::from_utf8(&file[20..20 + json_size]).unwrap().trim_end();
+    let json = json
+        .replace(r#""mesh": 0}]"#, r#""mesh": 0}, {}]"#)
+        .replace(r#""byteLength": 92}"#, &format!(r#""byteLength": {}}}"#, 92 + extra.len()))
+        .replace(
+            r#""byteOffset": 80, "byteLength": 12}]"#,
+            &format!(
+                r#""byteOffset": 80, "byteLength": 12}}, {{"buffer": 0, "byteOffset": 92, "byteLength": 12}},
+                {{"buffer": 0, "byteOffset": 104, "byteLength": {}}}]"#,
+                extra.len() - 12
+            ),
+        )
+        .replace(
+            r#""count": 6, "type": "SCALAR"}]"#,
+            &format!(
+                r#""count": 6, "type": "SCALAR"}},
+                {{"bufferView": 3, "componentType": 5126, "count": 3, "type": "SCALAR", "min": [0], "max": [2]}},
+                {{"bufferView": 4, "componentType": 5126, "count": {}, "type": "{kind}"}}]"#,
+                values.len() / components
+            ),
+        );
+    let binary = &file[20 + json_size + 8..];
+    glb(&json, &[binary, &extra].concat())
+}
+
+#[test]
+fn animations_move_their_nodes() {
+    let at = |file: &[u8], time| {
+        let mut model = parse(file).unwrap();
+        assert_eq!(model.warnings, [""; 0]);
+        // Both move the same node, so one waits. The third moves nothing here.
+        let playing: Vec<_> =
+            model.scene.animations.iter().map(|a| (a.name.as_str(), a.weight)).collect();
+        assert_eq!(playing, [("first", 1.0), ("second", 0.0)]);
+        model.scene.animate(time);
+        let square = model.scene.find("square").unwrap();
+        model.scene[square].transform
+    };
+    let path = [0.0, 0.0, 0.0, 4.0, 0.0, 0.0, 4.0, 2.0, 0.0];
+    let linear = animated("LINEAR", "translation", "VEC3", &path);
+    assert_eq!(at(&linear, 1.5).position, Vec3::new(4.0, 1.0, 0.0));
+    let step = animated("STEP", "scale", "VEC3", &path);
+    assert_eq!(at(&step, 1.5).scale, Vec3::new(4.0, 0.0, 0.0));
+
+    // A quarter turn about Y each second.
+    let half = (FRAC_PI_2 / 2.0).sin_cos();
+    let turns = [0.0, 0.0, 0.0, 1.0, 0.0, half.0, 0.0, half.1, 0.0, 1.0, 0.0, 0.0];
+    let turned = at(&animated("LINEAR", "rotation", "VEC4", &turns), 1.0).rotation * Vec3::X;
+    assert!(turned.abs_diff_eq(Vec3::NEG_Z, 1e-5), "{turned}");
+
+    // x = t³ has the rate 3t², on either side of each value.
+    let cubic: Vec<f32> = [0.0f32, 1.0, 2.0]
+        .iter()
+        .flat_map(|t| [3.0 * t * t, 0.0, 0.0, t * t * t, 0.0, 0.0, 3.0 * t * t, 0.0, 0.0])
+        .collect();
+    let x = at(&animated("CUBICSPLINE", "translation", "VEC3", &cubic), 1.5).position.x;
+    assert!((x - 3.375).abs() < 1e-5, "{x}");
+}
+
+#[test]
+fn unusable_animations_are_explained() {
+    let message = |file: &[u8]| parse(file).unwrap_err().to_string();
+    let short = animated("LINEAR", "translation", "VEC3", &[0.0; 6]);
+    assert!(message(&short).contains("more or fewer values than times"));
+    let wrong = animated("LINEAR", "rotation", "VEC3", &[0.0; 9]);
+    assert!(message(&wrong).contains("accessor 4 has the wrong shape"));
+    let mut lost = animated("LINEAR", "translation", "VEC3", &[f32::NAN; 9]);
+    assert!(message(&lost).contains("key 0 is not finite"));
+    let at = lost.windows(9).position(|w| w == br#""node": 0"#).unwrap();
+    lost[at + 8] = b'5';
+    assert!(message(&lost).contains("animation 0 moves something that does not exist"));
+    let unknown = animated("LINEAR", "colour", "VEC3", &[0.0; 9]);
+    assert!(message(&unknown).contains("animation 0 moves something that does not exist"));
+}
+
 #[test]
 fn damage_never_causes_a_panic() {
     // Something of everything that is read.
@@ -246,7 +335,12 @@ fn damage_never_causes_a_panic() {
             {"type": "spot", "spot": {}}, {"type": "point"}]}},
         "materials": [{"alphaMode": "MASK", "pbrMetallicRoughness": {"metallicFactor": 0.5}},
             {"normalTexture": {"index": 1}, "occlusionTexture": {"index": 0}}]"#;
-    let whole = square(r#", "material": 0"#, rest);
+    survives_damage(&square(r#", "material": 0"#, rest));
+    let turns = [0.0, 0.0, 0.0, 1.0].repeat(9);
+    survives_damage(&animated("CUBICSPLINE", "rotation", "VEC4", &turns));
+}
+
+fn survives_damage(whole: &[u8]) {
     for length in 0..whole.len() {
         let _ = parse(&whole[..length]);
     }
@@ -258,14 +352,17 @@ fn damage_never_causes_a_panic() {
     };
     let (mut good, mut bad) = (0, 0);
     for _ in 0..20_000 {
-        let mut file = whole.clone();
+        let mut file = whole.to_vec();
         for _ in 0..=random(3) {
             let at = random(file.len());
             // Mostly digits, because those keep the JSON readable.
             file[at] = if random(4) == 0 { random(256) as u8 } else { b'0' + random(10) as u8 };
         }
         match parse(&file) {
-            Ok(_) => good += 1,
+            Ok(mut model) => {
+                model.scene.animate(0.5);
+                good += 1;
+            }
             Err(_) => bad += 1,
         }
     }

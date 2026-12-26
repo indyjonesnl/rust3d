@@ -8,6 +8,7 @@ use std::{
 
 use gltf::{
     accessor::DataType,
+    animation::{Interpolation, Property},
     buffer::Source as BufferSource,
     image::Source as ImageSource,
     json::Value,
@@ -17,10 +18,10 @@ use gltf::{
     texture::{MagFilter, WrappingMode},
 };
 use rust3d_core::{
-    AlphaMode, BasicMaterial, BufferGeometry, Color, DirectionalLight, Filter, Geometry,
-    GeometryError, Light, Material, Mesh, Object3D, ObjectId, PointLight, Scene, StandardMaterial,
-    Texture, Transform, Wrap,
-    math::{Mat4, Vec3},
+    AlphaMode, Animation, BasicMaterial, BufferGeometry, Channel, Color, Curve, CurveError,
+    CurveValue, DirectionalLight, Filter, Geometry, GeometryError, Light, Material, Mesh, Object3D,
+    ObjectId, PointLight, Scene, StandardMaterial, Texture, Transform, Wrap,
+    math::{Mat4, Quat, Vec3, Vec4},
 };
 
 use crate::{Image, ImageError};
@@ -55,9 +56,10 @@ const MAX_ZEROS: usize = 1 << 24;
 /// # Ok::<(), rust3d_assets::GltfError>(())
 /// ```
 ///
-/// Loaded are the node hierarchy, triangles, materials with their textures, and
-/// directional and point lights. Not yet animations, skins, morph targets, vertex
-/// colours, spotlights and cameras; [`warnings`](Self::warnings) tells which of
+/// Loaded are the node hierarchy, triangles, materials with their textures,
+/// directional and point lights, and animations of nodes. Of animations that move
+/// the same nodes, the first plays; choose another with [`Scene::play`]. Not yet
+/// loaded are skins, morph targets, vertex colours, spotlights and cameras; [`warnings`](Self::warnings) tells which of
 /// those that change the picture a file has.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -180,18 +182,17 @@ impl Gltf {
             materials: HashMap::new(),
             meshes: HashMap::new(),
             scene: Scene::new(),
+            nodes: HashMap::new(),
             warnings: Vec::new(),
         };
         for name in document.extensions_used().filter(|name| !SUPPORTED.contains(name)) {
             importer.warn(format!("{name} is ignored"));
         }
-        if document.animations().len() > 0 {
-            importer.warn("animations are not played");
-        }
         match document.default_scene().or_else(|| document.scenes().next()) {
             Some(scene) => importer.nodes(scene.nodes())?,
             None => importer.warn("the file contains no scene"),
         }
+        importer.animations(&document)?;
         Ok(Self { scene: importer.scene, warnings: importer.warnings })
     }
 }
@@ -205,6 +206,13 @@ fn check(json: &mut gltf::json::Root) -> Result<(), GltfError> {
         let positions = primitive.attributes.get(&Checked::Valid(Semantic::Positions));
         if let Some(positions) = positions.filter(|p| p.value() >= json.accessors.len()) {
             return damaged(format!("there is no accessor {}", positions.value()));
+        }
+    }
+    for (index, animation) in json.animations.iter().enumerate() {
+        for target in animation.channels.iter().map(|channel| &channel.target) {
+            if target.node.value() >= json.nodes.len() || target.path == Checked::Invalid {
+                return damaged(format!("animation {index} moves something that does not exist"));
+            }
         }
     }
     for (index, image) in json.images.iter_mut().enumerate() {
@@ -297,6 +305,8 @@ struct Importer<'a> {
     /// By mesh: its parts.
     meshes: HashMap<usize, Vec<Mesh>>,
     scene: Scene,
+    /// By node: what it became.
+    nodes: HashMap<usize, ObjectId>,
     warnings: Vec<String>,
 }
 
@@ -328,6 +338,7 @@ impl Importer<'_> {
                 .to_owned();
             object.transform = self.transform(&node);
             let id = self.add(parent, object);
+            self.nodes.insert(node.index(), id);
             for part in objects {
                 self.add(Some(id), part);
             }
@@ -348,7 +359,7 @@ impl Importer<'_> {
         match node.transform() {
             gltf::scene::Transform::Decomposed { translation, rotation, scale } => Transform {
                 position: translation.into(),
-                rotation: rust3d_core::math::Quat::from_array(rotation).normalize(),
+                rotation: Quat::from_array(rotation).normalize(),
                 scale: scale.into(),
             },
             gltf::scene::Transform::Matrix { matrix } => {
@@ -606,6 +617,68 @@ impl Importer<'_> {
             WrappingMode::Repeat => Wrap::Repeat,
         });
         Ok(pixels)
+    }
+
+    fn animations(&mut self, document: &gltf::Document) -> Result<(), GltfError> {
+        // Those of the same objects would mix, so only the first of them plays.
+        let mut moved = HashSet::new();
+        for source in document.animations() {
+            let mut animation = Animation::new(source.name().unwrap_or_default());
+            for channel in source.channels() {
+                let target = channel.target();
+                // Nodes outside the scene do not matter.
+                let Some(&object) = self.nodes.get(&target.node().index()) else { continue };
+                let sampler = channel.sampler();
+                let channel = match target.property() {
+                    Property::Translation => {
+                        Channel::Position(self.curve(&sampler, |[x, y, z]| Vec3::new(x, y, z))?)
+                    }
+                    Property::Scale => {
+                        Channel::Scale(self.curve(&sampler, |[x, y, z]| Vec3::new(x, y, z))?)
+                    }
+                    Property::Rotation => Channel::Rotation(self.curve(&sampler, |v| {
+                        Quat::from_vec4(Vec4::from(v).try_normalize().unwrap_or(Vec4::W))
+                    })?),
+                    Property::MorphTargetWeights => {
+                        self.warn("morph targets are not applied");
+                        continue;
+                    }
+                };
+                animation = animation.with(object, channel);
+            }
+            let objects: HashSet<_> = animation.tracks.iter().map(|track| track.object).collect();
+            if !objects.is_empty() {
+                animation.weight = if moved.is_disjoint(&objects) { 1.0 } else { 0.0 };
+                moved.extend(objects);
+                self.scene.animations.push(animation);
+            }
+        }
+        Ok(())
+    }
+
+    fn curve<const N: usize, T: CurveValue>(
+        &self,
+        sampler: &gltf::animation::Sampler<'_>,
+        value: impl Fn([f32; N]) -> T,
+    ) -> Result<Curve<T>, GltfError> {
+        let times = self.vectors::<1>(&sampler.input())?.into_iter().map(|[time]| time);
+        let values = self.vectors::<N>(&sampler.output())?;
+        // Splines have a rate of change on either side of each value.
+        let cubic = sampler.interpolation() == Interpolation::CubicSpline;
+        if times.len().checked_mul(if cubic { 3 } else { 1 }) != Some(values.len()) {
+            return damaged("an animation has more or fewer values than times");
+        }
+        let rate =
+            |v: [f32; N]| Vec4::from_array(std::array::from_fn(|i| *v.get(i).unwrap_or(&0.0)));
+        let curve = match sampler.interpolation() {
+            Interpolation::Linear => Curve::linear(times.zip(values.into_iter().map(value))),
+            Interpolation::Step => Curve::step(times.zip(values.into_iter().map(value))),
+            Interpolation::CubicSpline => {
+                let keys = times.zip(values.as_chunks::<3>().0);
+                Curve::cubic(keys.map(|(time, v)| (time, rate(v[0]), value(v[1]), rate(v[2]))))
+            }
+        };
+        curve.or_else(|error: CurveError| damaged(format!("an animation is unusable: {error}")))
     }
 
     /// The bytes of a buffer view.

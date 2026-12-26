@@ -74,7 +74,32 @@ An object with `mesh` is a mesh, with `light` a light, with `model` a glTF model
 | `mesh` | none | `geometry` (**required**) and `material` |
 | `light` | none | |
 | `model` | none | Path of a `.glb` or `.gltf` file; see [Models](#models). Not together with `mesh` or `light` |
+| `play` | the first | Name of the model's animation to play; see [Models](#models) |
+| `animation` | none | How the object moves; see [Animation](#animation) |
 | `children` | `[]` | Objects that move with this one |
+
+### Animation
+
+```json
+{ "times": [0, 1, 2], "position": [[0, 0, 0], [0, 1, 0], [0, 0, 0]], "interpolation": "smooth" }
+{ "times": [0, 10], "rotation": [[0, 0, 0], [0, 360, 0]] }
+```
+
+The first moves an object up and down every two seconds, the second turns one around every ten.
+
+| Field | Default | |
+| --- | --- | --- |
+| `times` | **required** | Seconds, in ascending order |
+| `position`, `rotation`, `scale` | none | One value for each time; at least one of these lists. They replace the object's own field, and mean the same |
+| `interpolation` | `"linear"` | `"smooth"` slows down at turning points, and at the ends unless the last value equals the first; it never goes beyond the values. `"step"` jumps |
+| `start` | 0 | When it starts, in seconds. Negative: it is already on its way |
+| `repeat` | `true` | Otherwise it stays as it is at the end |
+
+Rotations may go past 360 degrees, and each object repeats after its own last time. For motion that combines, such as
+a gondola that stays upright on a turning wheel, animate parent and child.
+[examples/scenes/fair.json](../examples/scenes/fair.json) does all of this.
+
+`view` plays animations. The other commands show one moment: the start, or `--time SECONDS`.
 
 ### Geometry
 
@@ -152,10 +177,13 @@ The other maps are written the same way, and follow glTF:
 so `inspect` lists them as `duck/beak`. Repeating a model is cheap, because copies share vertices and images.
 [examples/scenes/models.json](../examples/scenes/models.json) shows one model three times.
 
-Supported are meshes made of triangles, all material maps above, transparency, directional and point lights, and the
+If the model has animations, the first plays, and so do those after it that move other parts. `"play": "Run"` chooses another
+by name; `inspect` lists them.
+
+Supported are meshes made of triangles, all material maps above, transparency, directional and point lights, animated nodes, and the
 extensions for unlit materials, stronger emission, moved textures and compact vertices.
 
-**Not supported**, with a warning: animations, skins and morph targets (the model keeps its original pose), vertex
+**Not supported**, with a warning: skins and morph targets (characters keep their original pose), vertex
 colours, spotlights, points and lines, occlusion strength, maps of one material that are placed differently, and other
 extensions. Cameras are skipped silently. Files compressed with Draco, meshopt or KTX2 are refused.
 
@@ -184,14 +212,16 @@ makes shadows coarser.
 
 `SCENE` may also be a `.glb` or `.gltf` file, which is then shown by itself, with a camera that fits it and, if it
 has no lights, a lamp and the `studio` environment. `-` reads a scene from standard input. Use the same `--width` and `--height` for `render`, `inspect` and `pick`:
-they determine the aspect ratio.
+they determine the aspect ratio. Use the same `--time` too, if the scene moves.
 
 ### Reports
 
 `inspect` gives totals, world bounds, the camera's direction, and for each object its `path`
 (`"table/ball"`; unnamed objects are `#0`, `#1`, ... among their siblings), local and world position, and for
 meshes `screen`: the rectangle its bounding box covers, as fractions of the image from the top left, or
-`null` if out of view. Other objects may still be in front of it.
+`null` if out of view. Other objects may still be in front of it. Objects are described as they are at `--time`.
+If anything moves, `animations` lists each animation's `name`, `duration`, `start`, whether it is `playing` and whether it
+`repeat`s, and the paths of the `objects` it moves.
 
 | Warning | Meaning |
 | --- | --- |

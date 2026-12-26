@@ -8,7 +8,7 @@ use std::{
 use rust3d::{
     assets::{FileLoader, Gltf},
     core::{
-        Aabb, Camera, Color, DirectionalLight, Environment, IntoObject, ObjectKind,
+        Aabb, Animation, Camera, Color, DirectionalLight, Environment, IntoObject, ObjectKind,
         PerspectiveCamera, Scene, ToneMapping,
         math::Vec3,
         report::Warning,
@@ -59,7 +59,7 @@ pub fn open(path: &Path, files: &mut Vec<PathBuf>) -> Result<Opened, Box<dyn Err
 fn preview(model: Gltf) -> Opened {
     let mut scene = model.scene;
     let unit = Aabb { min: Vec3::splat(-1.0), max: Vec3::ONE };
-    let bounds = scene.bounds().unwrap_or(unit);
+    let bounds = bounds_in_motion(&mut scene).unwrap_or(unit);
     let target = (bounds.min + bounds.max) * 0.5;
     let radius = ((bounds.max - bounds.min).length() * 0.5).max(1e-4);
 
@@ -89,4 +89,20 @@ fn preview(model: Gltf) -> Opened {
         viewpoint: None,
         warnings: warnings.collect(),
     }
+}
+
+/// The box around everything a scene shows while it moves.
+fn bounds_in_motion(scene: &mut Scene) -> Option<Aabb> {
+    const LOOKS: usize = 32;
+
+    let playing = scene.animations.iter().filter(|animation| animation.weight > 0.0);
+    let duration = playing.map(Animation::duration).fold(0.0, f32::max);
+    let looks = if duration > 0.0 { LOOKS } else { 1 };
+    let bounds = (0..looks).filter_map(|i| {
+        scene.animate(duration * i as f32 / looks as f32);
+        scene.bounds()
+    });
+    let bounds = bounds.reduce(|a, b| a.union(&b));
+    scene.animate(0.0);
+    bounds
 }

@@ -69,7 +69,7 @@ Only Linux on x86-64 has been tested so far.
 | `cargo run --example rotating_cube` | A cube turning in a window |
 | `cargo run --example headless -- out` | The same cube, written to PNGs |
 | `cargo run --example lighting` | Materials and lights |
-| `cargo run --example scenes -- castle` | A scene file to look around in, built into the program |
+| `cargo run --example scenes -- fair` | A moving scene file to look around in, built into the program |
 | `cargo run --example snapshot -- out` | A staircase made by code, with a picture and a description of it |
 | `cargo run --example procedural_geometry` | Terrain from a function, with transparent water |
 
@@ -103,6 +103,8 @@ zoom. The window follows the file: save a change and it appears, while your view
 ```console
 $ cargo run --release -p rust3d-cli -- view examples/scenes/castle.json
 ```
+
+If the scene moves, `--time 1.5` shows how it is after that many seconds; `view` plays it.
 
 All of these also accept a glTF model instead of a scene, and choose a camera and lights for it:
 
@@ -139,9 +141,9 @@ programs are in [docs/rendering-backends.md](docs/rendering-backends.md).
 
 | | |
 | --- | --- |
-| **Works, tested** | Scene graph; box, sphere, plane, cylinder, cone, torus and custom geometry; unlit and metallic-roughness materials; textures from PNG, JPEG or code for colour, roughness, metalness, normals, occlusion and emission; opacity and alpha cutoff; glTF models without animation; wireframe; ambient, directional and point lights; shadows from one directional light; perspective and orthographic cameras; offscreen rendering; PNG; JSON scenes; scene reports; reflections and soft light from a studio, a sky or a function; tone mapping; image comparison; gallery page; orbit controls; picking objects by click, tap or pixel |
+| **Works, tested** | Scene graph; box, sphere, plane, cylinder, cone, torus and custom geometry; unlit and metallic-roughness materials; textures from PNG, JPEG or code for colour, roughness, metalness, normals, occlusion and emission; opacity and alpha cutoff; glTF models; animation of position, rotation and scale, from code, JSON or glTF; wireframe; ambient, directional and point lights; shadows from one directional light; perspective and orthographic cameras; offscreen rendering; PNG; JSON scenes; scene reports; reflections and soft light from a studio, a sky or a function; tone mapping; image comparison; gallery page; orbit controls; picking objects by click, tap or pixel |
 | **Experimental** | Browsers with WebGPU or WebGL 2 (tested in Chrome and Firefox on Linux); windows and `rust3d view` (tested on Linux only); VROOOM, which is weeks old |
-| **Planned, not started** | Animation, skins, spotlights, instancing, environments from files. See the [roadmap](docs/ROADMAP.md) |
+| **Planned, not started** | Skins, spotlights, instancing, environments from files. See the [roadmap](docs/ROADMAP.md) |
 
 Known limitations: at most 16 directional and point lights, of which one directional light can cast
 shadows, no culling of objects out of view, and objects do not reflect each other. Metal needs a

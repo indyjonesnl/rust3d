@@ -46,7 +46,7 @@ enum Command {
         #[arg(short, long)]
         output: PathBuf,
         #[command(flatten)]
-        size: Size,
+        shot: Shot,
         /// Samples per pixel: 1 or 4
         #[arg(long, default_value_t = 4)]
         samples: u32,
@@ -63,7 +63,7 @@ enum Command {
         /// Scene file (- for stdin), or glTF model
         scene: PathBuf,
         #[command(flatten)]
-        size: Size,
+        shot: Shot,
     },
     /// Tell which meshes are at a pixel of the picture, nearest first
     Pick {
@@ -74,7 +74,7 @@ enum Command {
         /// Pixels from the top
         y: u32,
         #[command(flatten)]
-        size: Size,
+        shot: Shot,
     },
     /// Check a scene file and list every problem
     Validate {
@@ -102,13 +102,16 @@ enum Command {
 }
 
 #[derive(Args)]
-struct Size {
+struct Shot {
     /// Image width in pixels
     #[arg(long, default_value_t = 1280)]
     width: u32,
     /// Image height in pixels
     #[arg(long, default_value_t = 720)]
     height: u32,
+    /// Seconds from the start, for scenes that move
+    #[arg(long, default_value_t = 0.0)]
+    time: f32,
 }
 
 fn main() -> ExitCode {
@@ -129,9 +132,9 @@ fn main() -> ExitCode {
 /// Runs a command, returning whether the answer is good and what to print.
 fn run(command: Command) -> Result<(bool, Value), Box<dyn Error>> {
     Ok(match command {
-        Command::Render { scene, output, size, samples, adapter } => {
-            let Opened { scene, camera, warnings, .. } = load(&scene, &size)?;
-            let mut renderer = Renderer::builder(size.width, size.height)
+        Command::Render { scene, output, shot, samples, adapter } => {
+            let Opened { scene, camera, warnings, .. } = load(&scene, &shot)?;
+            let mut renderer = Renderer::builder(shot.width, shot.height)
                 .samples(samples)
                 .adapter(adapter)
                 .build()?;
@@ -142,8 +145,8 @@ fn run(command: Command) -> Result<(bool, Value), Box<dyn Error>> {
                 true,
                 json!({
                     "output": output,
-                    "width": size.width,
-                    "height": size.height,
+                    "width": shot.width,
+                    "height": shot.height,
                     "adapter": adapter.name,
                     "software": adapter.software,
                     "conformant": adapter.conformant,
@@ -152,18 +155,18 @@ fn run(command: Command) -> Result<(bool, Value), Box<dyn Error>> {
             )
         }
         Command::View(args) => view::run(&args)?,
-        Command::Inspect { scene, size } => {
-            let Opened { scene, camera, warnings, .. } = load(&scene, &size)?;
+        Command::Inspect { scene, shot } => {
+            let Opened { scene, camera, warnings, .. } = load(&scene, &shot)?;
             (true, serde_json::to_value(report(&scene, camera.as_ref(), warnings))?)
         }
-        Command::Pick { scene, x, y, size } => {
-            if x >= size.width || y >= size.height {
-                let Size { width, height } = size;
+        Command::Pick { scene, x, y, shot } => {
+            if x >= shot.width || y >= shot.height {
+                let Shot { width, height, .. } = shot;
                 return Err(format!("({x}, {y}) is outside a picture of {width}x{height}").into());
             }
-            let Opened { scene, camera, .. } = load(&scene, &size)?;
+            let Opened { scene, camera, .. } = load(&scene, &shot)?;
             let centre = |pixel, size| (pixel as f32 + 0.5) / size as f32;
-            let ray = camera.ray(centre(x, size.width), centre(y, size.height));
+            let ray = camera.ray(centre(x, shot.width), centre(y, shot.height));
             let hits = scene.raycast(&ray);
             let hits = hits.iter().map(|hit| {
                 json!({
@@ -256,11 +259,12 @@ fn report(scene: &Scene, camera: &dyn Camera, warnings: Vec<Warning>) -> SceneRe
     report
 }
 
-fn load(path: &Path, size: &Size) -> Result<Opened, Box<dyn Error>> {
-    if size.width == 0 || size.height == 0 {
+fn load(path: &Path, shot: &Shot) -> Result<Opened, Box<dyn Error>> {
+    if shot.width == 0 || shot.height == 0 {
         return Err("width and height must be at least 1".into());
     }
     let mut opened = open(path, &mut Vec::new())?;
-    opened.camera.set_aspect(size.width as f32 / size.height as f32);
+    opened.camera.set_aspect(shot.width as f32 / shot.height as f32);
+    opened.scene.animate(shot.time);
     Ok(opened)
 }

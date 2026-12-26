@@ -11,11 +11,11 @@ use glam::{EulerRot, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AlphaMode, AmbientLight, BasicMaterial, BoxGeometry, BufferGeometry, Camera, Color,
-    ConeGeometry, CylinderGeometry, DirectionalLight, Environment, Filter, Geometry, Light,
-    MapSlot, Material, Mesh, Object3D, ObjectKind, OrthographicCamera, PerspectiveCamera,
-    PlaneGeometry, PointLight, Scene, SphereGeometry, StandardMaterial, Texture, ToneMapping,
-    TorusGeometry, Transform, Wrap,
+    AlphaMode, AmbientLight, Animation, BasicMaterial, BoxGeometry, BufferGeometry, Camera,
+    Channel, Color, ConeGeometry, Curve, CurveError, CylinderGeometry, DirectionalLight,
+    Environment, Filter, Geometry, Light, MapSlot, Material, Mesh, Object3D, ObjectId, ObjectKind,
+    OrthographicCamera, PerspectiveCamera, PlaneGeometry, PointLight, Scene, SphereGeometry,
+    StandardMaterial, Texture, ToneMapping, TorusGeometry, Transform, Wrap,
 };
 
 /// The only format version there is so far.
@@ -169,9 +169,82 @@ pub struct ObjectSpec {
     /// children of this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Name of the model's animation to play, instead of the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play: Option<String>,
+    /// How the object moves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animation: Option<AnimationSpec>,
     /// Objects that move with this one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<ObjectSpec>,
+}
+
+/// How an object moves: when it is where. See [`Animation`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationSpec {
+    /// Seconds, in ascending order. The lists below have one value for each.
+    pub times: Vec<f32>,
+    /// Positions relative to the parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<Vec<[f32; 3]>>,
+    /// XYZ Euler angles in degrees.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<Vec<[f32; 3]>>,
+    /// Per-axis scales.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<Vec<[f32; 3]>>,
+    /// What happens between the times.
+    #[serde(default)]
+    pub interpolation: Interpolation,
+    /// When it starts, in seconds.
+    #[serde(default)]
+    pub start: f32,
+    /// Whether it starts again when it ends.
+    #[serde(default = "defaults::yes")]
+    pub repeat: bool,
+}
+
+/// What happens between the keys of an animation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Interpolation {
+    /// See [`Curve::linear`].
+    #[default]
+    Linear,
+    /// See [`Curve::smooth`].
+    Smooth,
+    /// See [`Curve::step`].
+    Step,
+}
+
+impl AnimationSpec {
+    /// The name and value of each list.
+    fn lists(&self) -> impl Iterator<Item = (&'static str, &Vec<[f32; 3]>)> {
+        [("position", &self.position), ("rotation", &self.rotation), ("scale", &self.scale)]
+            .into_iter()
+            .filter_map(|(name, list)| Some((name, list.as_ref()?)))
+    }
+
+    fn build(&self, name: &str, object: ObjectId) -> Result<Animation, CurveError> {
+        let mut animation = Animation::new(name).start(self.start).repeat(self.repeat);
+        for (property, list) in self.lists() {
+            let keys = self.times.iter().copied().zip(list.iter().copied().map(Vec3::from));
+            let curve = match self.interpolation {
+                Interpolation::Linear => Curve::linear(keys),
+                Interpolation::Smooth => Curve::smooth(keys),
+                Interpolation::Step => Curve::step(keys),
+            }?;
+            let channel = match property {
+                "position" => Channel::Position(curve),
+                "rotation" => Channel::Angles(curve),
+                _ => Channel::Scale(curve),
+            };
+            animation = animation.with(object, channel);
+        }
+        Ok(animation)
+    }
 }
 
 /// A shape and its surface.
@@ -590,8 +663,57 @@ impl Checker<'_> {
                 self.problems.push(Problem { path: format!("{path}.model"), message });
             }
         }
+        if let Some(play) = &object.play {
+            let field = format!("{path}.play");
+            match object.model.as_ref().map(|model| self.files.models.get(model)) {
+                None => self.problems.push(Problem {
+                    path: field,
+                    message: "needs a model, whose animation it names".to_owned(),
+                }),
+                Some(Some(Ok(model))) if !model.animations.iter().any(|a| a.name == *play) => {
+                    let names: Vec<_> = model.animations.iter().map(|a| &a.name).collect();
+                    let message = format!("must be one of {names:?}, got {play:?}");
+                    self.problems.push(Problem { path: field, message });
+                }
+                Some(_) => {}
+            }
+        }
+        if let Some(animation) = &object.animation {
+            self.animation(&format!("{path}.animation"), animation);
+            self.require(
+                object.look_at.is_none() || animation.rotation.is_none(),
+                path,
+                "animation.rotation",
+                "omitted when look_at is given",
+                &animation.rotation,
+            );
+        }
         for (i, child) in object.children.iter().enumerate() {
             self.object(&format!("{path}.children[{i}]"), child);
+        }
+    }
+
+    fn animation(&mut self, path: &str, animation: &AnimationSpec) {
+        let times = &animation.times;
+        self.require(!times.is_empty(), path, "times", "at least one time", times);
+        for (i, &time) in times.iter().enumerate() {
+            self.not_negative(path, &format!("times[{i}]"), time);
+            if let Some(&before) = i.checked_sub(1).and_then(|i| times.get(i)) {
+                let expected = format!("at least {before}, the time before it");
+                self.require(time >= before, path, &format!("times[{i}]"), &expected, time);
+            }
+        }
+        self.require(animation.start.is_finite(), path, "start", "finite", animation.start);
+        if animation.lists().next().is_none() {
+            let message = "must have position, rotation or scale".to_owned();
+            self.problems.push(Problem { path: path.to_owned(), message });
+        }
+        for (name, list) in animation.lists() {
+            let expected = format!("{} values, one for each time", times.len());
+            self.require(list.len() == times.len(), path, name, &expected, list.len());
+            for (i, &value) in list.iter().enumerate() {
+                self.finite(path, &format!("{name}[{i}]"), value);
+            }
         }
     }
 
@@ -788,7 +910,15 @@ impl SceneFile {
                 None => scene.add(object),
             };
             if let Some(Ok(model)) = spec.model.as_ref().map(|path| &files.models[path]) {
-                scene.copy_below(id, model);
+                let mut model = model.clone();
+                if let Some(name) = &spec.play {
+                    model.play(name).expect("names were checked");
+                }
+                scene.copy_below(id, &model);
+            }
+            if let Some(animation) = &spec.animation {
+                let animation = animation.build(&spec.name, id);
+                scene.animations.push(animation.expect("animations were checked"));
             }
             pending.extend(spec.children.iter().rev().map(|child| (child, Some(id))));
         }
@@ -1000,7 +1130,12 @@ mod tests {
 
         fn model(&mut self, path: &str) -> Result<Scene, String> {
             let mut scene = Scene::new();
-            scene.add(Object3D { name: "beak".to_owned(), ..Object3D::group() });
+            let beak = scene.add(Object3D { name: "beak".to_owned(), ..Object3D::group() });
+            for (name, to) in [("swim", Vec3::Z), ("dive", Vec3::NEG_Y)] {
+                let there = Channel::Position(Curve::linear([(0.0, to)]).unwrap());
+                scene.animations.push(Animation::new(name).with(beak, there));
+            }
+            scene.animations[1].weight = 0.0;
             if path == "duck.glb" { Ok(scene) } else { Err("no".to_owned()) }
         }
     }
@@ -1131,6 +1266,56 @@ mod tests {
         };
         let paths: Vec<_> = problems.iter().map(|p| p.path.as_str()).collect();
         assert_eq!(paths, ["objects[0].model", "objects[1].model"]);
+    }
+
+    #[test]
+    fn objects_and_models_can_move() {
+        let mut loader = TestLoader(Texture::new(1, 1, vec![[0; 4]]).unwrap());
+        let file = with_objects(
+            r#"[{"name": "lift", "position": [9, 9, 9], "animation": {
+                    "times": [0, 2, 4], "position": [[0, 0, 0], [0, 2, 0], [0, 0, 0]],
+                    "rotation": [[0, 0, 0], [0, 180, 0], [0, 360, 0]], "start": 1}},
+                {"name": "duck", "model": "duck.glb", "play": "dive"}]"#,
+        );
+        assert_eq!(file.problems(), []);
+        let (mut scene, _) = file.build_with(&mut loader).unwrap();
+        scene.animate(2.0);
+        let lift = scene[scene.find("lift").unwrap()].transform;
+        assert_eq!((lift.position, lift.scale), (Vec3::Y, Vec3::ONE));
+        assert!((lift.rotation * Vec3::X).abs_diff_eq(Vec3::NEG_Z, 1e-5));
+        assert_eq!(scene[scene.find("beak").unwrap()].transform.position, Vec3::NEG_Y);
+        let playing = scene.animations.iter().map(|a| (a.name.as_str(), a.weight > 0.0));
+        assert!(playing.eq([("lift", true), ("swim", false), ("dive", true)]));
+    }
+
+    #[test]
+    fn animation_problems_are_reported_with_their_paths() {
+        let file = with_objects(
+            r#"[{"animation": {"times": []}},
+                {"animation": {"times": [1, 0.5, -1], "scale": [[1, 1, 1]]}},
+                {"look_at": [0, 0, 1], "animation": {"times": [0], "rotation": [[0, 0, 0]]}},
+                {"play": "swim"}, {"model": "duck.glb", "play": "fly"}]"#,
+        );
+        let mut loader = TestLoader(Texture::new(1, 1, vec![[0; 4]]).unwrap());
+        let Err(SceneFileError::Invalid(problems)) = file.build_with(&mut loader) else {
+            panic!("must fail")
+        };
+        let paths: Vec<_> = problems.iter().map(|p| p.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "objects[0].animation.times",
+                "objects[0].animation",
+                "objects[1].animation.times[1]",
+                "objects[1].animation.times[2]",
+                "objects[1].animation.times[2]",
+                "objects[1].animation.scale",
+                "objects[2].animation.rotation",
+                "objects[3].play",
+                "objects[4].play",
+            ]
+        );
+        assert_eq!(problems[8].message, r#"must be one of ["swim", "dive"], got "fly""#);
     }
 
     #[test]

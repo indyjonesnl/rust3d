@@ -4,12 +4,14 @@
 //! asks: what is in the scene, where did it end up in the world, where is it on
 //! screen, and is there an obvious reason it cannot be seen?
 
+use std::collections::HashSet;
+
 use glam::{Mat4, Vec3, Vec4};
 use serde::Serialize;
 
 use crate::{
-    Aabb, Camera, Color, Filter, Light, MapSlot, Material, ObjectKind, Scene, Texture, ToneMapping,
-    Wrap,
+    Aabb, Animation, Camera, Color, Filter, Light, MapSlot, Material, ObjectKind, Scene, Texture,
+    ToneMapping, Wrap,
 };
 
 /// A scene as seen by one camera. Serialises to JSON.
@@ -27,6 +29,9 @@ pub struct SceneReport {
     pub bounds: Option<BoundsReport>,
     /// The viewpoint.
     pub camera: CameraReport,
+    /// How objects move.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub animations: Vec<AnimationReport>,
     /// Every object, parents before children.
     pub objects: Vec<ObjectReport>,
     /// Likely mistakes.
@@ -38,6 +43,40 @@ pub struct SceneReport {
 pub struct EnvironmentReport {
     /// Brightness multiplier.
     pub intensity: f32,
+}
+
+/// An animation. The rest of the report shows objects as they are at one moment.
+#[derive(Clone, Debug, Serialize)]
+pub struct AnimationReport {
+    /// Its name.
+    pub name: String,
+    /// Whether it affects the scene: whether its weight is more than 0.
+    pub playing: bool,
+    /// Length in seconds.
+    pub duration: f32,
+    /// When it starts, in seconds.
+    pub start: f32,
+    /// Whether it starts again when it ends.
+    pub repeat: bool,
+    /// Paths of the objects that it moves.
+    pub objects: Vec<String>,
+}
+
+impl AnimationReport {
+    fn new(animation: &Animation, scene: &Scene) -> Self {
+        let mut objects: Vec<_> = animation.tracks.iter().map(|track| track.object).collect();
+        // Tracks of one object need not be together.
+        let mut seen = HashSet::new();
+        objects.retain(|&id| seen.insert(id));
+        Self {
+            name: animation.name.clone(),
+            playing: animation.weight > 0.0,
+            duration: animation.duration(),
+            start: animation.start,
+            repeat: animation.repeat,
+            objects: objects.into_iter().filter_map(|id| scene.path(id)).collect(),
+        }
+    }
 }
 
 /// Totals over the whole scene.
@@ -225,6 +264,7 @@ impl SceneReport {
                 position: eye.position.to_array(),
                 forward: (eye.rotation * Vec3::NEG_Z).to_array(),
             },
+            animations: scene.animations.iter().map(|a| AnimationReport::new(a, scene)).collect(),
             objects: Vec::with_capacity(scene.len()),
             warnings: Vec::new(),
         };

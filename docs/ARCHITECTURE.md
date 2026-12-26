@@ -39,6 +39,10 @@ world matrix; matrices are computed on the way, so nothing can be stale and ther
 Materials are small values stored in each mesh. `Texture` is a shared handle like `Geometry`; see
 [ADR 7](decisions/0007-textures.md).
 
+`Scene::animations` holds movements: for each object, curves for position, rotation or scale. `Scene::animate(time)` sets the
+transforms to what they are at that time. It depends on nothing else, so any moment can be drawn or tested directly; see
+[ADR 12](decisions/0012-animation-as-a-function-of-time.md).
+
 Conventions are those of three.js: right-handed, +Y up, cameras and directional lights
 face local -Z, counter-clockwise front faces, XYZ Euler angles. Colours are written in
 sRGB and stored linear. Light intensities have three.js's meaning.

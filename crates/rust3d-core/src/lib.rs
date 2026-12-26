@@ -8,6 +8,7 @@
 //! their local -Z, front faces wind counter-clockwise, distances are metres and
 //! light intensities match three.js values.
 
+mod animation;
 mod camera;
 mod color;
 mod environment;
@@ -24,6 +25,7 @@ pub mod scene_file;
 mod texture;
 mod transform;
 
+pub use animation::{Animation, Channel, Curve, CurveError, CurveValue, Track};
 pub use camera::{Camera, OrthographicCamera, PerspectiveCamera};
 pub use color::{Color, ParseColorError};
 pub use environment::{Environment, ToneMapping};

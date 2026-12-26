@@ -1,8 +1,13 @@
-use std::ops::{Index, IndexMut};
+use std::{
+    collections::HashMap,
+    ops::{Index, IndexMut},
+};
 
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
-use crate::{Aabb, Color, Environment, Geometry, Light, Material, ToneMapping, Transform};
+use crate::{
+    Aabb, Animation, Color, Environment, Geometry, Light, Material, ToneMapping, Transform,
+};
 
 /// A shape with a surface.
 #[derive(Clone, Debug)]
@@ -211,6 +216,8 @@ pub struct Scene {
     pub environment: Option<Environment>,
     /// How brightness beyond white is shown.
     pub tone_mapping: ToneMapping,
+    /// How objects move. Takes effect with [`animate`](Self::animate).
+    pub animations: Vec<Animation>,
     slots: Vec<Slot>,
     free: Vec<u32>,
     roots: Vec<ObjectId>,
@@ -254,7 +261,7 @@ impl Scene {
     }
 
     /// Copies every object of another scene, such as a loaded model, below a new
-    /// group and returns that. Vertices and textures are shared, not copied.
+    /// group and returns that. Its animations are added too. Vertices and textures are shared, not copied.
     pub fn add_scene(&mut self, other: &Self) -> ObjectId {
         let group = self.add(Object3D::group());
         self.copy_below(group, other);
@@ -264,11 +271,24 @@ impl Scene {
     /// Copies every object of another scene below `parent`, which must exist.
     pub(crate) fn copy_below(&mut self, parent: ObjectId, other: &Self) {
         let mut path = vec![parent];
+        let mut copies = HashMap::new();
         for visit in other.traverse() {
             path.truncate(visit.depth + 1);
             let copy = self.add_child(path[visit.depth], visit.object.clone());
-            path.push(copy.expect("parents are copied first"));
+            let copy = copy.expect("parents are copied first");
+            copies.insert(visit.id, copy);
+            path.push(copy);
         }
+        self.animations.extend(other.animations.iter().cloned().map(|mut animation| {
+            animation.tracks.retain_mut(|track| match copies.get(&track.object) {
+                Some(&copy) => {
+                    track.object = copy;
+                    true
+                }
+                None => false,
+            });
+            animation
+        }));
     }
 
     /// Moves an object below another, or to the top level with `None`. Its local

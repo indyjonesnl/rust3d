@@ -20,8 +20,9 @@ progress. Public on GitHub; no crates published.
 - **Rendering**: offscreen and in windows, 4x multisampling, choice of driver, PNG, image comparison
 - **For agents**: JSON scenes, validation, reports, the `rust3d` command
 - **Snapshots**: `rust3d::snapshot` gives Rust programs what `render` and `inspect` give scene files; see [agents.md](agents.md)
-- **Gallery**: `rust3d gallery` draws all scenes, compares them with approved pictures and writes a page; seven example scenes
+- **Gallery**: `rust3d gallery` draws all scenes, compares them with approved pictures and writes a page; eight example scenes
 - **Picking**: `Camera::ray` and `Scene::raycast`, clicks and taps in windows and browsers, and `rust3d pick` for a pixel
+- **Animation**: position, rotation and scale over time, blended by weight; from Rust, JSON and glTF. `--time` shows any moment
 - **Looking around**: `OrbitControls`, mouse input, and `rust3d view`, which follows changes to a scene file, its images and its models
 
 Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
@@ -32,8 +33,9 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 | --- | --- |
 | All tests, with all features | lavapipe, VROOOM `cf2c4ab`, NVIDIA RTX 5070, Intel integrated; Linux x86-64 |
 | Picking | Rays through every pixel of two pictures hit the mesh that was drawn there, but for at most 8 pixels on edges |
+| Animation | Curves against polynomials and hand-computed positions. Khronos' InterpolationTest, BoxAnimated and CesiumMilkTruck looked at by eye at several times |
 | Pictures looked at by eye | All scenes in `examples/scenes`; `lighting`, `procedural_geometry`, `headless` |
-| glTF | 35 of Khronos' sample models, looked at by eye; all of their test cards pass for what is supported. They are not in this repository. 28,000 randomly damaged ones caused no panic |
+| glTF | 35 of Khronos' sample models, looked at by eye; all of their test cards pass for what is supported. They are not in this repository. 40,000 randomly damaged ones, half of them animated, caused no panic |
 | `rotating_cube` | X11 (through Xwayland): two screenshots show it turning. Wayland: ran without errors, picture not captured |
 | `rust3d view` | Virtual X11 display with a simulated mouse: turning, zooming, reloading, and surviving a broken file. CI opens a window for 5 frames |
 | GitHub Actions | Passes; the pictures drawn there match the approved ones exactly |
@@ -55,6 +57,8 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 - The shadow map covers all opaque meshes, so shadows are coarse in scenes with a very large floor.
 - Every object is drawn, even out of view, with one draw call each.
 - Raycasting looks at every triangle of each mesh whose box the ray touches, which is slow for very detailed models.
+- Shadows are fitted to the scene in every frame, so their edges can shimmer when something moves at its border.
+- glTF files with `KHR_animation_pointer` channels without a node are refused, because the `gltf` crate cannot read them.
 - Wireframe lines are one pixel wide.
 - `out-of-view` uses bounding boxes, so an object just outside a corner may go unreported.
 
@@ -75,7 +79,7 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 
 ## Next tasks
 
-1. **Animation**, first of transforms, then skins; glTF files have both.
+1. **Skins**, so that glTF characters move: their joints already do.
 2. **Vertex colours and spotlights**, the most common things that glTF import still leaves out.
 3. **Environments from `.hdr` files**, and showing them as the background.
 4. **Browsers, continued**: iPhones, Safari, other systems.

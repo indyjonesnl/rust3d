@@ -1,6 +1,8 @@
 //! Shows a scene from `examples/scenes`, built into the program, to look around in.
 //!
-//!     cargo run --example scenes -- castle
+//!     cargo run --example scenes -- fair
+//!
+//! `fair&time=3` shows the scene as it is after 3 seconds, without moving.
 //!
 //! Also runs in a browser: `scripts/web.sh scenes` makes a page with all of them.
 //! There, programs cannot read files, so this also shows how to give scene files
@@ -24,6 +26,7 @@ macro_rules! files {
 const FILES: &[(&str, &[u8])] = files![
     "castle.json",
     "city.json",
+    "fair.json",
     "materials.json",
     "models.json",
     "models/rocket.glb",
@@ -55,13 +58,17 @@ impl Loader for BuiltIn {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let name = wanted().unwrap_or_else(|| "castle".to_owned());
+    let wanted = wanted().unwrap_or_else(|| "castle".to_owned());
+    let (name, time) = match wanted.split_once("&time=") {
+        Some((name, time)) => (name, Some(time.parse::<f32>()?)),
+        None => (wanted.as_str(), None),
+    };
     let file = SceneFile::parse(str::from_utf8(find(&format!("{name}.json"))?)?)?;
     let (scene, camera) = file.build_with(&mut BuiltIn)?;
     let mut controls = OrbitControls::new(file.camera.look_at());
     let mut fitted = false;
     let mut selected: Option<(ObjectId, Material)> = None;
-    rust3d::window::run(&name, scene, camera, move |scene, camera, frame| {
+    rust3d::window::run(name, scene, camera, move |scene, camera, frame| {
         // The scenes are made for wide pictures. Step back on upright phones.
         if !std::mem::replace(&mut fitted, true) {
             let projection = camera.projection_matrix();
@@ -69,6 +76,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             controls.zoom(camera, (1.0 / aspect).max(1.0));
         }
         frame.input.orbit(&mut controls, camera);
+        scene.animate(time.unwrap_or(frame.time));
 
         // A click makes an object glow and shows its name.
         if let Some(at) = frame.input.click {

@@ -59,11 +59,12 @@ pub mod prelude {
     pub use rust3d_assets::Gltf;
     pub use rust3d_assets::Image;
     pub use rust3d_core::{
-        AlphaMode, AmbientLight, BasicMaterial, BoxGeometry, BufferGeometry, Camera, Color,
-        ConeGeometry, CylinderGeometry, DirectionalLight, Environment, Filter, Geometry, Hit,
-        IntoObject, Mesh, Object3D, ObjectId, OrbitControls, OrthographicCamera, PerspectiveCamera,
-        PlaneGeometry, PointLight, Ray, Scene, SphereGeometry, StandardMaterial, Texture,
-        ToneMapping, TorusGeometry, Transform, Wrap, math::Vec3,
+        AlphaMode, AmbientLight, Animation, BasicMaterial, BoxGeometry, BufferGeometry, Camera,
+        Channel, Color, ConeGeometry, Curve, CylinderGeometry, DirectionalLight, Environment,
+        Filter, Geometry, Hit, IntoObject, Mesh, Object3D, ObjectId, OrbitControls,
+        OrthographicCamera, PerspectiveCamera, PlaneGeometry, PointLight, Ray, Scene,
+        SphereGeometry, StandardMaterial, Texture, ToneMapping, TorusGeometry, Transform, Wrap,
+        math::Vec3,
     };
     pub use rust3d_render::{AdapterPreference, Renderer};
 }
@@ -85,6 +86,9 @@ pub enum Error {
     /// Vertex data was rejected.
     #[error(transparent)]
     Geometry(#[from] rust3d_core::GeometryError),
+    /// The keys of an animation were rejected.
+    #[error(transparent)]
+    Curve(#[from] rust3d_core::CurveError),
     /// Pixels do not form a texture.
     #[error(transparent)]
     Texture(#[from] rust3d_core::TextureError),

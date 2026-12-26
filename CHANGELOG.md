@@ -34,3 +34,6 @@ reflect, and tone mapping (`Scene::tone_mapping`). Models shown by themselves no
 
 Then: picking. `Camera::ray`, `Scene::raycast` and `Scene::path`; `Input::pointer` and `Input::click`, also for
 taps; `rust3d pick`. The scenes page shows the name of what is tapped.
+
+Then: animation of position, rotation and scale. `Scene::animations`, `Scene::animate` and `Scene::play`, `Curve`,
+`animation` and `play` in JSON, animations from glTF, and `--time` for `render`, `inspect`, `pick` and `gallery`.

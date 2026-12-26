@@ -103,6 +103,7 @@ impl Viewer {
                 Err(error) => eprintln!("error: {error}"),
             }
         }
+        scene.animate(frame.time);
         frame.input.orbit(&mut self.controls, camera);
         if let Some(at) = frame.input.click {
             let hits = scene.raycast(&camera.ray(at.x, at.y));

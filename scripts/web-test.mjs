@@ -102,7 +102,7 @@ try {
     // Enough width for the links to fit on one line.
     await size(width, height);
     await call("Page.navigate", { url: "about:blank" });
-    await call("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/#${path.parse(scene).name}` });
+    await call("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/#${path.parse(scene).name}&time=0` });
     await sleep(500);
     await size(width, height + (await evaluate('document.querySelector("header").offsetHeight')));
     const actual = path.join(out, scene);
@@ -111,6 +111,18 @@ try {
     const tolerance = ["--threshold", "8", "--max-fraction", "0.003"];
     const diff = spawnSync(rust3d, ["diff", ...tolerance, expected, actual], { encoding: "utf8" });
     check(scene, diff.status === 0, diff.stdout.replace(/\s+/g, " ") + diff.stderr);
+
+    if (scene === "fair.png") {
+      await call("Page.navigate", { url: "about:blank" });
+      await call("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/#fair` });
+      const frames = new Set();
+      for (let i = 0; i < 40 && frames.size < 4; i++) {
+        await sleep(250);
+        const { data } = await call("Page.captureScreenshot");
+        if (data.length > 20000) frames.add(data);
+      }
+      check("the fair moves", frames.size === 4, `${frames.size} different pictures`);
+    }
 
     if (scene === scenes[0]) {
       const touch = (type, ...points) =>

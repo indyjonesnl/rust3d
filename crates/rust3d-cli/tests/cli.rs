@@ -254,6 +254,26 @@ fn a_missing_file_is_a_readable_error() {
 }
 
 #[test]
+fn scenes_can_be_seen_at_any_time() {
+    let fair = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/scenes/fair.json");
+    let report = |time| json(&rust3d(&["inspect", fair, "--time", time]));
+    let height = |report: &Value| {
+        let objects = report["objects"].as_array().unwrap();
+        let gondola = objects.iter().find(|o| o["path"] == "ferris wheel/wheel/gondola 1").unwrap();
+        gondola["world_position"][1].as_f64().unwrap()
+    };
+    // The wheel has a radius of 2.3 around a height of 3.15 and turns once in 24 seconds.
+    let start = report("0");
+    assert!((height(&start) - 3.15).abs() < 1e-3);
+    assert!((height(&report("6")) - 5.45).abs() < 1e-3);
+    assert!((height(&report("42")) - 0.85).abs() < 1e-3);
+    let wheel = start["animations"].as_array().unwrap().iter().find(|a| a["name"] == "wheel");
+    let wheel = wheel.unwrap();
+    assert_eq!((wheel["duration"].as_f64(), &wheel["playing"]), (Some(24.0), &Value::Bool(true)));
+    assert_eq!(wheel["objects"], serde_json::json!(["ferris wheel/wheel"]));
+}
+
+#[test]
 fn pick_names_what_is_at_a_pixel() {
     let report = json(&rust3d(&["inspect", SCENE]));
     let hits = |x: u32, y: u32| {

@@ -28,9 +28,11 @@
 <output id="selected" hidden></output>
 <script type="module">
   import start from "./app.js";
-  const scenes = ["castle", "city", "materials", "models", "shapes", "table", "textures"];
-  if (!scenes.includes(location.hash.slice(1))) history.replaceState(null, "", "#" + scenes[0]);
-  const current = location.hash.slice(1);
+  const scenes = ["castle", "city", "fair", "materials", "models", "shapes", "table", "textures"];
+  // "#fair&time=3" shows how it is after 3 seconds, without moving.
+  const wanted = () => location.hash.slice(1).split("&")[0];
+  if (!scenes.includes(wanted())) history.replaceState(null, "", "#" + scenes[0]);
+  const current = wanted();
   for (const scene of scenes) {
     const link = Object.assign(document.createElement("a"), { href: "#" + scene, textContent: scene });
     if (scene === current) link.setAttribute("aria-current", "page");
