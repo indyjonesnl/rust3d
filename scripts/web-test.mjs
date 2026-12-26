@@ -131,12 +131,18 @@ try {
 } catch (error) {
   check("the page works", false, error.message);
 } finally {
-  socket.close();
   chrome.removeAllListeners("exit");
   const stopped = new Promise((done) => chrome.on("exit", done));
+  session = undefined;
+  call("Browser.close").catch(() => {});
+  await Promise.race([stopped, sleep(5000)]);
   chrome.kill();
-  await stopped;
-  rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+  try {
+    rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch (error) {
+    // Its helpers may still be writing. That says nothing about the pictures.
+    console.log("left behind:", error.message);
+  }
   server.close();
 }
 process.exit(failed ? 1 : 0);
