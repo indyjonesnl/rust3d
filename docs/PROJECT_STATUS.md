@@ -1,7 +1,7 @@
 # Project status
 
 Last updated: 2026-12-25. Milestone 0.1 of the [roadmap](ROADMAP.md) is complete, 0.2 is in
-progress. Not published anywhere.
+progress. Hosted in a private GitHub repository; no crates published.
 
 ## Implemented
 
@@ -23,11 +23,12 @@ Experimental: windows, and rendering on VROOOM.
 | All tests, with all features | lavapipe, VROOOM `cf2c4ab`, NVIDIA RTX 5070, Intel integrated; Linux x86-64 |
 | Pictures looked at by eye | All scenes in `examples/scenes`; `lighting`, `procedural_geometry`, `headless` |
 | `rotating_cube` | X11 (through Xwayland): two screenshots show it turning. Wayland: ran without errors, picture not captured |
+| GitHub Actions | Passes; the pictures drawn there match the approved ones exactly |
 | No GPU at all | `scripts/ci.sh` in a clean Ubuntu 24.04 container without `/dev/dri` |
 | That CI notices mistakes | Mirroring shadow lookups in the shader made `scripts/ci.sh` fail on all five scenes |
 | Minimum Rust version | `cargo +1.98 check` |
 
-**Not tested**: Windows, macOS, browsers, aarch64, resizing a window by hand, the GitHub workflow (only the script it calls).
+**Not tested**: Windows, macOS, browsers, aarch64, resizing a window by hand.
 
 ## Known issues
 
@@ -58,4 +59,4 @@ Experimental: windows, and rendering on VROOOM.
 4. **Browser build**, so that the gallery can be interactive.
 5. **Raycasting**: belongs in core and needs no GPU.
 
-Before publishing: run the workflow once, test Windows and macOS, add contact addresses.
+Before publishing: test Windows and macOS, add contact addresses.
