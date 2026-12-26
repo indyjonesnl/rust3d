@@ -21,7 +21,7 @@
 | `rust3d-core` | Scene graph, geometry, materials, lights, cameras, orbit arithmetic, colours. With `json`: scene files and reports | Know about GPUs, windows or files |
 | `rust3d-assets` | Images: PNG, JPEG, comparison. With `gltf`: models. With `json`: loading what scene files mention | Draw |
 | `rust3d-render` | Selecting a driver, drawing a `Scene` with a `Camera`, reading pixels | Change the scene |
-| `rust3d` | What applications depend on: re-exports, `Error`, `window::run` | Contain logic of its own beyond the window loop |
+| `rust3d` | What applications depend on: re-exports, `Error`, `window::run`, `snapshot` | Contain logic of its own beyond combining the others |
 | `rust3d-cli` | The `rust3d` command | Do anything the libraries cannot |
 
 Geometry, materials and cameras are modules, not crates: nobody needs one without the

@@ -28,7 +28,8 @@
 //! # Features
 //!
 //! - `window`: `window::run`, which shows a scene in a window.
-//! - `json`: scene files and reports, in [`core`].
+//! - `json`: scene files and reports, in [`core`], and `snapshot`, which writes a
+//!   picture and a report of any scene.
 //! - `gltf`: glTF models, in [`assets`].
 
 /// Compiles the examples in the README.
@@ -36,12 +37,21 @@
 #[doc = include_str!("../../../README.md")]
 struct Readme;
 
+/// Compiles the examples in the guide for agents.
+#[cfg(all(doctest, feature = "json"))]
+#[doc = include_str!("../../../docs/agents.md")]
+struct AgentGuide;
+
+#[cfg(feature = "json")]
+mod snapshot;
 #[cfg(feature = "window")]
 pub mod window;
 
 pub use rust3d_assets as assets;
 pub use rust3d_core as core;
 pub use rust3d_render as render;
+#[cfg(feature = "json")]
+pub use snapshot::{SnapshotError, snapshot};
 
 /// Everything a typical program needs.
 pub mod prelude {
@@ -88,6 +98,10 @@ pub enum Error {
     #[cfg(feature = "json")]
     #[error(transparent)]
     SceneFile(#[from] rust3d_core::scene_file::SceneFileError),
+    /// A snapshot could not be written.
+    #[cfg(feature = "json")]
+    #[error(transparent)]
+    Snapshot(#[from] SnapshotError),
     /// No window could be opened.
     #[cfg(feature = "window")]
     #[error("cannot open a window: {0}")]

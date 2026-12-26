@@ -22,3 +22,6 @@ mirrored textures, `Scene::add_scene` and `Scene::bounds`. `Image` moved to `rus
 `Image::load` reads PNG and JPEG and replaces `load_png`. `SceneFile::build_with` takes a
 `Loader`. In reports, `maps` replaces `color_map`. Fixed: a crash with NVIDIA's driver when
 several threads created renderers at once.
+
+Then: `rust3d::snapshot`, which writes a picture and a report of a scene made by a program, and
+a guide for AI agents.

@@ -7,7 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-rust3d = { workspace = true, features = ["window"] }
+rust3d = { workspace = true, features = ["json", "window"] }
 
 [[example]]
 name = "rotating_cube"
@@ -24,6 +24,10 @@ path = "lighting.rs"
 [[example]]
 name = "procedural_geometry"
 path = "procedural_geometry.rs"
+
+[[example]]
+name = "snapshot"
+path = "snapshot.rs"
 
 [lints.rust]
 unsafe_code = "forbid"

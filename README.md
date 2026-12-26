@@ -69,9 +69,14 @@ Only Linux on x86-64 has been tested so far.
 | `cargo run --example rotating_cube` | A cube turning in a window |
 | `cargo run --example headless -- out` | The same cube, written to PNGs |
 | `cargo run --example lighting` | Materials and lights |
+| `cargo run --example snapshot -- out` | A staircase made by code, with a picture and a description of it |
 | `cargo run --example procedural_geometry` | Terrain from a function, with transparent water |
 
 ## For AI agents and scripts
+
+Programs can write a picture of any scene together with a JSON description of what is in it and
+where it is on screen: `rust3d::snapshot(&mut renderer, &scene, &camera, "out/front")`, with the
+`json` feature. The [guide for agents](docs/agents.md) tells how to work with this.
 
 Scenes can also be JSON, and the `rust3d` program closes the loop of making a
 scene, looking at it and improving it. It prints JSON and needs no display:
@@ -112,6 +117,9 @@ objects out of view or missing lights. The format is described in
 
 ## Rendering without a GPU
 
+Two different things: rendering **without a window** or display server always works. Rendering **without
+a GPU** also needs a software Vulkan driver, which containers usually do not have until you install one.
+
 If a software Vulkan driver is all there is, it is used automatically. Set
 `RUST3D_ADAPTER=software` to use one even if there is a GPU. Tested with
 Mesa's lavapipe and with [VROOOM](https://github.com/google/vrooom), Google's
@@ -134,6 +142,7 @@ view, and metals look dark because there is nothing to reflect. For glTF, see wh
 
 ## Documentation
 
+- [Guide for AI agents](docs/agents.md)
 - [Architecture](docs/ARCHITECTURE.md) and [decisions](docs/decisions/)
 - [Research](docs/RESEARCH.md): how rust3d relates to three.js, Bevy, three-d, threers, three-rs and others
 - [Development](docs/development/README.md) and [contributing](CONTRIBUTING.md)

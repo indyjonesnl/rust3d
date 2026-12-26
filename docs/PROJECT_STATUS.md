@@ -16,6 +16,7 @@ progress. Public on GitHub; no crates published.
 - **Shadows**: from one directional light, fitted to the scene
 - **Rendering**: offscreen and in windows, 4x multisampling, choice of driver, PNG, image comparison
 - **For agents**: JSON scenes, validation, reports, the `rust3d` command
+- **Snapshots**: `rust3d::snapshot` gives Rust programs what `render` and `inspect` give scene files; see [agents.md](agents.md)
 - **Gallery**: `rust3d gallery` draws all scenes, compares them with approved pictures and writes a page; seven example scenes
 - **Looking around**: `OrbitControls`, mouse input, and `rust3d view`, which follows changes to a scene file, its images and its models
 
