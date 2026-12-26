@@ -47,11 +47,15 @@
   };
   const tell = async (text) => {
     const adapter = await navigator.gpu?.requestAdapter().catch(() => null);
+    const webgl2 = ability("webgl2");
     const details = [
       text,
       "",
+      ...(/disabled/i.test(webgl2)
+        ? ["3D graphics are switched off in this browser. Close it completely and try again, look for WebGL in its settings, or use another browser.", ""]
+        : []),
       "WebGPU: " + (adapter ? "yes" : navigator.gpu ? "yes, but not on this device" : "no"),
-      "WebGL 2: " + ability("webgl2"),
+      "WebGL 2: " + webgl2,
       "WebGL 1: " + ability("webgl"),
       "Browser: " + navigator.userAgent,
     ];

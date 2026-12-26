@@ -28,6 +28,16 @@ CI publishes the same page at <https://indyjonesnl.github.io/rust3d/> after ever
 
 On touch screens one finger turns, and two fingers move and zoom.
 
+## When a browser says WebGL is disabled
+
+Then no page can draw in 3D there, and rust3d cannot change that. In Firefox's source there are three causes:
+
+- the `webgl.disabled` setting. Privacy versions such as IronFox switch WebGL off themselves and have a switch for it;
+- its graphics process stopped or kept crashing. Restarting Firefox starts it again;
+- the graphics driver is on Firefox's blocklist.
+
+`about:support` tells which, under Graphics. The scenes page shows what the browser reports.
+
 ## Tested
 
 **In CI, on every push**: `scripts/web-test.mjs` opens the scenes page in Chrome with WebGL on the CPU and compares
