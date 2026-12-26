@@ -113,8 +113,13 @@ pub(crate) async fn select(
         _ => preference,
     };
     for conformant_only in [true, false] {
-        let instance = instance(conformant_only);
-        let surface = create_surface(&instance)?;
+        let instance = usable_instance(conformant_only).await;
+        let surface = match create_surface(&instance) {
+            Ok(surface) => surface,
+            // Browsers without WebGL fail here already.
+            Err(_) if cfg!(target_family = "wasm") => continue,
+            Err(error) => return Err(error),
+        };
         if let Some(adapter) = find(&instance, surface.as_ref(), preference).await {
             let info = AdapterInfo::new(&adapter.get_info(), conformant_only);
             if !conformant_only {
@@ -132,14 +137,28 @@ pub(crate) async fn select(
 
 /// wgpu hides non-conformant Vulkan drivers unless it is told not to.
 fn instance(conformant_only: bool) -> wgpu::Instance {
+    // Drivers are loaded here, which with NVIDIA's crashes if two threads do it.
+    static LOADING: Mutex<()> = Mutex::new(());
+    let _guard = LOADING.lock().unwrap_or_else(PoisonError::into_inner);
+    wgpu::Instance::new(descriptor(conformant_only))
+}
+
+/// An instance for drawing. Many browsers, mostly on phones, have only WebGL, or
+/// have WebGPU without being able to use it. That takes time to find out.
+async fn usable_instance(conformant_only: bool) -> wgpu::Instance {
+    if cfg!(target_family = "wasm") {
+        wgpu::util::new_instance_with_webgpu_detection(descriptor(conformant_only)).await
+    } else {
+        instance(conformant_only)
+    }
+}
+
+fn descriptor(conformant_only: bool) -> wgpu::InstanceDescriptor {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
     descriptor
         .flags
         .set(wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER, !conformant_only);
-    // Drivers are loaded here, which with NVIDIA's crashes if two threads do it.
-    static LOADING: Mutex<()> = Mutex::new(());
-    let _guard = LOADING.lock().unwrap_or_else(PoisonError::into_inner);
-    wgpu::Instance::new(descriptor)
+    descriptor
 }
 
 async fn find(

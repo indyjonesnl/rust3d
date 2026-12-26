@@ -32,7 +32,7 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 | `rotating_cube` | X11 (through Xwayland): two screenshots show it turning. Wayland: ran without errors, picture not captured |
 | `rust3d view` | Virtual X11 display with a simulated mouse: turning, zooming, reloading, and surviving a broken file. CI opens a window for 5 frames |
 | GitHub Actions | Passes; the pictures drawn there match the approved ones exactly |
-| Browsers | Firefox (page screenshots) and Chrome (texture drawn to), with a simulated mouse; see [browsers.md](browsers.md#tested). CI only compiles |
+| Browsers | Firefox (page screenshots) and Chrome (texture drawn to), with a simulated mouse; see [browsers.md](browsers.md#tested). CI compares all scenes in Chrome with WebGL |
 | No GPU at all | `scripts/ci.sh` in a clean Ubuntu 24.04 container without `/dev/dri` |
 | That CI notices mistakes | Mirroring shadow lookups in the shader made `scripts/ci.sh` fail on all five scenes |
 | Minimum Rust version | `cargo +1.98 check` |
@@ -68,7 +68,7 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 
 ## Next tasks
 
-1. **Browsers, continued**: other systems and browsers, touch input.
+1. **Browsers, continued**: real phones, Safari, other systems.
 2. **Environment maps and tone mapping**: metal looks dark, and many glTF models are metal.
 3. **Raycasting**: belongs in core and needs no GPU.
 4. **Animation**, first of transforms, then skins; glTF files have both.

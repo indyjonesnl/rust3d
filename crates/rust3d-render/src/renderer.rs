@@ -101,8 +101,12 @@ impl RendererBuilder {
             return Err(RenderError::Samples(self.samples));
         }
         let selection = adapter::select(&self.adapter, create_surface).await?;
-        let limits =
-            wgpu::Limits::downlevel_defaults().using_resolution(selection.adapter.limits());
+        let limits = if selection.adapter.get_info().backend == wgpu::Backend::Gl {
+            wgpu::Limits::downlevel_webgl2_defaults()
+        } else {
+            wgpu::Limits::downlevel_defaults()
+        };
+        let limits = limits.using_resolution(selection.adapter.limits());
         let max_size = limits.max_texture_dimension_2d;
         check_size(self.width, self.height, max_size)?;
         let (device, queue) = selection

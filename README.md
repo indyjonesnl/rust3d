@@ -73,7 +73,7 @@ Only Linux on x86-64 has been tested so far.
 | `cargo run --example snapshot -- out` | A staircase made by code, with a picture and a description of it |
 | `cargo run --example procedural_geometry` | Terrain from a function, with transparent water |
 
-The same programs run in browsers with WebGPU: **[look around in the example
+The same programs run in browsers, also on phones: **[look around in the example
 scenes](https://indyjonesnl.github.io/rust3d/)**. To make that page yourself (needs `rustup target add wasm32-unknown-unknown`; see [browsers](docs/browsers.md)):
 
 ```console
@@ -140,7 +140,7 @@ programs are in [docs/rendering-backends.md](docs/rendering-backends.md).
 | | |
 | --- | --- |
 | **Works, tested** | Scene graph; box, sphere, plane, cylinder, cone, torus and custom geometry; unlit and metallic-roughness materials; textures from PNG, JPEG or code for colour, roughness, metalness, normals, occlusion and emission; opacity and alpha cutoff; glTF models without animation; wireframe; ambient, directional and point lights; shadows from one directional light; perspective and orthographic cameras; offscreen rendering; PNG; JSON scenes; scene reports; image comparison; gallery page; orbit controls |
-| **Experimental** | Browsers with WebGPU (tested in Chrome and Firefox on one Linux machine); windows and `rust3d view` (tested on Linux only); VROOOM, which is weeks old |
+| **Experimental** | Browsers with WebGPU or WebGL 2 (tested in Chrome and Firefox on Linux); windows and `rust3d view` (tested on Linux only); VROOOM, which is weeks old |
 | **Planned, not started** | Picking, animation, skins, spotlights, instancing, environment maps. See the [roadmap](docs/ROADMAP.md) |
 
 Known limitations: at most 16 directional and point lights, of which one directional light can cast

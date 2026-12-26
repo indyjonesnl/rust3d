@@ -56,7 +56,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let file = SceneFile::parse(str::from_utf8(find(&format!("{name}.json"))?)?)?;
     let (scene, camera) = file.build_with(&mut BuiltIn)?;
     let mut controls = OrbitControls::new(file.camera.look_at());
+    let mut fitted = false;
     rust3d::window::run(&name, scene, camera, move |_scene, camera, frame| {
+        // The scenes are made for wide pictures. Step back on upright phones.
+        if !std::mem::replace(&mut fitted, true) {
+            let projection = camera.projection_matrix();
+            let aspect = projection.y_axis.y / projection.x_axis.x;
+            controls.zoom(camera, (1.0 / aspect).max(1.0));
+        }
         frame.input.orbit(&mut controls, camera);
     })?;
     Ok(())

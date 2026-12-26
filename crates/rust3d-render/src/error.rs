@@ -16,7 +16,7 @@ pub enum RenderError {
     #[cfg_attr(
         target_family = "wasm",
         error(
-            "this browser cannot use WebGPU on this machine; check its settings for hardware acceleration"
+            "this browser offers neither WebGPU nor WebGL 2; check its settings for hardware acceleration"
         )
     )]
     NoAdapter {

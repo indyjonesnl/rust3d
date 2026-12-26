@@ -15,6 +15,9 @@ if [[ "$("$tools/bin/wasm-bindgen" --version 2>/dev/null)" != "wasm-bindgen $ver
 fi
 
 target=wasm32-unknown-unknown
+# Visitors download this, so size matters most.
+export CARGO_PROFILE_RELEASE_OPT_LEVEL=s CARGO_PROFILE_RELEASE_LTO=fat
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_PROFILE_RELEASE_PANIC=abort
 cargo build --locked --release --target "$target" -p rust3d-examples --example "$example"
 wasm="${CARGO_TARGET_DIR:-target}/$target/release/examples/$example.wasm"
 mkdir -p "$out"

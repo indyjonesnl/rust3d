@@ -10,13 +10,16 @@
   a { color: #8cf; }
   a[aria-current] { color: inherit; font-weight: bold; text-decoration: none; }
   small { margin-left: auto; color: #99a; }
+  .touch { display: none; }
+  @media (pointer: coarse) { .touch { display: inline; } .mouse { display: none; } }
   canvas { display: block; width: 100%; flex: 1; min-height: 0; outline: none; }
   p { position: fixed; inset: 0; margin: auto; height: 4em; max-width: 30em; text-align: center; }
 </style>
 <header>
   <a href="https://github.com/indyjonesnl/rust3d"><strong>rust3d</strong></a>
   <nav></nav>
-  <small>Drag to turn, right-drag to move, scroll to zoom</small>
+  <small class="mouse">Drag to turn, right-drag to move, scroll to zoom</small>
+  <small class="touch">Drag to turn, two fingers to move and zoom</small>
 </header>
 <canvas id="rust3d"></canvas>
 <p id="message" hidden></p>
@@ -35,7 +38,6 @@
   const tell = (text) => Object.assign(document.getElementById("message"), { textContent: text, hidden: false });
   const canvas = document.getElementById("rust3d");
   new MutationObserver(() => tell(canvas.dataset.error)).observe(canvas, { attributeFilter: ["data-error"] });
-  if (navigator.gpu) start().catch((error) => tell(String(error)));
-  else tell("This browser has no WebGPU, or has it switched off. Rust3D was tested in Chrome and Firefox; in Firefox on Linux, set dom.webgpu.enabled in about:config.");
+  start().catch((error) => tell(String(error)));
 </script>
 </html>

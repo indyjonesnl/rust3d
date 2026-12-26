@@ -16,10 +16,10 @@ material, from PNG and JPEG; alpha cutoff; glTF import (meshes, materials, hiera
 
 ## 0.3: interaction (in progress)
 
-Done: orbit controls; `rust3d view`, which follows changes to a scene file; browsers with WebGPU (experimental).
+Done: orbit controls; `rust3d view`, which follows changes to a scene file; browsers with WebGPU or WebGL 2, and touch (experimental).
 
 - Raycasting and picking
-- Browsers: touch, reading pictures back, tests in CI
+- Browsers: reading pictures back
 
 ## 0.4: motion and scale
 

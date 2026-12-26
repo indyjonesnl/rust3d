@@ -1,7 +1,8 @@
 # Browsers
 
-**Experimental.** Programs that use `rust3d::window::run` also run in browsers that have WebGPU, without
-changes to the source. There is no fallback to WebGL.
+**Experimental.** Programs that use `rust3d::window::run` also run in browsers, without
+changes to the source. They draw with WebGPU where the browser can use it, and otherwise with WebGL 2, which nearly
+all phones have.
 
 ```console
 rustup target add wasm32-unknown-unknown
@@ -25,15 +26,21 @@ CI publishes the same page at <https://indyjonesnl.github.io/rust3d/> after ever
 | Files | Programs cannot read files. `Image::decode` and `Gltf::parse` take bytes, and a `Loader` gives scene files theirs. `examples/scenes.rs` builds them into the program |
 | Pictures | `render_image`, `read_image` and `snapshot` do not exist there yet |
 
+On touch screens one finger turns, and two fingers move and zoom.
+
 ## Tested
 
-On one Linux laptop with an Intel and an NVIDIA GPU, with a simulated mouse:
+**In CI, on every push**: `scripts/web-test.mjs` opens the scenes page in Chrome with WebGL on the CPU and compares
+all scenes with the approved pictures. At most 0.2% of pixels differ, along edges. It also turns and zooms with
+simulated fingers. After `scripts/web.sh scenes` and `cargo build -p rust3d-cli`, it runs anywhere with Chrome and Node.
 
-- **Firefox 162** (snap, Wayland), with `dom.webgpu.enabled` switched on: the castle and models scenes, in screenshots of the page.
-- **Chrome 158**, without a visible window: `rotating_cube` and the castle, models and textures scenes. The pictures were read
+**By hand**, on one Linux laptop with an Intel and an NVIDIA GPU:
+
+- Firefox 162 (snap, Wayland), WebGPU: the castle, models and textures scenes. WebGL: castle and models.
+- Chrome 158, WebGPU, without a visible window: `rotating_cube` and the castle, models and textures scenes. The pictures were read
   from the texture that the program draws to, because Chrome's own screenshots showed no WebGPU there, not even for a page without rust3d.
 
-**Not tested**: other browsers, other systems, phones.
+**Not tested**: real phones, Safari, other systems.
 
 ## Which GPU
 

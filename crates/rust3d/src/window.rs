@@ -8,7 +8,7 @@ use web_time::Instant;
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalSize},
-    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
+    event::{ElementState, MouseButton, MouseScrollDelta, Touch, TouchPhase, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     window::{Window, WindowId},
 };
@@ -27,23 +27,25 @@ pub enum WindowError {
     Create(#[from] winit::error::OsError),
 }
 
-/// What the mouse did since the previous frame.
+/// What the mouse, or fingers on a touch screen, did since the previous frame.
 ///
 /// Distances are fractions of the window's height, with X to the right and Y
 /// down.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Input {
-    /// Movement with the left button held.
+    /// Movement with the left button held, or of a single finger.
     pub left_drag: Vec2,
-    /// Movement with the right or middle button held.
+    /// Movement with the right or middle button held, or of two fingers together.
     pub right_drag: Vec2,
-    /// Notches the wheel was turned, away from the user if positive.
+    /// Notches the wheel was turned, away from the user if positive. Fingers that
+    /// move apart count as the notches with which [`orbit`](Self::orbit) enlarges
+    /// the scene as much as they do.
     pub scroll: f32,
 }
 
 impl Input {
-    /// Lets the user look around: the left button turns, the right or middle
-    /// button moves and the wheel zooms.
+    /// Lets the user look around: the left button or one finger turns, the right or
+    /// middle button or two fingers move, and the wheel or pinching zooms.
     pub fn orbit(&self, controls: &mut OrbitControls, camera: &mut dyn Camera) {
         if self.left_drag != Vec2::ZERO {
             controls.rotate(camera, self.left_drag.x, self.left_drag.y);
@@ -52,22 +54,27 @@ impl Input {
             controls.pan(camera, self.right_drag.x, self.right_drag.y);
         }
         if self.scroll != 0.0 {
-            controls.zoom(camera, 0.9_f32.powf(self.scroll));
+            controls.zoom(camera, ZOOM_PER_NOTCH.powf(self.scroll));
         }
     }
 }
 
-/// Collects mouse events between frames.
+/// How much closer a notch of the wheel gets.
+const ZOOM_PER_NOTCH: f32 = 0.9;
+
+/// Collects mouse and touch events between frames.
 #[derive(Debug, Default)]
-struct Mouse {
+struct Pointers {
     position: Option<Vec2>,
     left: bool,
     right: bool,
     middle: bool,
+    /// Where each finger is.
+    fingers: Vec<(u64, Vec2)>,
     input: Input,
 }
 
-impl Mouse {
+impl Pointers {
     fn event(&mut self, event: &WindowEvent, height: u32) {
         match *event {
             WindowEvent::CursorMoved { position, .. } => {
@@ -97,9 +104,42 @@ impl Mouse {
                     MouseScrollDelta::PixelDelta(pixels) => pixels.y as f32 / 40.0,
                 };
             }
+            WindowEvent::Touch(Touch { phase, location, id, .. }) => {
+                let position = Vec2::new(location.x as f32, location.y as f32);
+                self.touch(phase, id, position, height.max(1) as f32);
+            }
             // A button released elsewhere is not reported.
             WindowEvent::Focused(false) => *self = Self::default(),
             _ => {}
+        }
+    }
+
+    fn touch(&mut self, phase: TouchPhase, id: u64, position: Vec2, height: f32) {
+        let known = self.fingers.iter().position(|(finger, _)| *finger == id);
+        match (phase, known) {
+            (TouchPhase::Started, None) => self.fingers.push((id, position)),
+            (TouchPhase::Started | TouchPhase::Moved, Some(index)) => {
+                let before = self.fingers[index].1;
+                self.fingers[index].1 = position;
+                let moved = (position - before) / height;
+                match *self.fingers {
+                    [_] => self.input.left_drag += moved,
+                    [(_, a), (_, b)] => {
+                        // The point halfway between them moves half as far.
+                        self.input.right_drag += moved / 2.0;
+                        let other = if index == 0 { b } else { a };
+                        let grown = position.distance(other) / before.distance(other);
+                        if grown.is_finite() && grown > 0.0 {
+                            self.input.scroll -= grown.log(ZOOM_PER_NOTCH);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            (TouchPhase::Ended | TouchPhase::Cancelled, Some(index)) => {
+                self.fingers.remove(index);
+            }
+            (_, None) => {}
         }
     }
 }
@@ -111,7 +151,7 @@ pub struct Frame {
     pub time: f32,
     /// Seconds since the previous frame.
     pub delta: f32,
-    /// What the mouse did.
+    /// What the mouse or fingers did.
     pub input: Input,
     exit: bool,
 }
@@ -155,7 +195,7 @@ impl Frame {
 ///
 /// # In a browser
 ///
-/// The same program works when compiled to WebAssembly, in browsers with WebGPU.
+/// The same program works when compiled to WebAssembly. It uses WebGPU if the browser has it, or else WebGL 2.
 /// It draws to the page's `<canvas id="rust3d">`, or adds a canvas if there is
 /// none. The canvas's style determines its size.
 ///
@@ -221,7 +261,7 @@ struct App<C, U> {
     view: Option<View>,
     /// Where a renderer that takes time to start will appear.
     starting: Rc<RefCell<Option<Result<View, Error>>>>,
-    mouse: Mouse,
+    pointers: Pointers,
     /// Times of the first and the latest frame.
     clock: Option<(Instant, Instant)>,
     result: Result<(), Error>,
@@ -236,7 +276,7 @@ impl<C: Camera, U: FnMut(&mut Scene, &mut C, &mut Frame)> App<C, U> {
             update,
             view: None,
             starting: Rc::default(),
-            mouse: Mouse::default(),
+            pointers: Pointers::default(),
             clock: None,
             result: Ok(()),
         }
@@ -291,7 +331,7 @@ impl<C: Camera, U: FnMut(&mut Scene, &mut C, &mut Frame)> App<C, U> {
         let mut frame = Frame {
             time: (now - first).as_secs_f32(),
             delta: (now - previous).as_secs_f32(),
-            input: std::mem::take(&mut self.mouse.input),
+            input: std::mem::take(&mut self.pointers.input),
             exit: false,
         };
         (self.update)(&mut self.scene, &mut self.camera, &mut frame);
@@ -328,7 +368,7 @@ impl<C: Camera, U: FnMut(&mut Scene, &mut C, &mut Frame)> ApplicationHandler for
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         if let Some(view) = &self.view {
-            self.mouse.event(&event, view.window.inner_size().height);
+            self.pointers.event(&event, view.window.inner_size().height);
         }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
@@ -398,7 +438,7 @@ mod tests {
 
     #[test]
     fn only_movement_with_a_button_held_is_a_drag() {
-        let mut mouse = Mouse::default();
+        let mut mouse = Pointers::default();
         for event in [
             moved(100.0, 100.0),
             moved(150.0, 100.0),
@@ -418,11 +458,53 @@ mod tests {
 
     #[test]
     fn losing_focus_ends_a_drag() {
-        let mut mouse = Mouse::default();
+        let mut mouse = Pointers::default();
         mouse.event(&button(MouseButton::Left, ElementState::Pressed), 200);
         mouse.event(&WindowEvent::Focused(false), 200);
         mouse.event(&moved(0.0, 0.0), 200);
         mouse.event(&moved(99.0, 0.0), 200);
         assert_eq!(mouse.input, Input::default());
+    }
+
+    fn touch(phase: TouchPhase, id: u64, x: f64, y: f64) -> WindowEvent {
+        let location = PhysicalPosition::new(x, y);
+        WindowEvent::Touch(Touch { device_id: DeviceId::dummy(), phase, location, force: None, id })
+    }
+
+    #[test]
+    fn one_finger_drags_like_the_left_button() {
+        let mut pointers = Pointers::default();
+        for event in [
+            touch(TouchPhase::Started, 7, 100.0, 100.0),
+            touch(TouchPhase::Moved, 7, 120.0, 90.0),
+            touch(TouchPhase::Ended, 7, 120.0, 90.0),
+            touch(TouchPhase::Started, 8, 0.0, 0.0),
+        ] {
+            pointers.event(&event, 200);
+        }
+        let expected = Input { left_drag: Vec2::new(0.1, -0.05), ..Input::default() };
+        assert_eq!(pointers.input, expected);
+    }
+
+    #[test]
+    fn two_fingers_move_and_zoom() {
+        let mut pointers = Pointers::default();
+        for event in [
+            touch(TouchPhase::Started, 1, 100.0, 100.0),
+            touch(TouchPhase::Started, 2, 200.0, 100.0),
+            // Both 40 to the right, as far apart as before.
+            touch(TouchPhase::Moved, 1, 140.0, 100.0),
+            touch(TouchPhase::Moved, 2, 240.0, 100.0),
+        ] {
+            pointers.event(&event, 200);
+        }
+        assert!(pointers.input.right_drag.abs_diff_eq(Vec2::new(0.2, 0.0), 1e-6));
+        assert!(pointers.input.scroll.abs() < 1e-5);
+        assert_eq!(pointers.input.left_drag, Vec2::ZERO);
+
+        // Twice as far apart: everything becomes twice as large, so half as far away.
+        pointers.event(&touch(TouchPhase::Moved, 2, 340.0, 100.0), 200);
+        let distance = ZOOM_PER_NOTCH.powf(pointers.input.scroll);
+        assert!((distance - 0.5).abs() < 1e-5);
     }
 }

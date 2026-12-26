@@ -42,6 +42,15 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - run: scripts/web.sh scenes
+      - run: cargo build --locked -p rust3d-cli
+      - run: node scripts/web-test.mjs
+      - name: Keep the pictures
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-pictures
+          path: out/web-test
+          if-no-files-found: ignore
       - name: Keep the page
         uses: actions/upload-artifact@v7
         with:

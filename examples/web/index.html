@@ -15,7 +15,6 @@
   const tell = (text) => Object.assign(document.getElementById("message"), { textContent: text, hidden: false });
   const canvas = document.getElementById("rust3d");
   new MutationObserver(() => tell(canvas.dataset.error)).observe(canvas, { attributeFilter: ["data-error"] });
-  if (navigator.gpu) start().catch((error) => tell(String(error)));
-  else tell("This browser has no WebGPU, or has it switched off. Rust3D was tested in Chrome and Firefox; in Firefox on Linux, set dom.webgpu.enabled in about:config.");
+  start().catch((error) => tell(String(error)));
 </script>
 </html>
