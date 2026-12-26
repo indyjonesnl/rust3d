@@ -237,6 +237,58 @@ fn unusable_files_are_explained() {
     assert!(message(b"hello").contains("not a valid glTF file"));
 }
 
+/// The square, whose upper corners follow a joint. That one is half way up, and the
+/// other at the origin. Influences are at byte 92, matrices from byte 172.
+fn skinned(joints: &str) -> Vec<u8> {
+    let mut extra: Vec<u8> = [[0u8; 4], [0; 4], [1, 0, 0, 0], [1, 0, 0, 0]].concat();
+    extra.extend(floats(&[1.0, 0.0, 0.0, 0.0].repeat(4)));
+    let matrix = |y| [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., y, 0., 1.];
+    extra.extend(floats(&[matrix(0.0), matrix(-0.5)].concat()));
+    let file =
+        square("", &format!(r#", "skins": [{{"joints": {joints}, "inverseBindMatrices": 5}}]"#));
+    let json_size = u32::from_le_bytes(file[12..16].try_into().unwrap()) as usize;
+    let json = str::from_utf8(&file[20..20 + json_size]).unwrap().trim_end();
+    let json = json
+        .replace(r#"{"nodes": [0]}"#, r#"{"nodes": [0, 1]}"#)
+        .replace(
+            r#""mesh": 0}]"#,
+            r#""mesh": 0, "skin": 0, "translation": [9, 9, 9]}, {"name": "root", "children": [2]},
+            {"name": "top", "translation": [0, 0.5, 0]}, {"name": "lost"}]"#,
+        )
+        .replace(r#""TEXCOORD_0": 1"#, r#""TEXCOORD_0": 1, "JOINTS_0": 3, "WEIGHTS_0": 4"#)
+        .replace(r#""byteLength": 92}"#, &format!(r#""byteLength": {}}}"#, 92 + extra.len()))
+        .replace(
+            r#""byteOffset": 80, "byteLength": 12}]"#,
+            r#""byteOffset": 80, "byteLength": 12}, {"buffer": 0, "byteOffset": 92, "byteLength": 16},
+            {"buffer": 0, "byteOffset": 108, "byteLength": 64}, {"buffer": 0, "byteOffset": 172, "byteLength": 128}]"#,
+        )
+        .replace(
+            r#""count": 6, "type": "SCALAR"}]"#,
+            r#""count": 6, "type": "SCALAR"},
+            {"bufferView": 3, "componentType": 5121, "count": 4, "type": "VEC4"},
+            {"bufferView": 4, "componentType": 5126, "count": 4, "type": "VEC4"},
+            {"bufferView": 5, "componentType": 5126, "count": 2, "type": "MAT4"}]"#,
+        );
+    glb(&json, &[&file[20 + json_size + 8..], &extra].concat())
+}
+
+#[test]
+fn skins_follow_their_skeletons() {
+    let mut model = parse(&skinned("[1, 2]")).unwrap();
+    assert_eq!(model.warnings, [""; 0]);
+    let corners = |scene: &Scene| scene.bounds().map(|b| (b.min, b.max)).unwrap();
+    // The translation of the mesh's own node must not matter.
+    assert_eq!(corners(&model.scene), (Vec3::ZERO, Vec3::new(1.0, 1.0, 0.0)));
+    let top = model.scene.find("top").unwrap();
+    model.scene[top].transform.position = Vec3::new(0.0, 2.5, 1.0);
+    assert_eq!(corners(&model.scene), (Vec3::ZERO, Vec3::new(1.0, 3.0, 1.0)));
+
+    let outside = parse(&skinned("[1, 3]")).unwrap();
+    assert!(outside.warnings[0].contains("a skeleton is not part of the scene"));
+    let error = parse(&skinned("[1]")).unwrap_err().to_string();
+    assert!(error.contains("joints that skin 0 does not have"), "{error}");
+}
+
 /// Two animations of the square's node, and one of a node that is not in the scene.
 /// Times 0, 1 and 2 are at byte 92, values from byte 104.
 fn animated(interpolation: &str, path: &str, kind: &str, values: &[f32]) -> Vec<u8> {
@@ -338,6 +390,7 @@ fn damage_never_causes_a_panic() {
     survives_damage(&square(r#", "material": 0"#, rest));
     let turns = [0.0, 0.0, 0.0, 1.0].repeat(9);
     survives_damage(&animated("CUBICSPLINE", "rotation", "VEC4", &turns));
+    survives_damage(&skinned("[1, 2]"));
 }
 
 fn survives_damage(whole: &[u8]) {
@@ -361,6 +414,7 @@ fn survives_damage(whole: &[u8]) {
         match parse(&file) {
             Ok(mut model) => {
                 model.scene.animate(0.5);
+                let _ = model.scene.bounds();
                 good += 1;
             }
             Err(_) => bad += 1,

@@ -42,7 +42,7 @@ Then no page can draw in 3D there, and rust3d cannot change that. In Firefox's s
 
 **In CI, on every push**: `scripts/web-test.mjs` opens the scenes page in Chrome with WebGL on the CPU and compares
 all scenes with the approved pictures. At most 0.2% of pixels differ, along edges. It also turns and zooms with
-simulated fingers, and checks that the fair moves. After `scripts/web.sh scenes` and `cargo build -p rust3d-cli`, it runs anywhere with Chrome and Node.
+simulated fingers, and checks that the fair and the park move. After `scripts/web.sh scenes` and `cargo build -p rust3d-cli`, it runs anywhere with Chrome and Node.
 
 **By hand**, on one Linux laptop with an Intel and an NVIDIA GPU:
 

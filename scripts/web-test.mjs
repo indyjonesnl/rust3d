@@ -112,16 +112,17 @@ try {
     const diff = spawnSync(rust3d, ["diff", ...tolerance, expected, actual], { encoding: "utf8" });
     check(scene, diff.status === 0, diff.stdout.replace(/\s+/g, " ") + diff.stderr);
 
-    if (scene === "fair.png") {
+    // One moves whole objects, the other bends figures.
+    if (["fair.png", "park.png"].includes(scene)) {
       await call("Page.navigate", { url: "about:blank" });
-      await call("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/#fair` });
+      await call("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/#${path.parse(scene).name}` });
       const frames = new Set();
       for (let i = 0; i < 40 && frames.size < 4; i++) {
         await sleep(250);
         const { data } = await call("Page.captureScreenshot");
         if (data.length > 20000) frames.add(data);
       }
-      check("the fair moves", frames.size === 4, `${frames.size} different pictures`);
+      check(`${path.parse(scene).name} moves`, frames.size === 4, `${frames.size} different pictures`);
     }
 
     if (scene === scenes[0]) {

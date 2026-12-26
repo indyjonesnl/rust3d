@@ -21,9 +21,9 @@ Done: orbit controls; raycasting and picking; `rust3d view`, which follows chang
 
 ## 0.4: motion and scale (in progress)
 
-Done: animation of transforms with blending, from Rust, JSON and glTF.
+Done: animation of transforms with blending, from Rust, JSON and glTF; skeletons from glTF.
 
-- Skeletal animation from glTF; then morph targets
+- Morph targets
 - Instancing and culling
 
 ## Later

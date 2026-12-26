@@ -19,8 +19,8 @@ use gltf::{
 };
 use rust3d_core::{
     AlphaMode, Animation, BasicMaterial, BufferGeometry, Channel, Color, Curve, CurveError,
-    CurveValue, DirectionalLight, Filter, Geometry, GeometryError, Light, Material, Mesh, Object3D,
-    ObjectId, PointLight, Scene, StandardMaterial, Texture, Transform, Wrap,
+    CurveValue, DirectionalLight, Filter, Geometry, GeometryError, Joint, Light, Material, Mesh,
+    Object3D, ObjectId, PointLight, Scene, StandardMaterial, Texture, Transform, Wrap,
     math::{Mat4, Quat, Vec3, Vec4},
 };
 
@@ -58,8 +58,8 @@ const MAX_ZEROS: usize = 1 << 24;
 ///
 /// Loaded are the node hierarchy, triangles, materials with their textures,
 /// directional and point lights, and animations of nodes. Of animations that move
-/// the same nodes, the first plays; choose another with [`Scene::play`]. Not yet
-/// loaded are skins, morph targets, vertex colours, spotlights and cameras; [`warnings`](Self::warnings) tells which of
+/// the same nodes, the first plays; choose another with [`Scene::play`]. Skins follow
+/// their skeletons. Not yet loaded are morph targets, vertex colours, spotlights and cameras; [`warnings`](Self::warnings) tells which of
 /// those that change the picture a file has.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -183,6 +183,7 @@ impl Gltf {
             meshes: HashMap::new(),
             scene: Scene::new(),
             nodes: HashMap::new(),
+            skinned: Vec::new(),
             warnings: Vec::new(),
         };
         for name in document.extensions_used().filter(|name| !SUPPORTED.contains(name)) {
@@ -192,6 +193,7 @@ impl Gltf {
             Some(scene) => importer.nodes(scene.nodes())?,
             None => importer.warn("the file contains no scene"),
         }
+        importer.skins(&document)?;
         importer.animations(&document)?;
         Ok(Self { scene: importer.scene, warnings: importer.warnings })
     }
@@ -307,6 +309,8 @@ struct Importer<'a> {
     scene: Scene,
     /// By node: what it became.
     nodes: HashMap<usize, ObjectId>,
+    /// Meshes that follow a skeleton, and the index of their skin.
+    skinned: Vec<(ObjectId, usize)>,
     warnings: Vec<String>,
 }
 
@@ -339,8 +343,11 @@ impl Importer<'_> {
             object.transform = self.transform(&node);
             let id = self.add(parent, object);
             self.nodes.insert(node.index(), id);
-            for part in objects {
-                self.add(Some(id), part);
+            let mut parts = vec![id];
+            parts.extend(objects.into_iter().map(|part| self.add(Some(id), part)));
+            if let Some(skin) = node.skin() {
+                parts.retain(|&part| self.scene[part].mesh().is_some());
+                self.skinned.extend(parts.into_iter().map(|part| (part, skin.index())));
             }
             let children: Vec<_> = node.children().map(|child| (child, Some(id))).collect();
             pending.extend(children.into_iter().rev());
@@ -386,9 +393,6 @@ impl Importer<'_> {
     fn objects(&mut self, node: &gltf::Node<'_>) -> Result<Vec<Object3D>, GltfError> {
         let mut objects = Vec::new();
         if let Some(mesh) = node.mesh() {
-            if node.skin().is_some() {
-                self.warn("skins are not applied, so posed models appear in their original pose");
-            }
             if !self.meshes.contains_key(&mesh.index()) {
                 let parts = self.mesh(&mesh)?;
                 self.meshes.insert(mesh.index(), parts);
@@ -469,6 +473,19 @@ impl Importer<'_> {
         for uv in &mut uvs {
             *uv = coordinates.apply(*uv);
         }
+        let mut influences =
+            match (primitive.get(&Semantic::Joints(0)), primitive.get(&Semantic::Weights(0))) {
+                (Some(joints), Some(weights)) => {
+                    // Whole numbers of at most 16 bits, so nothing is lost.
+                    let joints =
+                        self.vectors::<4>(&joints)?.into_iter().map(|j| j.map(|v| v as u16));
+                    Some((joints.collect::<Vec<_>>(), self.vectors::<4>(&weights)?))
+                }
+                _ => None,
+            };
+        if primitive.get(&Semantic::Joints(1)).is_some() {
+            self.warn("vertices follow only the first four of their joints");
+        }
         let normals = match primitive.get(&Semantic::Normals) {
             Some(normals) => {
                 let unit = |n: [f32; 3]| Vec3::from(n).normalize_or(Vec3::Y).to_array();
@@ -487,6 +504,13 @@ impl Importer<'_> {
                     }
                     uvs = indices.iter().map(|&i| uvs[i as usize]).collect();
                 }
+                if let Some((joints, weights)) = &mut influences {
+                    if joints.len() < vertices || weights.len() < vertices {
+                        return damaged("there are fewer joints or weights than vertices");
+                    }
+                    *joints = indices.iter().map(|&i| joints[i as usize]).collect();
+                    *weights = indices.iter().map(|&i| weights[i as usize]).collect();
+                }
                 indices = (0..indices.len() as u32).collect();
                 None
             }
@@ -497,6 +521,9 @@ impl Importer<'_> {
         }
         if !uvs.is_empty() {
             geometry = geometry.uvs(uvs);
+        }
+        if let Some((joints, weights)) = influences {
+            geometry = geometry.influences(joints, weights);
         }
         let geometry = geometry.build().map_err(|source| GltfError::Geometry {
             mesh: mesh.name().unwrap_or_default().to_owned(),
@@ -617,6 +644,38 @@ impl Importer<'_> {
             WrappingMode::Repeat => Wrap::Repeat,
         });
         Ok(pixels)
+    }
+
+    /// Ties meshes to their skeletons, which exist only after all nodes do.
+    fn skins(&mut self, document: &gltf::Document) -> Result<(), GltfError> {
+        let mut skins: Vec<Option<Vec<Joint>>> = Vec::new();
+        for skin in document.skins() {
+            let count = skin.joints().len();
+            let matrices = match skin.inverse_bind_matrices() {
+                Some(accessor) => self.vectors::<16>(&accessor)?,
+                None => vec![Mat4::IDENTITY.to_cols_array(); count],
+            };
+            if matrices.len() < count {
+                return damaged(format!("skin {} has too few matrices", skin.index()));
+            }
+            let joints = skin.joints().zip(matrices).map(|(node, matrix)| {
+                let object = *self.nodes.get(&node.index())?;
+                Some(Joint { object, joint_from_mesh: Mat4::from_cols_array(&matrix) })
+            });
+            skins.push(joints.collect());
+        }
+        for (id, skin) in std::mem::take(&mut self.skinned) {
+            let Some(joints) = skins[skin].clone() else {
+                self.warn("a skeleton is not part of the scene, so its mesh does not move");
+                continue;
+            };
+            let mesh = self.scene[id].mesh_mut().expect("only meshes were listed");
+            if mesh.geometry.joint_count() > joints.len() {
+                return damaged(format!("a mesh refers to joints that skin {skin} does not have"));
+            }
+            mesh.joints = joints;
+        }
+        Ok(())
     }
 
     fn animations(&mut self, document: &gltf::Document) -> Result<(), GltfError> {

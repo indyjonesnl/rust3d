@@ -31,7 +31,7 @@ pub use color::{Color, ParseColorError};
 pub use environment::{Environment, ToneMapping};
 pub use geometry::{
     Aabb, BoxGeometry, BufferGeometry, ConeGeometry, CylinderGeometry, Geometry, GeometryData,
-    GeometryError, PlaneGeometry, SphereGeometry, TorusGeometry,
+    GeometryError, Influences, PlaneGeometry, SphereGeometry, TorusGeometry,
 };
 pub use glam as math;
 pub use light::{AmbientLight, DirectionalLight, Light, PointLight};
@@ -39,7 +39,7 @@ pub use material::{AlphaMode, BasicMaterial, MapSlot, Material, StandardMaterial
 pub use orbit::OrbitControls;
 pub use raycast::{Hit, Ray};
 pub use scene::{
-    IntoObject, Mesh, Object3D, ObjectId, ObjectKind, Scene, SceneError, Traverse, Visit,
+    IntoObject, Joint, Mesh, Object3D, ObjectId, ObjectKind, Scene, SceneError, Traverse, Visit,
 };
 pub use texture::{Filter, Texture, TextureData, TextureError, Wrap};
 pub use transform::Transform;

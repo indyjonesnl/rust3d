@@ -67,6 +67,18 @@ pub struct GeometryData {
     uvs: Vec<[f32; 2]>,
     indices: Vec<u32>,
     bounds: Aabb,
+    influences: Vec<Influences>,
+    /// By joint: the box around the vertices that follow it.
+    joint_bounds: Vec<Option<Aabb>>,
+}
+
+/// Which of a mesh's [`joints`](crate::Mesh::joints) a vertex follows, and how much.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Influences {
+    /// Positions in the list of joints.
+    pub joints: [u16; 4],
+    /// The share of each, adding up to 1.
+    pub weights: [f32; 4],
 }
 
 impl GeometryData {
@@ -103,6 +115,36 @@ impl GeometryData {
     /// Local-space bounding box.
     pub fn bounds(&self) -> Aabb {
         self.bounds
+    }
+
+    /// Which joints move each vertex; empty if none do.
+    pub fn influences(&self) -> &[Influences] {
+        &self.influences
+    }
+
+    /// Number of joints that the vertices refer to.
+    pub fn joint_count(&self) -> usize {
+        self.joint_bounds.len()
+    }
+
+    /// A box around all vertices after joints have moved them, quickly found and
+    /// therefore often too large. `joints` are the
+    /// matrices from [`Scene::joint_matrices`](crate::Scene::joint_matrices).
+    pub fn posed_bounds(&self, joints: &[Mat4]) -> Aabb {
+        // A vertex is somewhere between the places its joints would put it.
+        let boxes = self.joint_bounds.iter().zip(joints);
+        let boxes = boxes.filter_map(|(bounds, joint)| Some((*bounds)?.transformed(*joint)));
+        boxes.reduce(|a, b| a.union(&b)).unwrap_or(self.bounds)
+    }
+
+    /// Every vertex position after joints have moved it.
+    pub(crate) fn posed_positions(&self, joints: &[Mat4]) -> Vec<Vec3> {
+        let pose = |(position, influences): (&[f32; 3], &Influences)| {
+            let position = Vec3::from(*position);
+            let shares = influences.joints.iter().zip(influences.weights);
+            shares.map(|(&j, w)| joints[usize::from(j)].transform_point3(position) * w).sum()
+        };
+        self.positions.iter().zip(&self.influences).map(pose).collect()
     }
 }
 
@@ -186,6 +228,8 @@ pub struct BufferGeometry {
     normals: Option<Vec<[f32; 3]>>,
     uvs: Option<Vec<[f32; 2]>>,
     indices: Option<Vec<u32>>,
+    joints: Option<Vec<[u16; 4]>>,
+    weights: Vec<[f32; 4]>,
 }
 
 impl BufferGeometry {
@@ -209,6 +253,14 @@ impl BufferGeometry {
     /// Sets the triangle list.
     pub fn indices(mut self, indices: Vec<u32>) -> Self {
         self.indices = Some(indices);
+        self
+    }
+
+    /// Makes vertices follow the mesh's [`joints`](crate::Mesh::joints): up to four
+    /// for each vertex, given by their position in that list, and the weight of each.
+    pub fn influences(mut self, joints: Vec<[u16; 4]>, weights: Vec<[f32; 4]>) -> Self {
+        self.joints = Some(joints);
+        self.weights = weights;
         self
     }
 
@@ -247,8 +299,65 @@ impl BufferGeometry {
             }
             None => vec![[0.0; 2]; vertices],
         };
-        Ok(finish("custom", self.positions, normals, uvs, indices))
+        let Some(joints) = self.joints else {
+            return Ok(finish("custom", self.positions, normals, uvs, indices));
+        };
+        if joints.len() != vertices {
+            let (attribute, actual) = ("joints", joints.len());
+            return Err(GeometryError::AttributeLength { attribute, actual, expected: vertices });
+        }
+        check_attribute("weights", &self.weights, vertices)?;
+        let influences: Vec<_> =
+            joints.into_iter().zip(self.weights).map(|(j, w)| normalized(j, w)).collect();
+        let joint_bounds = joint_bounds(&self.positions, &influences);
+        let bounds = bounds(&self.positions);
+        Ok(Geometry(Arc::new(GeometryData {
+            kind: "custom",
+            positions: self.positions,
+            normals,
+            uvs,
+            indices,
+            bounds,
+            influences,
+            joint_bounds,
+        })))
     }
+}
+
+/// Makes weights add up to 1. Joints without weight become 0, so that they need
+/// not exist.
+fn normalized(joints: [u16; 4], weights: [f32; 4]) -> Influences {
+    let weights = weights.map(|w| w.max(0.0));
+    let sum: f32 = weights.iter().sum();
+    if sum <= 0.0 || !sum.is_finite() {
+        return Influences { joints: [joints[0], 0, 0, 0], weights: [1.0, 0.0, 0.0, 0.0] };
+    }
+    Influences {
+        joints: std::array::from_fn(|i| if weights[i] > 0.0 { joints[i] } else { 0 }),
+        weights: weights.map(|w| w / sum),
+    }
+}
+
+fn joint_bounds(positions: &[[f32; 3]], influences: &[Influences]) -> Vec<Option<Aabb>> {
+    let mut boxes: Vec<Option<Aabb>> = Vec::new();
+    for (&position, influences) in positions.iter().zip(influences) {
+        let point = Aabb { min: position.into(), max: position.into() };
+        for (&joint, _) in
+            influences.joints.iter().zip(influences.weights).filter(|(_, w)| *w > 0.0)
+        {
+            let joint = usize::from(joint);
+            if joint >= boxes.len() {
+                boxes.resize(joint + 1, None);
+            }
+            boxes[joint] = Some(boxes[joint].map_or(point, |b| b.union(&point)));
+        }
+    }
+    boxes
+}
+
+fn bounds(positions: &[[f32; 3]]) -> Aabb {
+    Aabb::from_points(positions.iter().copied().map(Vec3::from))
+        .unwrap_or(Aabb { min: Vec3::ZERO, max: Vec3::ZERO })
 }
 
 fn check_attribute<const N: usize>(
@@ -285,9 +394,18 @@ fn finish(
     uvs: Vec<[f32; 2]>,
     indices: Vec<u32>,
 ) -> Geometry {
-    let bounds = Aabb::from_points(positions.iter().copied().map(Vec3::from))
-        .unwrap_or(Aabb { min: Vec3::ZERO, max: Vec3::ZERO });
-    Geometry(Arc::new(GeometryData { kind, positions, normals, uvs, indices, bounds }))
+    let bounds = bounds(&positions);
+    let (influences, joint_bounds) = (Vec::new(), Vec::new());
+    Geometry(Arc::new(GeometryData {
+        kind,
+        positions,
+        normals,
+        uvs,
+        indices,
+        bounds,
+        influences,
+        joint_bounds,
+    }))
 }
 
 /// Accumulates patches of a parametric surface.
@@ -585,6 +703,32 @@ impl From<TorusGeometry> for Geometry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn influences_are_normalised_and_checked() {
+        let corners = || vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let build =
+            |joints, weights| BufferGeometry::new(corners()).influences(joints, weights).build();
+        let joints = vec![[2, 0, 900, 0], [1, 3, 0, 0], [3, 7, 7, 7]];
+        let weights = vec![[0.0, 2.0, 0.0, 0.0], [1.0, 3.0, 0.0, 0.0], [0.0; 4]];
+        let geometry = build(joints.clone(), weights.clone()).unwrap();
+        let influences = geometry.influences();
+        // Unused joints need not exist, and every vertex follows something.
+        assert_eq!(influences[0], Influences { joints: [0; 4], weights: [0.0, 1.0, 0.0, 0.0] });
+        assert_eq!(
+            influences[1],
+            Influences { joints: [1, 3, 0, 0], weights: [0.25, 0.75, 0.0, 0.0] }
+        );
+        assert_eq!(
+            influences[2],
+            Influences { joints: [3, 0, 0, 0], weights: [1.0, 0.0, 0.0, 0.0] }
+        );
+        assert_eq!(geometry.joint_count(), 4);
+
+        let error = build(joints[..2].to_vec(), weights.clone()).unwrap_err();
+        assert!(error.to_string().contains("joints has 2 entries"), "{error}");
+        assert!(build(joints, vec![[f32::NAN; 4]; 3]).is_err());
+    }
     use std::f32::consts::PI;
 
     fn triangles(g: &Geometry) -> impl Iterator<Item = ([Vec3; 3], Vec3)> + '_ {

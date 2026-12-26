@@ -103,25 +103,43 @@ impl Scene {
         let mut hits: Vec<Hit> = self
             .traverse()
             .filter(|visit| visit.visible)
-            .filter_map(|visit| hit_mesh(ray, visit.object.mesh()?, visit.world, visit.id))
+            .filter_map(|visit| self.hit_mesh(ray, visit.object.mesh()?, visit.world, visit.id))
             .collect();
         hits.sort_by(|a, b| a.distance.total_cmp(&b.distance));
         hits
     }
+
+    fn hit_mesh(&self, ray: &Ray, mesh: &Mesh, world: Mat4, object: ObjectId) -> Option<Hit> {
+        let geometry = &mesh.geometry;
+        match self.joint_matrices(mesh) {
+            Some(joints) => ray.touches(geometry.posed_bounds(&joints)).then(|| {
+                let positions = geometry.posed_positions(&joints);
+                hit_triangles(ray, mesh, joints[0], object, |i| positions[i])
+            })?,
+            None => ray.touches(geometry.bounds().transformed(world)).then(|| {
+                let position = |i: usize| world.transform_point3(geometry.positions()[i].into());
+                hit_triangles(ray, mesh, world, object, position)
+            })?,
+        }
+    }
 }
 
-fn hit_mesh(ray: &Ray, mesh: &Mesh, world: Mat4, object: ObjectId) -> Option<Hit> {
+/// `position` tells where a vertex is in the world, rather than in the mesh's own
+/// space, which might be flat. `world` only tells whether that is a mirror image.
+fn hit_triangles(
+    ray: &Ray,
+    mesh: &Mesh,
+    world: Mat4,
+    object: ObjectId,
+    position: impl Fn(usize) -> Vec3,
+) -> Option<Hit> {
     let geometry = &mesh.geometry;
-    if !ray.touches(geometry.bounds().transformed(world)) {
-        return None;
-    }
     let both_sides = mesh.material.is_double_sided() || mesh.material.is_wireframe();
     let outwards = if world.determinant() < 0.0 { -1.0 } else { 1.0 };
     let mut nearest: Option<Hit> = None;
     for corners in geometry.indices().as_chunks::<3>().0 {
         let corners = corners.map(|i| i as usize);
-        // In the world rather than the mesh's own space, which might be flat.
-        let points = corners.map(|i| world.transform_point3(geometry.positions()[i].into()));
+        let points = corners.map(&position);
         let Some((distance, v, w)) = ray.triangle(points) else { continue };
         let normal = (points[1] - points[0]).cross(points[2] - points[0]) * outwards;
         let front = normal.dot(ray.direction) < 0.0;

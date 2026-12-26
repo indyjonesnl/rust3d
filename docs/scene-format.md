@@ -175,15 +175,16 @@ The other maps are written the same way, and follow glTF:
 
 `"model": "duck.glb"` places a glTF 2.0 file, relative to the scene file, below the object. Its nodes keep their names,
 so `inspect` lists them as `duck/beak`. Repeating a model is cheap, because copies share vertices and images.
-[examples/scenes/models.json](../examples/scenes/models.json) shows one model three times.
+[examples/scenes/models.json](../examples/scenes/models.json) shows one model three times, and
+[park.json](../examples/scenes/park.json) has figures that walk and wave.
 
 If the model has animations, the first plays, and so do those after it that move other parts. `"play": "Run"` chooses another
 by name; `inspect` lists them.
 
-Supported are meshes made of triangles, all material maps above, transparency, directional and point lights, animated nodes, and the
+Supported are meshes made of triangles, all material maps above, transparency, directional and point lights, animated nodes, skeletons, and the
 extensions for unlit materials, stronger emission, moved textures and compact vertices.
 
-**Not supported**, with a warning: skins and morph targets (characters keep their original pose), vertex
+**Not supported**, with a warning: morph targets (faces keep their original expression), more than four joints for a vertex, vertex
 colours, spotlights, points and lines, occlusion strength, maps of one material that are placed differently, and other
 extensions. Cameras are skipped silently. Files compressed with Draco, meshopt or KTX2 are refused.
 
@@ -219,7 +220,8 @@ they determine the aspect ratio. Use the same `--time` too, if the scene moves.
 `inspect` gives totals, world bounds, the camera's direction, and for each object its `path`
 (`"table/ball"`; unnamed objects are `#0`, `#1`, ... among their siblings), local and world position, and for
 meshes `screen`: the rectangle its bounding box covers, as fractions of the image from the top left, or
-`null` if out of view. Other objects may still be in front of it. Objects are described as they are at `--time`.
+`null` if out of view. Other objects may still be in front of it. A mesh with a skeleton has a number of `joints`, and is where
+those put it; its own position says nothing. Objects are described as they are at `--time`.
 If anything moves, `animations` lists each animation's `name`, `duration`, `start`, whether it is `playing` and whether it
 `repeat`s, and the paths of the `objects` it moves.
 

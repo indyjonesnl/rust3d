@@ -16,12 +16,26 @@ pub struct Mesh {
     pub geometry: Geometry,
     /// The surface.
     pub material: Material,
+    /// The skeleton that moves the vertices, for geometries with
+    /// [`influences`](crate::BufferGeometry::influences). Such a mesh is wherever its
+    /// joints are; its own transform does not matter, as in glTF.
+    pub joints: Vec<Joint>,
+}
+
+/// Part of a skeleton: an object that vertices of a [`Mesh`] follow.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Joint {
+    /// The object. If it has been removed, its vertices stay in their original place.
+    pub object: ObjectId,
+    /// From the space of the vertices to that of the object: the inverse of where the
+    /// object was when the mesh was made around it.
+    pub joint_from_mesh: Mat4,
 }
 
 impl Mesh {
     /// Combines a geometry and a material.
     pub fn new(geometry: impl Into<Geometry>, material: impl Into<Material>) -> Self {
-        Self { geometry: geometry.into(), material: material.into() }
+        Self { geometry: geometry.into(), material: material.into(), joints: Vec::new() }
     }
 }
 
@@ -173,6 +187,11 @@ pub struct ObjectId {
     generation: u32,
 }
 
+impl ObjectId {
+    /// Not in any scene.
+    const NOWHERE: Self = Self { index: u32::MAX, generation: 0 };
+}
+
 /// A scene graph operation was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -278,6 +297,12 @@ impl Scene {
             let copy = copy.expect("parents are copied first");
             copies.insert(visit.id, copy);
             path.push(copy);
+        }
+        for &copy in copies.values() {
+            // Only now, because a skeleton may come after its mesh.
+            for joint in self[copy].mesh_mut().into_iter().flat_map(|mesh| &mut mesh.joints) {
+                joint.object = copies.get(&joint.object).copied().unwrap_or(ObjectId::NOWHERE);
+            }
         }
         self.animations.extend(other.animations.iter().cloned().map(|mut animation| {
             animation.tracks.retain_mut(|track| match copies.get(&track.object) {
@@ -422,8 +447,35 @@ impl Scene {
     pub fn bounds(&self) -> Option<Aabb> {
         self.traverse()
             .filter(|visit| visit.visible)
-            .filter_map(|v| Some(v.object.mesh()?.geometry.bounds().transformed(v.world)))
+            .filter_map(|v| Some(self.mesh_bounds(v.object.mesh()?, v.world)))
             .reduce(|a, b| a.union(&b))
+    }
+
+    /// The box around a mesh in the world.
+    pub(crate) fn mesh_bounds(&self, mesh: &Mesh, world: Mat4) -> Aabb {
+        match self.joint_matrices(mesh) {
+            // Exact, unlike `posed_bounds`.
+            Some(joints) => Aabb::from_points(mesh.geometry.posed_positions(&joints))
+                .unwrap_or(mesh.geometry.bounds()),
+            None => mesh.geometry.bounds().transformed(world),
+        }
+    }
+
+    /// For each joint of a mesh, the matrix that takes vertices to where that joint has
+    /// them in the world. `None` if no joints move the mesh. There is one for every
+    /// joint that vertices refer to, even if the mesh lacks it.
+    pub fn joint_matrices(&self, mesh: &Mesh) -> Option<Vec<Mat4>> {
+        if mesh.joints.is_empty() || mesh.geometry.influences().is_empty() {
+            return None;
+        }
+        let matrix = |joint: &Joint| {
+            let world = self.world_matrix(joint.object);
+            world.map_or(Mat4::IDENTITY, |world| world * joint.joint_from_mesh)
+        };
+        let mut matrices: Vec<Mat4> = mesh.joints.iter().map(matrix).collect();
+        let needed = mesh.geometry.joint_count().max(matrices.len());
+        matrices.resize(needed, Mat4::IDENTITY);
+        Some(matrices)
     }
 
     /// Visits every object, parents before children, with its world matrix.
@@ -538,6 +590,58 @@ impl Transform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A strip from y = 0 to 2 whose upper end follows a joint at y = 1.
+    fn arm(scene: &mut Scene) -> (ObjectId, ObjectId) {
+        let strip = crate::BufferGeometry::new(vec![
+            [-0.5, 0.0, 0.0],
+            [0.5, 0.0, 0.0],
+            [0.5, 2.0, 0.0],
+            [-0.5, 2.0, 0.0],
+        ])
+        .indices(vec![0, 1, 2, 0, 2, 3])
+        .influences(
+            vec![[0; 4], [0; 4], [1, 0, 0, 0], [1, 0, 0, 0]],
+            vec![[1.0, 0.0, 0.0, 0.0]; 4],
+        );
+        // Before its skeleton, and moved, which must not matter.
+        let mesh = Mesh::new(strip.build().unwrap(), crate::BasicMaterial::new());
+        let mesh = scene.add(mesh.at(50.0, 0.0, 0.0));
+        let shoulder = scene.add(Object3D::group());
+        let elbow = scene.add_child(shoulder, Object3D::group().at(0.0, 1.0, 0.0)).unwrap();
+        let joints = [(shoulder, 0.0), (elbow, -1.0)].map(|(object, y)| Joint {
+            object,
+            joint_from_mesh: Mat4::from_translation(Vec3::Y * y),
+        });
+        scene[mesh].mesh_mut().unwrap().joints = joints.to_vec();
+        (shoulder, elbow)
+    }
+
+    #[test]
+    fn meshes_follow_their_joints() {
+        let mut scene = Scene::new();
+        let (shoulder, elbow) = arm(&mut scene);
+        let bounds = |scene: &Scene| scene.bounds().map(|b| (b.min, b.max)).unwrap();
+        assert_eq!(bounds(&scene), (Vec3::new(-0.5, 0.0, 0.0), Vec3::new(0.5, 2.0, 0.0)));
+
+        scene[shoulder].transform.position.x = 3.0;
+        scene[elbow].transform.position.y = 4.0;
+        assert_eq!(bounds(&scene), (Vec3::new(2.5, 0.0, 0.0), Vec3::new(3.5, 5.0, 0.0)));
+        let at = |y| crate::Ray::new(Vec3::new(3.0, y, 9.0), Vec3::NEG_Z);
+        assert_eq!(scene.raycast(&at(4.5)).len(), 1);
+        assert_eq!(scene.raycast(&at(5.5)).len(), 0);
+
+        // Copies follow their own skeleton.
+        let mut other = Scene::new();
+        other.add(Object3D::group());
+        let copy = other.add_scene(&scene);
+        other[copy].transform.position.x = -3.0;
+        assert_eq!(bounds(&other), (Vec3::new(-0.5, 0.0, 0.0), Vec3::new(0.5, 5.0, 0.0)));
+
+        // Without a joint, its vertices are where they were made.
+        scene.remove(elbow);
+        assert_eq!(bounds(&scene), (Vec3::new(-0.5, 0.0, 0.0), Vec3::new(3.5, 2.0, 0.0)));
+    }
 
     fn names(scene: &Scene) -> Vec<&str> {
         scene.traverse().map(|v| v.object.name.as_str()).collect()

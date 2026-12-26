@@ -42,7 +42,8 @@ struct Object {
     emissive: vec4f,
     // roughness, metalness, how often the colour map repeats across and up
     surface: vec4f,
-    // strength of the normal map; opacity below which to draw nothing, or -1 to blend
+    // strength of the normal map; opacity below which to draw nothing, or -1 to blend;
+    // where its joints start in `joint_matrices`
     detail: vec4f,
     // how often the other maps repeat: metallic-roughness and normal, occlusion and emissive
     repeats: array<vec4f, 2>,
@@ -50,6 +51,9 @@ struct Object {
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(1) @binding(0) var<uniform> object: Object;
+// The upper three rows of each matrix, one after another. A texture, because WebGL
+// has no storage buffers.
+@group(1) @binding(1) var joint_matrices: texture_2d<f32>;
 
 @group(2) @binding(0) var shadow_map: texture_depth_2d;
 @group(2) @binding(1) var shadow_sampler: sampler_comparison;
@@ -87,6 +91,38 @@ fn vertex(
     return Varyings(frame.clip_from_world * world, world.xyz, normal_matrix * normal, uv);
 }
 
+// The average of the matrices of a vertex's joints.
+fn posed(joints: vec4u, weights: vec4f) -> mat4x4f {
+    let width = textureDimensions(joint_matrices).x;
+    var rows = array<vec4f, 3>();
+    for (var i = 0; i < 4; i++) {
+        let start = (u32(object.detail.z) + joints[i]) * 3u;
+        for (var row = 0u; row < 3u; row++) {
+            let at = vec2u((start + row) % width, (start + row) / width);
+            rows[row] += textureLoad(joint_matrices, at, 0) * weights[i];
+        }
+    }
+    return transpose(mat4x4f(rows[0], rows[1], rows[2], vec4f(0.0, 0.0, 0.0, 1.0)));
+}
+
+@vertex
+fn vertex_posed(
+    @location(0) position: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
+    @location(3) joints: vec4u,
+    @location(4) weights: vec4f,
+) -> Varyings {
+    let m = posed(joints, weights);
+    let world = m * vec4f(position, 1.0);
+    // As `normal_matrix` in the renderer.
+    let cofactors = mat3x3f(cross(m[1].xyz, m[2].xyz), cross(m[2].xyz, m[0].xyz), cross(m[0].xyz, m[1].xyz));
+    let side = select(1.0, -1.0, dot(m[0].xyz, cofactors[0]) < 0.0);
+    // Joints can be tiny, and lengths near 0 do not survive.
+    let n = normalize(cofactors * normal * side);
+    return Varyings(frame.clip_from_world * world, world.xyz, n, uv);
+}
+
 fn shadow_clip(position: vec3f) -> vec4f {
     return frame.shadow_from_world * object.world_from_local * vec4f(position, 1.0);
 }
@@ -94,6 +130,15 @@ fn shadow_clip(position: vec3f) -> vec4f {
 @vertex
 fn vertex_shadow(@location(0) position: vec3f) -> @builtin(position) vec4f {
     return shadow_clip(position);
+}
+
+@vertex
+fn vertex_shadow_posed(
+    @location(0) position: vec3f,
+    @location(3) joints: vec4u,
+    @location(4) weights: vec4f,
+) -> @builtin(position) vec4f {
+    return frame.shadow_from_world * posed(joints, weights) * vec4f(position, 1.0);
 }
 
 struct CutoutVaryings {
@@ -104,6 +149,17 @@ struct CutoutVaryings {
 @vertex
 fn vertex_shadow_cutout(@location(0) position: vec3f, @location(2) uv: vec2f) -> CutoutVaryings {
     return CutoutVaryings(shadow_clip(position), uv);
+}
+
+@vertex
+fn vertex_shadow_cutout_posed(
+    @location(0) position: vec3f,
+    @location(2) uv: vec2f,
+    @location(3) joints: vec4u,
+    @location(4) weights: vec4f,
+) -> CutoutVaryings {
+    let clip = frame.shadow_from_world * posed(joints, weights) * vec4f(position, 1.0);
+    return CutoutVaryings(clip, uv);
 }
 
 @fragment

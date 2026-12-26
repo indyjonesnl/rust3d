@@ -58,6 +58,14 @@ pub enum RenderError {
         /// The limit.
         max: usize,
     },
+    /// More joints than fit in a texture.
+    #[error("the scene has {count} joints; at most {max} are supported")]
+    TooManyJoints {
+        /// Joints in the scene.
+        count: usize,
+        /// Most supported.
+        max: usize,
+    },
     /// More shadow-casting lights than supported.
     #[error("{count} lights cast shadows, but only one can: turn off `cast_shadow` on the others")]
     TooManyShadows {

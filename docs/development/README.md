@@ -39,8 +39,8 @@ cargo run -p rust3d-cli -- gallery examples/scenes -o out/gallery \
     --expected examples/expected --adapter software --update
 ```
 
-To add a scene, put it in `examples/scenes` and do the same. The model in `models.json` is written by
-`scripts/make-rocket.py`.
+To add a scene, put it in `examples/scenes` and do the same. The models are written by
+`scripts/make-rocket.py` and `scripts/make-walker.py`.
 
 ## Conventions
 

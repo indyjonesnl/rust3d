@@ -20,9 +20,10 @@ progress. Public on GitHub; no crates published.
 - **Rendering**: offscreen and in windows, 4x multisampling, choice of driver, PNG, image comparison
 - **For agents**: JSON scenes, validation, reports, the `rust3d` command
 - **Snapshots**: `rust3d::snapshot` gives Rust programs what `render` and `inspect` give scene files; see [agents.md](agents.md)
-- **Gallery**: `rust3d gallery` draws all scenes, compares them with approved pictures and writes a page; eight example scenes
+- **Gallery**: `rust3d gallery` draws all scenes, compares them with approved pictures and writes a page; nine example scenes
 - **Picking**: `Camera::ray` and `Scene::raycast`, clicks and taps in windows and browsers, and `rust3d pick` for a pixel
 - **Animation**: position, rotation and scale over time, blended by weight; from Rust, JSON and glTF. `--time` shows any moment
+- **Skeletons**: glTF characters move, on the GPU; picking, bounds and shadows follow
 - **Looking around**: `OrbitControls`, mouse input, and `rust3d view`, which follows changes to a scene file, its images and its models
 
 Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
@@ -34,8 +35,9 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 | All tests, with all features | lavapipe, VROOOM `cf2c4ab`, NVIDIA RTX 5070, Intel integrated; Linux x86-64 |
 | Picking | Rays through every pixel of two pictures hit the mesh that was drawn there, but for at most 8 pixels on edges |
 | Animation | Curves against polynomials and hand-computed positions. Khronos' InterpolationTest, BoxAnimated and CesiumMilkTruck looked at by eye at several times |
+| Skeletons | Rays against a picture of 150 bent tubes, light and shadow of a bent one; Khronos' Fox, CesiumMan and BrainStem looked at by eye at several times |
 | Pictures looked at by eye | All scenes in `examples/scenes`; `lighting`, `procedural_geometry`, `headless` |
-| glTF | 35 of Khronos' sample models, looked at by eye; all of their test cards pass for what is supported. They are not in this repository. 40,000 randomly damaged ones, half of them animated, caused no panic |
+| glTF | 35 of Khronos' sample models, looked at by eye; all of their test cards pass for what is supported. They are not in this repository. 60,000 randomly damaged ones, some animated or with a skeleton, caused no panic |
 | `rotating_cube` | X11 (through Xwayland): two screenshots show it turning. Wayland: ran without errors, picture not captured |
 | `rust3d view` | Virtual X11 display with a simulated mouse: turning, zooming, reloading, and surviving a broken file. CI opens a window for 5 frames |
 | GitHub Actions | Passes; the pictures drawn there match the approved ones exactly |
@@ -79,10 +81,9 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 
 ## Next tasks
 
-1. **Skins**, so that glTF characters move: their joints already do.
-2. **Vertex colours and spotlights**, the most common things that glTF import still leaves out.
+1. **Culling and instancing**, for scenes with thousands of objects.
+2. **Vertex colours, spotlights and morph targets**, the most common things that glTF import still leaves out.
 3. **Environments from `.hdr` files**, and showing them as the background.
 4. **Browsers, continued**: iPhones, Safari, other systems.
-5. **Culling and instancing**, for scenes with thousands of objects.
 
 Before publishing crates: test Windows and macOS.

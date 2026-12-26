@@ -4,8 +4,8 @@ use std::{
 };
 
 use rust3d_core::{
-    Aabb, AlphaMode, Camera, Color, Environment, Geometry, Light, MapSlot, Material, Mesh,
-    ObjectKind, Scene, ToneMapping,
+    Aabb, AlphaMode, Camera, Color, Environment, Geometry, Influences, Light, MapSlot, Material,
+    Mesh, ObjectKind, Scene, ToneMapping,
     math::{Mat4, Vec3, Vec4},
 };
 use wgpu::util::DeviceExt;
@@ -30,6 +30,10 @@ const OBJECT_FLOATS: usize = 16 + 12 + 12 + 4 + 8;
 /// Distance between `Object`s, in floats: 256 bytes, the largest alignment any
 /// adapter may require of dynamic offsets.
 const OBJECT_STRIDE: usize = 64;
+/// Matrices in each row of the texture with joints.
+const JOINTS_PER_ROW: usize = 256;
+/// Floats per joint: three texels, the upper rows of a matrix.
+const JOINT_FLOATS: usize = 12;
 /// Width and height of the shadow map in texels.
 const SHADOW_SIZE: u32 = 2048;
 
@@ -155,8 +159,14 @@ impl RendererBuilder {
             Pipelines::new(&device, &textures.layout, output.view_format(), self.samples);
         let frame_uniforms =
             Uniforms::new(&device, &pipelines.frame_layout, FRAME_FLOATS, FRAME_FLOATS);
-        let object_uniforms =
-            Uniforms::new(&device, &pipelines.object_layout, OBJECT_STRIDE * 64, OBJECT_FLOATS);
+        let joints = joint_texture(&device, 1);
+        let object_uniforms = Uniforms::with_texture(
+            &device,
+            &pipelines.object_layout,
+            OBJECT_STRIDE * 64,
+            OBJECT_FLOATS,
+            Some(&joints.create_view(&Default::default())),
+        );
         let renderer = Renderer {
             attachments: Attachments::new(&device, &output, self.width, self.height, self.samples),
             adapter: selection.info,
@@ -169,6 +179,7 @@ impl RendererBuilder {
             pipelines,
             frame_uniforms,
             object_uniforms,
+            joints,
             output,
             error,
             queue,
@@ -206,6 +217,8 @@ pub struct Renderer {
     pipelines: Pipelines,
     frame_uniforms: Uniforms,
     object_uniforms: Uniforms,
+    /// The matrices of all joints in the frame, bound with `object_uniforms`.
+    joints: wgpu::Texture,
     surroundings: Surroundings,
     /// Uploaded geometries by address. The `Weak` inside keeps the address from
     /// being reused while the entry exists.
@@ -388,11 +401,8 @@ impl Renderer {
             0,
             bytemuck::cast_slice(&frame.uniforms),
         );
-        self.object_uniforms.reserve(
-            &self.device,
-            &self.pipelines.object_layout,
-            frame.objects.len(),
-        );
+        self.reserve_objects(frame);
+        self.write_joints(&frame.joints);
         self.queue.write_buffer(
             &self.object_uniforms.buffer,
             0,
@@ -400,6 +410,9 @@ impl Renderer {
         );
         for draw in &frame.draws {
             self.pipelines.prepare(&self.device, draw.pipeline);
+            if frame.casts_shadows && draw.pipeline.casts_shadow() {
+                self.pipelines.prepare_shadow(&self.device, draw.shadow_pipeline());
+            }
             self.geometries
                 .entry(address(&draw.mesh.geometry))
                 .or_insert_with(|| GpuGeometry::new(&self.device, &draw.mesh.geometry))
@@ -455,6 +468,50 @@ impl Renderer {
         self.queue.submit([encoder.finish()]);
     }
 
+    /// Makes room for all objects and joints of a frame.
+    fn reserve_objects(&mut self, frame: &FrameData<'_>) {
+        let rows = frame.joints.len().div_ceil(JOINTS_PER_ROW * JOINT_FLOATS) as u32;
+        let floats = self.object_uniforms.floats();
+        let enlarge_joints = rows > self.joints.height();
+        if !enlarge_joints && frame.objects.len() <= floats {
+            return;
+        }
+        if enlarge_joints {
+            let rows = rows.next_power_of_two().min(self.max_size).max(rows);
+            self.joints = joint_texture(&self.device, rows);
+        }
+        self.object_uniforms = Uniforms::with_texture(
+            &self.device,
+            &self.pipelines.object_layout,
+            frame.objects.len().next_power_of_two().max(floats),
+            OBJECT_FLOATS,
+            Some(&self.joints.create_view(&Default::default())),
+        );
+    }
+
+    fn write_joints(&self, joints: &[f32]) {
+        if joints.is_empty() {
+            return;
+        }
+        let row = JOINTS_PER_ROW * JOINT_FLOATS;
+        let mut padded = joints.to_vec();
+        padded.resize(joints.len().next_multiple_of(row), 0.0);
+        self.queue.write_texture(
+            self.joints.as_image_copy(),
+            bytemuck::cast_slice(&padded),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some((row * size_of::<f32>()) as u32),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: self.joints.width(),
+                height: (padded.len() / row) as u32,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
     /// Fills the shadow map with the distance from the light to whatever it
     /// reaches first.
     fn draw_shadows(&mut self, frame: &FrameData<'_>, encoder: &mut wgpu::CommandEncoder) {
@@ -474,11 +531,9 @@ impl Renderer {
         pass.set_bind_group(0, &self.frame_uniforms.bind_group, &[0]);
         for draw in frame.draws.iter().filter(|draw| draw.pipeline.casts_shadow()) {
             if matches!(draw.mesh.material.alpha_mode(), AlphaMode::Cutoff(_)) {
-                pass.set_pipeline(&self.pipelines.shadow_cutout);
                 pass.set_bind_group(3, self.textures.bind_group(&draw.mesh.material), &[]);
-            } else {
-                pass.set_pipeline(&self.pipelines.shadow);
             }
+            pass.set_pipeline(&self.pipelines.shadows[&draw.shadow_pipeline()]);
             self.draw_mesh(&mut pass, draw);
         }
     }
@@ -491,6 +546,9 @@ impl Renderer {
         let offset = draw.object * OBJECT_STRIDE * size_of::<f32>();
         pass.set_bind_group(1, &self.object_uniforms.bind_group, &[offset as u32]);
         pass.set_vertex_buffer(0, geometry.vertices.slice(..));
+        if let (true, Some(influences)) = (draw.pipeline.posed, &geometry.influences) {
+            pass.set_vertex_buffer(1, influences.slice(..));
+        }
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..*count, 0, 0..1);
     }
@@ -703,6 +761,24 @@ fn reflection_map(
         })
 }
 
+fn joint_texture(device: &wgpu::Device, rows: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("rust3d joints"),
+        size: wgpu::Extent3d {
+            width: JOINTS_PER_ROW as u32 * 3,
+            height: rows,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba32Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        texture_binding_view_dimension: None,
+        view_formats: &[],
+    })
+}
+
 /// Fits the shadow map around everything that casts shadows. Returns the matrix
 /// to its clip space and the size of a texel in the world.
 fn fit_shadow(towards_light: Vec3, casters: &[Aabb]) -> Option<(Mat4, f32)> {
@@ -725,12 +801,11 @@ fn fit_shadow(towards_light: Vec3, casters: &[Aabb]) -> Option<(Mat4, f32)> {
     Some((clip_from_light * light_from_world, extent / SHADOW_SIZE as f32))
 }
 
-/// A growable uniform buffer bound at a dynamic offset.
+/// A uniform buffer bound at a dynamic offset.
 #[derive(Debug)]
 struct Uniforms {
     buffer: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
-    binding_floats: usize,
 }
 
 impl Uniforms {
@@ -740,6 +815,16 @@ impl Uniforms {
         floats: usize,
         binding_floats: usize,
     ) -> Self {
+        Self::with_texture(device, layout, floats, binding_floats, None)
+    }
+
+    fn with_texture(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        floats: usize,
+        binding_floats: usize,
+        texture: Option<&wgpu::TextureView>,
+    ) -> Self {
         let bytes = |floats: usize| (floats * size_of::<f32>()) as u64;
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rust3d uniforms"),
@@ -747,25 +832,28 @@ impl Uniforms {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let mut entries = vec![wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: &buffer,
+                offset: 0,
+                size: wgpu::BufferSize::new(bytes(binding_floats)),
+            }),
+        }];
+        entries.extend(texture.map(|view| wgpu::BindGroupEntry {
+            binding: 1,
+            resource: wgpu::BindingResource::TextureView(view),
+        }));
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("rust3d uniforms"),
             layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: &buffer,
-                    offset: 0,
-                    size: wgpu::BufferSize::new(bytes(binding_floats)),
-                }),
-            }],
+            entries: &entries,
         });
-        Self { buffer, bind_group, binding_floats }
+        Self { buffer, bind_group }
     }
 
-    fn reserve(&mut self, device: &wgpu::Device, layout: &wgpu::BindGroupLayout, floats: usize) {
-        if (floats * size_of::<f32>()) as u64 > self.buffer.size() {
-            *self = Self::new(device, layout, floats.next_power_of_two(), self.binding_floats);
-        }
+    fn floats(&self) -> usize {
+        self.buffer.size() as usize / size_of::<f32>()
     }
 }
 
@@ -774,6 +862,7 @@ impl Uniforms {
 struct GpuGeometry {
     source: Weak<rust3d_core::GeometryData>,
     vertices: wgpu::Buffer,
+    influences: Option<wgpu::Buffer>,
     triangles: Option<(wgpu::Buffer, u32)>,
     lines: Option<(wgpu::Buffer, u32)>,
 }
@@ -793,7 +882,16 @@ impl GpuGeometry {
             contents: bytemuck::cast_slice(&vertices),
             usage: wgpu::BufferUsages::VERTEX,
         });
-        Self { source: Arc::downgrade(geometry.as_arc()), vertices, triangles: None, lines: None }
+        let influences: Vec<[u32; 6]> = geometry.influences().iter().map(pack_influences).collect();
+        let influences = (!influences.is_empty()).then(|| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("rust3d influences"),
+                contents: bytemuck::cast_slice(&influences),
+                usage: wgpu::BufferUsages::VERTEX,
+            })
+        });
+        let source = Arc::downgrade(geometry.as_arc());
+        Self { source, vertices, influences, triangles: None, lines: None }
     }
 
     fn prepare(&mut self, device: &wgpu::Device, geometry: &Geometry, lines: bool) {
@@ -811,6 +909,14 @@ impl GpuGeometry {
             self.triangles.get_or_insert_with(|| upload(geometry.indices()));
         }
     }
+}
+
+/// Four 16-bit integers and four floats.
+fn pack_influences(influences: &Influences) -> [u32; 6] {
+    let [a, b, c, d] = influences.joints;
+    let [ab, cd] = [[a, b], [c, d]].map(bytemuck::cast::<[u16; 2], u32>);
+    let [w0, w1, w2, w3] = influences.weights.map(f32::to_bits);
+    [ab, cd, w0, w1, w2, w3]
 }
 
 /// Every edge of every triangle once.
@@ -834,6 +940,16 @@ struct PipelineKey {
     mirrored: bool,
     /// There are textures other than of colour.
     detailed: bool,
+    /// Joints move the vertices.
+    posed: bool,
+}
+
+/// What varies between the pipelines that draw shadows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct ShadowKey {
+    /// The material has holes.
+    cutout: bool,
+    posed: bool,
 }
 
 impl PipelineKey {
@@ -849,15 +965,28 @@ const VERTEX_LAYOUT: wgpu::VertexBufferLayout<'_> = wgpu::VertexBufferLayout {
     attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
 };
 
+/// Joints and weights; see `pack_influences`.
+const INFLUENCE_LAYOUT: wgpu::VertexBufferLayout<'_> = wgpu::VertexBufferLayout {
+    array_stride: 24,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![3 => Uint16x4, 4 => Float32x4],
+};
+
+fn vertex_buffers(posed: bool) -> &'static [Option<wgpu::VertexBufferLayout<'static>>] {
+    const ALL: [Option<wgpu::VertexBufferLayout<'static>>; 2] =
+        [Some(VERTEX_LAYOUT), Some(INFLUENCE_LAYOUT)];
+    if posed { &ALL } else { &ALL[..1] }
+}
+
 #[derive(Debug)]
 struct Pipelines {
     shader: wgpu::ShaderModule,
     frame_layout: wgpu::BindGroupLayout,
     object_layout: wgpu::BindGroupLayout,
     surroundings_layout: wgpu::BindGroupLayout,
-    shadow: wgpu::RenderPipeline,
-    /// As `shadow`, for materials with holes.
-    shadow_cutout: wgpu::RenderPipeline,
+    /// For shadows, without and with the material's textures.
+    shadow_layouts: [wgpu::PipelineLayout; 2],
+    shadows: HashMap<ShadowKey, wgpu::RenderPipeline>,
     layout: wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
     samples: u32,
@@ -871,23 +1000,35 @@ impl Pipelines {
         format: wgpu::TextureFormat,
         samples: u32,
     ) -> Self {
-        let bind_group_layout = |floats: usize| {
+        let bind_group_layout = |floats: usize, texture: Option<wgpu::BindGroupLayoutEntry>| {
+            let mut entries = vec![wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: wgpu::BufferSize::new((floats * size_of::<f32>()) as u64),
+                },
+                count: None,
+            }];
+            entries.extend(texture);
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("rust3d uniforms"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: true,
-                        min_binding_size: wgpu::BufferSize::new((floats * size_of::<f32>()) as u64),
-                    },
-                    count: None,
-                }],
+                entries: &entries,
             })
         };
-        let frame_layout = bind_group_layout(FRAME_FLOATS);
-        let object_layout = bind_group_layout(OBJECT_FLOATS);
+        let frame_layout = bind_group_layout(FRAME_FLOATS, None);
+        let joints = wgpu::BindGroupLayoutEntry {
+            binding: 1,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let object_layout = bind_group_layout(OBJECT_FLOATS, Some(joints));
         let surroundings_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("rust3d surroundings"),
@@ -938,21 +1079,33 @@ impl Pipelines {
         });
         let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
         let (frame, object) = (Some(&frame_layout), Some(&object_layout));
-        let shadow = shadow_pipeline(device, &shader, &[frame, object], false);
-        let shadow_cutout =
-            shadow_pipeline(device, &shader, &[frame, object, None, Some(texture_layout)], true);
+        // Without the shadow map, which these draw to.
+        let shadow_layouts = [&[frame, object][..], &[frame, object, None, Some(texture_layout)]];
+        let shadow_layouts = shadow_layouts.map(|bind_group_layouts| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("rust3d shadows"),
+                bind_group_layouts,
+                immediate_size: 0,
+            })
+        });
         Self {
             shader,
             frame_layout,
             object_layout,
             surroundings_layout,
-            shadow,
-            shadow_cutout,
+            shadow_layouts,
+            shadows: HashMap::new(),
             layout,
             format,
             samples,
             cache: HashMap::new(),
         }
+    }
+
+    fn prepare_shadow(&mut self, device: &wgpu::Device, key: ShadowKey) {
+        let layout = &self.shadow_layouts[usize::from(key.cutout)];
+        let shader = &self.shader;
+        self.shadows.entry(key).or_insert_with(|| shadow_pipeline(device, shader, layout, key));
     }
 
     fn prepare(&mut self, device: &wgpu::Device, key: PipelineKey) {
@@ -963,9 +1116,9 @@ impl Pipelines {
                 layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module: shader,
-                    entry_point: Some("vertex"),
+                    entry_point: Some(if key.posed { "vertex_posed" } else { "vertex" }),
                     compilation_options: Default::default(),
-                    buffers: &[Some(VERTEX_LAYOUT)],
+                    buffers: vertex_buffers(key.posed),
                 },
                 primitive: wgpu::PrimitiveState {
                     topology: if key.lines {
@@ -1010,26 +1163,26 @@ impl Pipelines {
     }
 }
 
-/// Draws distances only. Does not bind the shadow map, which it writes to.
+/// Draws distances only.
 fn shadow_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
-    bind_group_layouts: &[Option<&wgpu::BindGroupLayout>],
-    cutout: bool,
+    layout: &wgpu::PipelineLayout,
+    key: ShadowKey,
 ) -> wgpu::RenderPipeline {
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("rust3d shadows"),
-        bind_group_layouts,
-        immediate_size: 0,
-    });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("rust3d shadows"),
-        layout: Some(&layout),
+        layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some(if cutout { "vertex_shadow_cutout" } else { "vertex_shadow" }),
+            entry_point: Some(match (key.cutout, key.posed) {
+                (false, false) => "vertex_shadow",
+                (false, true) => "vertex_shadow_posed",
+                (true, false) => "vertex_shadow_cutout",
+                (true, true) => "vertex_shadow_cutout_posed",
+            }),
             compilation_options: Default::default(),
-            buffers: &[Some(VERTEX_LAYOUT)],
+            buffers: vertex_buffers(key.posed),
         },
         // Both sides block light, so that planes and open shapes work.
         primitive: Default::default(),
@@ -1043,7 +1196,7 @@ fn shadow_pipeline(
             bias: wgpu::DepthBiasState { constant: 0, slope_scale: 2.5, clamp: 0.0 },
         }),
         multisample: Default::default(),
-        fragment: cutout.then(|| wgpu::FragmentState {
+        fragment: key.cutout.then(|| wgpu::FragmentState {
             module: shader,
             entry_point: Some("fragment_shadow_cutout"),
             compilation_options: Default::default(),
@@ -1064,10 +1217,19 @@ struct Draw<'a> {
     depth: f32,
 }
 
+impl Draw<'_> {
+    fn shadow_pipeline(&self) -> ShadowKey {
+        let cutout = matches!(self.mesh.material.alpha_mode(), AlphaMode::Cutoff(_));
+        ShadowKey { cutout, posed: self.pipeline.posed }
+    }
+}
+
 /// Everything the GPU needs to know about a frame.
 struct FrameData<'a> {
     uniforms: Vec<f32>,
     objects: Vec<f32>,
+    /// The matrices of all joints.
+    joints: Vec<f32>,
     draws: Vec<Draw<'a>>,
     casts_shadows: bool,
 }
@@ -1088,6 +1250,7 @@ impl<'a> FrameData<'a> {
         let mut ambient = Vec3::ZERO;
         let mut lights: Vec<[f32; 8]> = Vec::new();
         let mut objects = Vec::new();
+        let mut joints: Vec<f32> = Vec::new();
         let mut draws = Vec::new();
         // Index of, and direction towards, lights that cast shadows.
         let mut shadow_lights: Vec<(usize, Vec3)> = Vec::new();
@@ -1126,18 +1289,40 @@ impl<'a> FrameData<'a> {
                         }
                     }
                     let object = objects.len() / OBJECT_STRIDE;
-                    push_object(&mut objects, visit.world, &mesh.material);
-                    let bounds = mesh.geometry.bounds();
-                    let centre = visit.world.transform_point3((bounds.min + bounds.max) * 0.5);
+                    let pose = scene.joint_matrices(mesh);
+                    let first_joint = joints.len() / JOINT_FLOATS;
+                    push_object(&mut objects, visit.world, &mesh.material, first_joint);
+                    let (bounds, mirrored) = match &pose {
+                        Some(pose) => {
+                            if !pose.iter().all(Mat4::is_finite) {
+                                let name = visit.object.name.clone();
+                                return Err(RenderError::Transform { name });
+                            }
+                            let rows = pose.iter().map(Mat4::transpose);
+                            joints.extend(
+                                rows.flat_map(|m| {
+                                    [m.x_axis, m.y_axis, m.z_axis].map(|row| row.to_array())
+                                })
+                                .flatten(),
+                            );
+                            (mesh.geometry.posed_bounds(pose), pose[0].determinant() < 0.0)
+                        }
+                        None => (
+                            mesh.geometry.bounds().transformed(visit.world),
+                            visit.world.determinant() < 0.0,
+                        ),
+                    };
+                    let centre = (bounds.min + bounds.max) * 0.5;
                     let pipeline = PipelineKey {
                         lines: mesh.material.is_wireframe(),
                         transparent: mesh.material.is_transparent(),
                         double_sided: mesh.material.is_double_sided(),
-                        mirrored: visit.world.determinant() < 0.0,
+                        mirrored,
                         detailed: mesh.material.maps().any(|(slot, _)| slot != MapSlot::Color),
+                        posed: pose.is_some(),
                     };
                     if pipeline.casts_shadow() {
-                        casters.push(bounds.transformed(visit.world));
+                        casters.push(bounds);
                     }
                     draws.push(Draw {
                         mesh,
@@ -1148,6 +1333,11 @@ impl<'a> FrameData<'a> {
                 }
                 _ => {}
             }
+        }
+        let max_joints = max_texture_size as usize * JOINTS_PER_ROW;
+        if joints.len() / JOINT_FLOATS > max_joints {
+            let count = joints.len() / JOINT_FLOATS;
+            return Err(RenderError::TooManyJoints { count, max: max_joints });
         }
         if lights.len() > MAX_LIGHTS {
             return Err(RenderError::TooManyLights { count: lights.len(), max: MAX_LIGHTS });
@@ -1185,7 +1375,7 @@ impl<'a> FrameData<'a> {
         uniforms.extend([0.0; 9 * 4]);
         uniforms.extend(lights.as_flattened());
         uniforms.resize(FRAME_FLOATS, 0.0);
-        Ok(Self { uniforms, objects, draws, casts_shadows: shadow.is_some() })
+        Ok(Self { uniforms, objects, joints, draws, casts_shadows: shadow.is_some() })
     }
 
     /// Where `environment` starts in `uniforms`.
@@ -1201,7 +1391,7 @@ impl<'a> FrameData<'a> {
 }
 
 /// Appends an `Object` for the shader, padded to the stride.
-fn push_object(objects: &mut Vec<f32>, world: Mat4, material: &Material) {
+fn push_object(objects: &mut Vec<f32>, world: Mat4, material: &Material, first_joint: usize) {
     let end = objects.len() + OBJECT_STRIDE;
     let (roughness, metalness, emissive, unlit) = match material {
         Material::Standard(m) => (m.roughness, m.metalness, m.emissive, 0.0),
@@ -1227,7 +1417,7 @@ fn push_object(objects: &mut Vec<f32>, world: Mat4, material: &Material) {
     objects.extend([emissive.r, emissive.g, emissive.b, unlit]);
     objects.extend([roughness, metalness]);
     objects.extend(repeat(MapSlot::Color));
-    objects.extend([normal_scale, cutoff, 0.0, 0.0]);
+    objects.extend([normal_scale, cutoff, first_joint as f32, 0.0]);
     objects.extend(MapSlot::ALL[1..].iter().flat_map(|&slot| repeat(slot)));
     objects.resize(end, 0.0);
 }

@@ -37,3 +37,6 @@ taps; `rust3d pick`. The scenes page shows the name of what is tapped.
 
 Then: animation of position, rotation and scale. `Scene::animations`, `Scene::animate` and `Scene::play`, `Curve`,
 `animation` and `play` in JSON, animations from glTF, and `--time` for `render`, `inspect`, `pick` and `gallery`.
+
+Then: skeletons. Characters from glTF move; `Mesh::joints`, `BufferGeometry::influences` and
+`Scene::joint_matrices`. `Mesh` has a new field, so make meshes with `Mesh::new`.

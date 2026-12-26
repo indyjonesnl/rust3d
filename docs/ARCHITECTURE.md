@@ -39,6 +39,9 @@ world matrix; matrices are computed on the way, so nothing can be stale and ther
 Materials are small values stored in each mesh. `Texture` is a shared handle like `Geometry`; see
 [ADR 7](decisions/0007-textures.md).
 
+A mesh with a skeleton lists its `joints`: other objects in the scene. Its vertices follow those, up to four each, and its own
+transform is ignored. Copying a scene ties the copies to their own skeletons.
+
 `Scene::animations` holds movements: for each object, curves for position, rotation or scale. `Scene::animate(time)` sets the
 transforms to what they are at that time. It depends on nothing else, so any moment can be drawn or tested directly; see
 [ADR 12](decisions/0012-animation-as-a-function-of-time.md).
@@ -54,7 +57,7 @@ sRGB and stored linear. Light intensities have three.js's meaning.
 1. **Collect.** Walk the scene once. Pack lights and per-object data into float arrays and
    list the draws: opaque in scene order, then transparent from back to front. Bad input
    (non-finite matrices, too many lights) is an error here, before the GPU is involved.
-2. **Upload.** Write uniforms. Upload geometries and textures not seen before, the latter with
+2. **Upload.** Write uniforms, and the matrices of all joints into one texture, which works in WebGL too. The vertex shader blends them. Upload geometries and textures not seen before, the latter with
    mipmaps, and build pipelines for
    new combinations of topology, blending, culling and winding.
 3. **Shadows**, if a light casts them: draw the distance from the light to opaque meshes into a 2048 x 2048

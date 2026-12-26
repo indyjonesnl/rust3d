@@ -154,6 +154,9 @@ pub struct MeshReport {
     pub vertices: usize,
     /// Triangle count.
     pub triangles: usize,
+    /// Number of joints in its skeleton, if it has one.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub joints: usize,
     /// `basic` or `standard`.
     pub material: &'static str,
     /// Base colour.
@@ -168,6 +171,11 @@ pub struct MeshReport {
     /// Where the bounds land on screen, or `null` if entirely out of view.
     /// Occlusion by other objects is not considered.
     pub screen: Option<ScreenRect>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "serde wants it like this")]
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 /// A texture.
@@ -294,8 +302,12 @@ impl SceneReport {
                 ObjectKind::Group => "group",
                 ObjectKind::Mesh(mesh) => {
                     report.totals.meshes += 1;
-                    let bounds = mesh.geometry.bounds().transformed(visit.world);
-                    let screen = screen_rect(mesh.geometry.bounds(), clip_from_world * visit.world);
+                    let bounds = scene.mesh_bounds(mesh, visit.world);
+                    let screen = if mesh.joints.is_empty() {
+                        screen_rect(mesh.geometry.bounds(), clip_from_world * visit.world)
+                    } else {
+                        screen_rect(bounds, clip_from_world)
+                    };
                     if visit.visible {
                         report.totals.triangles += mesh.geometry.triangle_count();
                         any_lit |= matches!(mesh.material, Material::Standard(_));
@@ -322,6 +334,7 @@ impl SceneReport {
                         geometry: mesh.geometry.kind(),
                         vertices: mesh.geometry.positions().len(),
                         triangles: mesh.geometry.triangle_count(),
+                        joints: mesh.joints.len(),
                         material: match mesh.material {
                             Material::Basic(_) => "basic",
                             Material::Standard(_) => "standard",

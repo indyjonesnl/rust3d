@@ -641,6 +641,113 @@ fn neutral_tone_mapping_compresses_highlights() {
     assert_close(centre(&render(&scene)), Color::hex(0x44aa88));
 }
 
+/// An upright tube from y = -1 to 1 that follows two joints, one half way up, with a
+/// gradual transition. Returns the upper joint.
+fn tube(scene: &mut Scene, material: impl Into<Material>) -> ObjectId {
+    let tube = Geometry::from(CylinderGeometry::new(0.25, 0.25, 2.0).segments(12));
+    // The cylinder has no vertices between its ends, so stack some.
+    let (mut positions, mut normals, mut indices) = (Vec::new(), Vec::new(), Vec::new());
+    for i in 0..10 {
+        let first = positions.len() as u32;
+        let height = |y: f32| (y + 1.0) * 0.1 - 1.0 + i as f32 * 0.2;
+        positions.extend(tube.positions().iter().map(|&[x, y, z]| [x, height(y), z]));
+        normals.extend_from_slice(tube.normals());
+        indices.extend(tube.indices().iter().map(|index| index + first));
+    }
+    let upper = |y: f32| (y * 2.0 + 0.5).clamp(0.0, 1.0);
+    let weights = positions.iter().map(|p| [0.0, 1.0 - upper(p[1]), upper(p[1]), 0.0]).collect();
+    let joints = vec![[9, 0, 1, 9]; positions.len()];
+    let geometry = BufferGeometry::new(positions)
+        .normals(normals)
+        .indices(indices)
+        .influences(joints, weights);
+
+    let mut mesh = Mesh::new(geometry.build().unwrap(), material);
+    let lower = scene.add(Object3D::group().at(0.0, -1.0, 0.0));
+    let upper = scene.add_child(lower, Object3D::group().at(0.0, 1.0, 0.0)).unwrap();
+    for (object, y) in [(lower, 1.0), (upper, 0.0)] {
+        let joint_from_mesh = math::Mat4::from_translation(Vec3::Y * y);
+        mesh.joints.push(Joint { object, joint_from_mesh });
+    }
+    // Where the mesh itself is does not matter.
+    scene.add(mesh.at(7.0, 7.0, 7.0));
+    upper
+}
+
+#[test]
+fn bent_meshes_are_where_rays_find_them() {
+    let mut scene = Scene::new();
+    // More than fit in one row of the texture with joints.
+    for i in 0..150 {
+        let upper = tube(&mut scene, BasicMaterial::new().color(0x010203 * (i + 1)));
+        scene[upper].transform.set_euler(0.3, 0.0, 1.2);
+        let lower = scene.parent(upper).unwrap();
+        scene[lower].transform.position.x = -1.5 + i as f32 * 0.02;
+        scene[lower].transform.position.z = i as f32 * -0.05;
+    }
+    let camera = OrthographicCamera::new(4.0, 1.0, 0.1, 20.0).at(0.0, 0.0, 8.0);
+    let size = SIZE * 2;
+    let mut renderer = Renderer::builder(size, size).samples(1).build().unwrap();
+    let image = renderer.render_image(&scene, &camera).unwrap();
+    let (mut wrong, mut seen) = (0, std::collections::HashSet::new());
+    // Not every pixel, because that takes minutes.
+    let mut looked = 0;
+    for (i, pixel) in image.pixels().iter().enumerate().step_by(37) {
+        looked += 1;
+        let at = |i: usize| (i as f32 + 0.5) / size as f32;
+        let hits = scene.raycast(&camera.ray(at(i % size as usize), at(i / size as usize)));
+        let color = hits.first().map_or(Color::BLACK, |hit| {
+            seen.insert(hit.object);
+            scene[hit.object].mesh().unwrap().material.color()
+        });
+        let [r, g, b] = color.to_srgb8();
+        wrong += usize::from(*pixel != [r, g, b, 255]);
+    }
+    assert!(seen.len() > 40, "{} seen", seen.len());
+    // Rounding may decide pixels on the many edges.
+    assert!(wrong * 100 <= looked, "{wrong} of {looked} pixels differ");
+}
+
+#[test]
+fn bent_meshes_are_lit_and_cast_shadows_as_they_are() {
+    let light = |scene: &mut Scene, shadow| {
+        let light = DirectionalLight::new(Color::WHITE, 2.0).cast_shadow(shadow);
+        scene.add(light.at(0.0, 0.0, 5.0).looking_at(0.0, 0.0, 0.0));
+    };
+    // The upper half leans back by 60 degrees, so it gets half the light. It is seen
+    // where y = cos 60 * 0.75, and scale must not matter.
+    let mut scene = Scene::new();
+    light(&mut scene, false);
+    let upper = tube(&mut scene, StandardMaterial::new());
+    scene[upper].transform.set_euler(-PI / 3.0, 0.0, 0.0);
+    scene[upper].transform.scale = Vec3::new(1.0, 1.0, 0.5);
+    let image = render(&scene);
+    // White surfaces: light * (0.96 + reflections) / PI * cos; compare with a plain
+    // square that leans the same way.
+    let mut plain = Scene::new();
+    light(&mut plain, false);
+    plain.add(square(StandardMaterial::new()).rotated(-60.0, 0.0, 0.0));
+    let expected = centre(&render(&plain));
+    let actual = image.pixel(SIZE / 2, SIZE / 2 - 14).unwrap();
+    assert!(actual[0].abs_diff(expected[0]) <= 2, "{actual:?} instead of {expected:?}");
+
+    // Bent to the right, it shades a wall to the right, and no longer above.
+    let mut scene = Scene::new();
+    light(&mut scene, true);
+    let upper = tube(&mut scene, StandardMaterial::new());
+    let lower = scene.parent(upper).unwrap();
+    scene[lower].transform.position.z = 6.0;
+    scene[upper].transform.set_euler(0.0, 0.0, -PI / 2.0);
+    scene.add(Mesh::new(PlaneGeometry::new(4.0, 4.0), StandardMaterial::new()));
+    // The camera is between tube and wall.
+    let image = render(&scene);
+    let dark = |x: f32, y: f32| {
+        let pixel = |v: f32| ((v + 1.0) * SIZE as f32 / 2.0) as u32;
+        image.pixel(pixel(x), pixel(-y)).unwrap()[0] < 10
+    };
+    assert_eq!([dark(0.75, 0.0), dark(0.0, 0.75), dark(0.0, -0.75)], [true, false, true]);
+}
+
 #[test]
 fn rays_hit_exactly_what_is_drawn() {
     // Every mesh has its own colour, so the picture tells which one is where.
