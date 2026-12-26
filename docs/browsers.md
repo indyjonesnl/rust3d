@@ -50,7 +50,10 @@ simulated fingers. After `scripts/web.sh scenes` and `cargo build -p rust3d-cli`
 - Chrome 158, WebGPU, without a visible window: `rotating_cube` and the castle, models and textures scenes. The pictures were read
   from the texture that the program draws to, because Chrome's own screenshots showed no WebGPU there, not even for a page without rust3d.
 
-**Not tested**: real phones, Safari, other systems.
+**On one Android 17 phone**, by its owner: the scenes page works in Chrome and in Firefox 162. Firefox first reported WebGL
+as disabled, until it was closed completely and started again. What had disabled it is unknown.
+
+**Not tested**: iPhones, Safari, Windows, macOS.
 
 ## Which GPU
 
