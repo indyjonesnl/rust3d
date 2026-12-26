@@ -104,6 +104,11 @@ impl Viewer {
             }
         }
         frame.input.orbit(&mut self.controls, camera);
+        if let Some(at) = frame.input.click {
+            let hits = scene.raycast(&camera.ray(at.x, at.y));
+            let path = hits.first().and_then(|hit| scene.path(hit.object));
+            eprintln!("clicked {}", path.as_deref().unwrap_or("nothing"));
+        }
     }
 
     /// Shows the file if it or one it mentions has changed, and returns whether it did.

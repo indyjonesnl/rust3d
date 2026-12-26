@@ -1,6 +1,6 @@
 use glam::{Mat4, Vec3};
 
-use crate::Transform;
+use crate::{Ray, Transform};
 
 /// A viewpoint. Clip space is right-handed with depth in `0.0..=1.0`.
 pub trait Camera {
@@ -27,6 +27,20 @@ pub trait Camera {
     fn view_matrix(&self) -> Mat4 {
         let t = self.transform();
         Mat4::from_rotation_translation(t.rotation, t.position).inverse()
+    }
+
+    /// The ray that runs through a point of the picture, from the near to the far
+    /// clipping plane. `(0, 0)` is the top left and `(1, 1)` the bottom right.
+    ///
+    /// See [`Scene::raycast`](crate::Scene::raycast).
+    fn ray(&self, x: f32, y: f32) -> Ray {
+        let view_from_clip = self.projection_matrix().inverse();
+        let world_from_view = self.view_matrix().inverse();
+        let [start, end] = [0.0, 1.0].map(|depth| {
+            let point = Vec3::new(x * 2.0 - 1.0, 1.0 - y * 2.0, depth);
+            world_from_view.transform_point3(view_from_clip.project_point3(point))
+        });
+        Ray { length: start.distance(end), ..Ray::new(start, end - start) }
     }
 }
 

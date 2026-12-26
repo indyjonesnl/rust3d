@@ -31,3 +31,6 @@ Then: browsers. Programs that use `window::run` compile to WebAssembly and draw 
 
 Then: environments (`Scene::environment`, `environment` in JSON), which metal and other shiny surfaces
 reflect, and tone mapping (`Scene::tone_mapping`). Models shown by themselves now stand in a studio.
+
+Then: picking. `Camera::ray`, `Scene::raycast` and `Scene::path`; `Input::pointer` and `Input::click`, also for
+taps; `rust3d pick`. The scenes page shows the name of what is tapped.

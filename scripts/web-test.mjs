@@ -125,6 +125,11 @@ try {
       await touch("touchMove", [290, 200], [350, 200]);
       await touch("touchEnd");
       check("two fingers zoom", (await picture(path.join(out, "two-fingers.png"))) !== turned);
+      await touch("touchStart", [width / 2, height / 2]);
+      await touch("touchEnd");
+      const tapped = await picture(path.join(out, "tap.png"));
+      const name = await evaluate('document.getElementById("selected").textContent');
+      check("a tap selects an object", name && tapped !== turned, name);
       await call("Emulation.setTouchEmulationEnabled", { enabled: false });
     }
   }

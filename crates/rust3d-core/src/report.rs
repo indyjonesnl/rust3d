@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::{
     Aabb, Camera, Color, Filter, Light, MapSlot, Material, ObjectKind, Scene, Texture, ToneMapping,
-    Visit, Wrap,
+    Wrap,
 };
 
 /// A scene as seen by one camera. Serialises to JSON.
@@ -233,7 +233,7 @@ impl SceneReport {
         let mut path: Vec<String> = Vec::new();
         for visit in scene.traverse() {
             path.truncate(visit.depth);
-            path.push(segment(scene, &visit));
+            path.push(scene.label(visit.id));
             let path = path.join("/");
             report.totals.objects += 1;
 
@@ -343,17 +343,6 @@ impl SceneReport {
         }
         report
     }
-}
-
-/// One step of an object's path. Slashes in names would be ambiguous, but names
-/// are free text, so they are left alone.
-fn segment(scene: &Scene, visit: &Visit<'_>) -> String {
-    if !visit.object.name.is_empty() {
-        return visit.object.name.clone();
-    }
-    let siblings = scene.parent(visit.id).map_or(scene.roots(), |p| scene.children(p));
-    let index = siblings.iter().position(|&id| id == visit.id).unwrap_or_default();
-    format!("#{index}")
 }
 
 /// The part of the screen a box covers. Clips the box's edges against the near

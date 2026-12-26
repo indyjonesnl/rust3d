@@ -41,6 +41,12 @@ pub struct Input {
     /// move apart count as the notches with which [`orbit`](Self::orbit) enlarges
     /// the scene as much as they do.
     pub scroll: f32,
+    /// Where the mouse is, if it is over the window: `(0, 0)` is the top left and
+    /// `(1, 1)` the bottom right, as [`Camera::ray`] expects.
+    pub pointer: Option<Vec2>,
+    /// Where the left button was clicked or a finger tapped, in the same way.
+    /// Dragging is not a click.
+    pub click: Option<Vec2>,
 }
 
 impl Input {
@@ -62,10 +68,15 @@ impl Input {
 /// How much closer a notch of the wheel gets.
 const ZOOM_PER_NOTCH: f32 = 0.9;
 
+/// How far a click or tap may move, as a fraction of the window's height.
+const CLICK_DISTANCE: f32 = 0.015;
+
 /// Collects mouse and touch events between frames.
 #[derive(Debug, Default)]
 struct Pointers {
     position: Option<Vec2>,
+    /// Where the left button or the only finger went down, until it moves too far.
+    pressed: Option<Vec2>,
     left: bool,
     right: bool,
     middle: bool,
@@ -75,12 +86,20 @@ struct Pointers {
 }
 
 impl Pointers {
-    fn event(&mut self, event: &WindowEvent, height: u32) {
+    /// What happened since the previous call.
+    fn take(&mut self, size: PhysicalSize<u32>) -> Input {
+        let pointer = self.position.map(|position| fraction(position, size));
+        Input { pointer, ..std::mem::take(&mut self.input) }
+    }
+
+    fn event(&mut self, event: &WindowEvent, size: PhysicalSize<u32>) {
+        let height = size.height.max(1) as f32;
         match *event {
             WindowEvent::CursorMoved { position, .. } => {
                 let position = Vec2::new(position.x as f32, position.y as f32);
-                let moved = (position - self.position.unwrap_or(position)) / height.max(1) as f32;
+                let moved = (position - self.position.unwrap_or(position)) / height;
                 self.position = Some(position);
+                self.moved(position, height);
                 if self.left {
                     self.input.left_drag += moved;
                 }
@@ -88,10 +107,18 @@ impl Pointers {
                     self.input.right_drag += moved;
                 }
             }
+            WindowEvent::CursorLeft { .. } => self.position = None,
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
                 match button {
-                    MouseButton::Left => self.left = pressed,
+                    MouseButton::Left => {
+                        self.left = pressed;
+                        if pressed {
+                            self.pressed = self.position;
+                        } else {
+                            self.released(size);
+                        }
+                    }
                     MouseButton::Right => self.right = pressed,
                     MouseButton::Middle => self.middle = pressed,
                     _ => {}
@@ -106,7 +133,7 @@ impl Pointers {
             }
             WindowEvent::Touch(Touch { phase, location, id, .. }) => {
                 let position = Vec2::new(location.x as f32, location.y as f32);
-                self.touch(phase, id, position, height.max(1) as f32);
+                self.touch(phase, id, position, size);
             }
             // A button released elsewhere is not reported.
             WindowEvent::Focused(false) => *self = Self::default(),
@@ -114,14 +141,29 @@ impl Pointers {
         }
     }
 
-    fn touch(&mut self, phase: TouchPhase, id: u64, position: Vec2, height: f32) {
+    fn moved(&mut self, position: Vec2, height: f32) {
+        self.pressed = self.pressed.filter(|p| p.distance(position) <= CLICK_DISTANCE * height);
+    }
+
+    fn released(&mut self, size: PhysicalSize<u32>) {
+        if let Some(position) = self.pressed.take() {
+            self.input.click = Some(fraction(position, size));
+        }
+    }
+
+    fn touch(&mut self, phase: TouchPhase, id: u64, position: Vec2, size: PhysicalSize<u32>) {
+        let height = size.height.max(1) as f32;
         let known = self.fingers.iter().position(|(finger, _)| *finger == id);
         match (phase, known) {
-            (TouchPhase::Started, None) => self.fingers.push((id, position)),
+            (TouchPhase::Started, None) => {
+                self.fingers.push((id, position));
+                self.pressed = (self.fingers.len() == 1).then_some(position);
+            }
             (TouchPhase::Started | TouchPhase::Moved, Some(index)) => {
                 let before = self.fingers[index].1;
                 self.fingers[index].1 = position;
                 let moved = (position - before) / height;
+                self.moved(position, height);
                 match *self.fingers {
                     [_] => self.input.left_drag += moved,
                     [(_, a), (_, b)] => {
@@ -138,10 +180,17 @@ impl Pointers {
             }
             (TouchPhase::Ended | TouchPhase::Cancelled, Some(index)) => {
                 self.fingers.remove(index);
+                if phase == TouchPhase::Ended {
+                    self.released(size);
+                }
             }
             (_, None) => {}
         }
     }
+}
+
+fn fraction(position: Vec2, size: PhysicalSize<u32>) -> Vec2 {
+    position / Vec2::new(size.width.max(1) as f32, size.height.max(1) as f32)
 }
 
 /// Timing and input for one frame, passed to the update function.
@@ -189,6 +238,21 @@ impl Frame {
 /// let mut controls = OrbitControls::new(Vec3::ZERO);
 /// rust3d::window::run("Drag me", scene, camera, |_scene, camera, frame| {
 ///     frame.input.orbit(&mut controls, camera);
+/// })?;
+/// # Ok::<(), rust3d::Error>(())
+/// ```
+///
+/// To find out what was clicked or tapped:
+///
+/// ```no_run
+/// # use rust3d::prelude::*;
+/// # let (scene, camera) = (Scene::new(), PerspectiveCamera::new(50.0, 1.0, 0.1, 100.0));
+/// rust3d::window::run("Click me", scene, camera, |scene, camera, frame| {
+///     if let Some(at) = frame.input.click {
+///         if let Some(hit) = scene.raycast(&camera.ray(at.x, at.y)).first() {
+///             println!("{:?} at {}", scene.path(hit.object), hit.point);
+///         }
+///     }
 /// })?;
 /// # Ok::<(), rust3d::Error>(())
 /// ```
@@ -332,7 +396,7 @@ impl<C: Camera, U: FnMut(&mut Scene, &mut C, &mut Frame)> App<C, U> {
         let mut frame = Frame {
             time: (now - first).as_secs_f32(),
             delta: (now - previous).as_secs_f32(),
-            input: std::mem::take(&mut self.pointers.input),
+            input: self.pointers.take(window.inner_size()),
             exit: false,
         };
         (self.update)(&mut self.scene, &mut self.camera, &mut frame);
@@ -369,7 +433,7 @@ impl<C: Camera, U: FnMut(&mut Scene, &mut C, &mut Frame)> ApplicationHandler for
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         if let Some(view) = &self.view {
-            self.pointers.event(&event, view.window.inner_size().height);
+            self.pointers.event(&event, view.window.inner_size());
         }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
@@ -436,6 +500,8 @@ mod tests {
     use super::*;
     use winit::{dpi::PhysicalPosition, event::DeviceId};
 
+    const SIZE: PhysicalSize<u32> = PhysicalSize::new(400, 200);
+
     fn moved(x: f64, y: f64) -> WindowEvent {
         let position = PhysicalPosition::new(x, y);
         WindowEvent::CursorMoved { device_id: DeviceId::dummy(), position }
@@ -459,7 +525,7 @@ mod tests {
             button(MouseButton::Middle, ElementState::Pressed),
             moved(0.0, 50.0),
         ] {
-            mouse.event(&event, 200);
+            mouse.event(&event, SIZE);
         }
         assert!(mouse.input.left_drag.abs_diff_eq(Vec2::new(0.2, -0.1), 1e-6));
         assert!(mouse.input.right_drag.abs_diff_eq(Vec2::new(0.0, 0.25), 1e-6));
@@ -468,10 +534,10 @@ mod tests {
     #[test]
     fn losing_focus_ends_a_drag() {
         let mut mouse = Pointers::default();
-        mouse.event(&button(MouseButton::Left, ElementState::Pressed), 200);
-        mouse.event(&WindowEvent::Focused(false), 200);
-        mouse.event(&moved(0.0, 0.0), 200);
-        mouse.event(&moved(99.0, 0.0), 200);
+        mouse.event(&button(MouseButton::Left, ElementState::Pressed), SIZE);
+        mouse.event(&WindowEvent::Focused(false), SIZE);
+        mouse.event(&moved(0.0, 0.0), SIZE);
+        mouse.event(&moved(99.0, 0.0), SIZE);
         assert_eq!(mouse.input, Input::default());
     }
 
@@ -489,7 +555,7 @@ mod tests {
             touch(TouchPhase::Ended, 7, 120.0, 90.0),
             touch(TouchPhase::Started, 8, 0.0, 0.0),
         ] {
-            pointers.event(&event, 200);
+            pointers.event(&event, SIZE);
         }
         let expected = Input { left_drag: Vec2::new(0.1, -0.05), ..Input::default() };
         assert_eq!(pointers.input, expected);
@@ -505,15 +571,68 @@ mod tests {
             touch(TouchPhase::Moved, 1, 140.0, 100.0),
             touch(TouchPhase::Moved, 2, 240.0, 100.0),
         ] {
-            pointers.event(&event, 200);
+            pointers.event(&event, SIZE);
         }
         assert!(pointers.input.right_drag.abs_diff_eq(Vec2::new(0.2, 0.0), 1e-6));
         assert!(pointers.input.scroll.abs() < 1e-5);
         assert_eq!(pointers.input.left_drag, Vec2::ZERO);
 
         // Twice as far apart: everything becomes twice as large, so half as far away.
-        pointers.event(&touch(TouchPhase::Moved, 2, 340.0, 100.0), 200);
+        pointers.event(&touch(TouchPhase::Moved, 2, 340.0, 100.0), SIZE);
         let distance = ZOOM_PER_NOTCH.powf(pointers.input.scroll);
         assert!((distance - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_click_stays_in_place_and_a_drag_does_not() {
+        use ElementState::{Pressed, Released};
+        let mut mouse = Pointers::default();
+        let mut play = |events: &[WindowEvent]| {
+            for event in events {
+                mouse.event(event, SIZE);
+            }
+            mouse.take(SIZE)
+        };
+        let click = [
+            moved(100.0, 50.0),
+            button(MouseButton::Left, Pressed),
+            moved(101.0, 51.0),
+            button(MouseButton::Left, Released),
+        ];
+        let input = play(&click);
+        assert_eq!(input.click, Some(Vec2::new(0.25, 0.25)));
+        assert_eq!(input.pointer, Some(Vec2::new(0.2525, 0.255)));
+        // Even if it returns to where it began.
+        let drag = [
+            button(MouseButton::Left, Pressed),
+            moved(140.0, 51.0),
+            moved(101.0, 51.0),
+            button(MouseButton::Left, Released),
+        ];
+        assert_eq!(play(&drag).click, None);
+        let right = [button(MouseButton::Right, Pressed), button(MouseButton::Right, Released)];
+        assert_eq!(play(&right).click, None);
+        let left = WindowEvent::CursorLeft { device_id: DeviceId::dummy() };
+        assert_eq!(play(&[left]), Input::default());
+    }
+
+    #[test]
+    fn a_tap_is_a_click_unless_there_is_a_second_finger() {
+        let mut pointers = Pointers::default();
+        pointers.event(&touch(TouchPhase::Started, 1, 200.0, 100.0), SIZE);
+        pointers.event(&touch(TouchPhase::Ended, 1, 200.0, 100.0), SIZE);
+        let tap = Input { click: Some(Vec2::new(0.5, 0.5)), ..Input::default() };
+        assert_eq!(pointers.take(SIZE), tap);
+        for (phase, id) in [
+            (TouchPhase::Started, 1),
+            (TouchPhase::Started, 2),
+            (TouchPhase::Ended, 1),
+            (TouchPhase::Ended, 2),
+            (TouchPhase::Started, 3),
+            (TouchPhase::Cancelled, 3),
+        ] {
+            pointers.event(&touch(phase, id, 200.0, 100.0), SIZE);
+        }
+        assert_eq!(pointers.take(SIZE), Input::default());
     }
 }

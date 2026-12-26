@@ -7,7 +7,10 @@
 //! their images and models in another way.
 
 use rust3d::{
-    core::scene_file::{Loader, SceneFile},
+    core::{
+        Material,
+        scene_file::{Loader, SceneFile},
+    },
     prelude::*,
 };
 
@@ -57,7 +60,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (scene, camera) = file.build_with(&mut BuiltIn)?;
     let mut controls = OrbitControls::new(file.camera.look_at());
     let mut fitted = false;
-    rust3d::window::run(&name, scene, camera, move |_scene, camera, frame| {
+    let mut selected: Option<(ObjectId, Material)> = None;
+    rust3d::window::run(&name, scene, camera, move |scene, camera, frame| {
         // The scenes are made for wide pictures. Step back on upright phones.
         if !std::mem::replace(&mut fitted, true) {
             let projection = camera.projection_matrix();
@@ -65,8 +69,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             controls.zoom(camera, (1.0 / aspect).max(1.0));
         }
         frame.input.orbit(&mut controls, camera);
+
+        // A click makes an object glow and shows its name.
+        if let Some(at) = frame.input.click {
+            if let Some((id, material)) = selected.take() {
+                scene[id].mesh_mut().expect("it was a mesh").material = material;
+            }
+            let hit = scene.raycast(&camera.ray(at.x, at.y)).first().copied();
+            if let Some(Hit { object, .. }) = hit {
+                let material = &mut scene[object].mesh_mut().expect("rays hit meshes").material;
+                selected = Some((object, material.clone()));
+                if let Material::Standard(material) = material {
+                    material.emissive = Color::hex(0x804000);
+                    material.emissive_map = None;
+                }
+            }
+            show(&hit.and_then(|hit| scene.path(hit.object)).unwrap_or_default());
+        }
     })?;
     Ok(())
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn show(name: &str) {
+    println!("{name}");
+}
+
+/// The page shows this attribute.
+#[cfg(target_family = "wasm")]
+fn show(name: &str) {
+    let canvas = web_sys::window().and_then(|w| w.document()?.get_element_by_id("rust3d"));
+    if let Some(canvas) = canvas {
+        let _ = canvas.set_attribute("data-selected", name);
+    }
 }
 
 #[cfg(not(target_family = "wasm"))]

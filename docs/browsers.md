@@ -26,7 +26,7 @@ CI publishes the same page at <https://indyjonesnl.github.io/rust3d/> after ever
 | Files | Programs cannot read files. `Image::decode` and `Gltf::parse` take bytes, and a `Loader` gives scene files theirs. `examples/scenes.rs` builds them into the program |
 | Pictures | `render_image`, `read_image` and `snapshot` do not exist there yet |
 
-On touch screens one finger turns, and two fingers move and zoom.
+On touch screens one finger turns, two fingers move and zoom, and a tap is a click.
 
 ## When a browser says WebGL is disabled
 

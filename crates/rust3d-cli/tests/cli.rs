@@ -252,3 +252,22 @@ fn a_missing_file_is_a_readable_error() {
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("cannot read nowhere.json"));
 }
+
+#[test]
+fn pick_names_what_is_at_a_pixel() {
+    let report = json(&rust3d(&["inspect", SCENE]));
+    let hits = |x: u32, y: u32| {
+        let output = rust3d(&["pick", SCENE, &x.to_string(), &y.to_string()]);
+        assert!(output.status.success());
+        json(&output)["hits"].as_array().unwrap().clone()
+    };
+    // The middle of a ball is in the middle of its rectangle on screen.
+    let objects = report["objects"].as_array().unwrap();
+    let ball = objects.iter().find(|o| o["path"].as_str().unwrap().contains("ball")).unwrap();
+    let screen = |side: &str| ball["mesh"]["screen"][side].as_f64().unwrap();
+    let x = (screen("left") + screen("right")) / 2.0 * 1280.0;
+    let y = (screen("top") + screen("bottom")) / 2.0 * 720.0;
+    assert_eq!(hits(x as u32, y as u32)[0]["object"], ball["path"]);
+    assert_eq!(hits(0, 0), [] as [Value; 0]);
+    assert!(!rust3d(&["pick", SCENE, "1280", "0"]).status.success());
+}

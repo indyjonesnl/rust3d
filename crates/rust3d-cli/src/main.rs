@@ -55,12 +55,24 @@ enum Command {
         adapter: AdapterPreference,
     },
     /// Show a scene file or glTF model in a window and follow its changes. Drag with the left
-    /// button to turn, with the right one to move; use the wheel to zoom
+    /// button to turn, with the right one to move; use the wheel to zoom.
+    /// Click an object to print its name
     View(view::View),
     /// Describe a scene: transforms, bounds, position on screen, likely mistakes
     Inspect {
         /// Scene file (- for stdin), or glTF model
         scene: PathBuf,
+        #[command(flatten)]
+        size: Size,
+    },
+    /// Tell which meshes are at a pixel of the picture, nearest first
+    Pick {
+        /// Scene file (- for stdin), or glTF model
+        scene: PathBuf,
+        /// Pixels from the left
+        x: u32,
+        /// Pixels from the top
+        y: u32,
         #[command(flatten)]
         size: Size,
     },
@@ -143,6 +155,26 @@ fn run(command: Command) -> Result<(bool, Value), Box<dyn Error>> {
         Command::Inspect { scene, size } => {
             let Opened { scene, camera, warnings, .. } = load(&scene, &size)?;
             (true, serde_json::to_value(report(&scene, camera.as_ref(), warnings))?)
+        }
+        Command::Pick { scene, x, y, size } => {
+            if x >= size.width || y >= size.height {
+                let Size { width, height } = size;
+                return Err(format!("({x}, {y}) is outside a picture of {width}x{height}").into());
+            }
+            let Opened { scene, camera, .. } = load(&scene, &size)?;
+            let centre = |pixel, size| (pixel as f32 + 0.5) / size as f32;
+            let ray = camera.ray(centre(x, size.width), centre(y, size.height));
+            let hits = scene.raycast(&ray);
+            let hits = hits.iter().map(|hit| {
+                json!({
+                    "object": scene.path(hit.object),
+                    "distance": hit.distance,
+                    "point": hit.point.to_array(),
+                    "normal": hit.normal.to_array(),
+                    "uv": hit.uv.to_array(),
+                })
+            });
+            (true, json!({ "hits": hits.collect::<Vec<_>>() }))
         }
         Command::Validate { scene } => {
             let problems = match open(&scene, &mut Vec::new()) {

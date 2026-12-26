@@ -12,6 +12,7 @@ There are two ways to make a scene. Both give the same picture and the same repo
 | Check first | `rust3d validate scene.json` | `cargo check` |
 | Look | `rust3d render scene.json -o out.png` | `rust3d::snapshot(..)` writes `PATH.png` |
 | Read | `rust3d inspect scene.json` | and `PATH.json` |
+| Ask what is at a pixel | `rust3d pick scene.json 640 360` | `scene.raycast(&camera.ray(0.5, 0.5))` |
 | Compare | `rust3d diff before.png after.png` | the same |
 
 The JSON format is in [scene-format.md](scene-format.md), and so is the
@@ -55,6 +56,7 @@ fn main() -> rust3d::Result<()> {
 - **Name objects.** Reports use names: `step 3/tread` says more than `#4/#0`.
 - **Read `warnings` before looking.** They explain most empty or black pictures.
 - **Use `screen` to aim.** It tells which part of the picture each mesh covers, or `null` if it is out of view.
+- **Pick what looks odd.** `rust3d pick` names the object at a pixel, and everything behind it.
 - **Look from several sides.** One picture hides what is behind and how far away things are.
 - **Give the camera the picture's proportions**: `width / height` of the renderer. Otherwise everything is stretched.
 - **Compare after a change** with `rust3d diff`, to see that nothing else moved.

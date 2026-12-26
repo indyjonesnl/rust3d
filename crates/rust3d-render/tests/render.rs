@@ -640,3 +640,55 @@ fn neutral_tone_mapping_compresses_highlights() {
     scene.add(square(BasicMaterial::new().color(0x44aa88)));
     assert_close(centre(&render(&scene)), Color::hex(0x44aa88));
 }
+
+#[test]
+fn rays_hit_exactly_what_is_drawn() {
+    // Every mesh has its own colour, so the picture tells which one is where.
+    let hole = Texture::new(2, 2, vec![[255; 4], [255, 255, 255, 0], [255; 4], [255; 4]]).unwrap();
+    let hole = hole.filter(Filter::Nearest).repeat(2.0, 1.5);
+    let material = |i: u32| BasicMaterial::new().color(0x202020 * i + 0x11);
+    let mut scene = Scene::new();
+    let parent = scene.add(Object3D::group().rotated(10.0, 30.0, 5.0).scaled(1.2, 0.9, 1.0));
+    let fence = material(1).color_map(hole).alpha_mode(AlphaMode::Cutoff(0.5));
+    let mirrored = Mesh::new(TorusGeometry::new(0.6, 0.2), material(3));
+    let from_behind = Mesh::new(PlaneGeometry::new(3.0, 3.0), material(4));
+    for object in [
+        Mesh::new(PlaneGeometry::new(1.5, 1.5), fence).at(0.3, 0.2, 1.0),
+        Mesh::new(BoxGeometry::new(1.0, 1.0, 1.0), material(2)).at(-0.6, 0.0, 0.0),
+        mirrored.at(0.6, -0.4, 0.2).scaled(-1.0, 1.0, 1.5),
+        from_behind.at(0.0, 0.0, 1.5).rotated(0.0, 180.0, 0.0),
+        Mesh::new(ConeGeometry::new(0.7, 1.4), material(5)).at(0.2, 0.7, -0.5),
+        // Cut off by the near plane, then by the far plane.
+        Mesh::new(SphereGeometry::new(0.5), material(6)).at(-1.4, -0.4, 2.0),
+        Mesh::new(BoxGeometry::new(9.0, 9.0, 2.0), material(7)).at(4.0, 0.0, -4.0),
+    ] {
+        scene.add_child(parent, object).unwrap();
+    }
+    let perspective = PerspectiveCamera::new(50.0, 1.0, 2.0, 7.0);
+    let orthographic = OrthographicCamera::new(4.0, 1.0, 2.0, 7.0);
+    let cameras: [Box<dyn Camera>; 2] = [
+        Box::new(perspective.at(0.5, 1.0, 4.5).looking_at(0.0, 0.0, 0.0)),
+        Box::new(orthographic.at(0.5, 1.0, 4.5).looking_at(0.0, 0.0, 0.0)),
+    ];
+    let mut renderer = Renderer::builder(SIZE * 2, SIZE * 2).samples(1).build().unwrap();
+    for camera in cameras {
+        let image = renderer.render_image(&scene, &*camera).unwrap();
+        let mut seen = std::collections::HashSet::new();
+        let mut wrong = 0;
+        for y in 0..SIZE * 2 {
+            for x in 0..SIZE * 2 {
+                let at = |pixel| (pixel as f32 + 0.5) / (SIZE * 2) as f32;
+                let hits = scene.raycast(&camera.ray(at(x), at(y)));
+                let color = hits.first().map_or(Color::BLACK, |hit| {
+                    seen.insert(hit.object);
+                    scene[hit.object].mesh().unwrap().material.color()
+                });
+                let [r, g, b] = color.to_srgb8();
+                wrong += u32::from(image.pixel(x, y) != Some([r, g, b, 255]));
+            }
+        }
+        // All but the one that faces away. Rounding may decide pixels on edges.
+        assert_eq!(seen.len(), 6);
+        assert!(wrong <= 8, "{wrong} of {} pixels differ", SIZE * SIZE * 4);
+    }
+}

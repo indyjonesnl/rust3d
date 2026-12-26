@@ -14,15 +14,18 @@
   @media (pointer: coarse) { .touch { display: inline; } .mouse { display: none; } }
   canvas { display: block; width: 100%; flex: 1; min-height: 0; outline: none; }
   p { position: fixed; inset: 6em 1em auto; margin: auto; max-width: 34em; white-space: pre-line; overflow-wrap: anywhere; user-select: text; }
+  output { position: fixed; bottom: 1em; left: 50%; transform: translateX(-50%); padding: 0.4em 1em; border-radius: 1em; background: #101418cc; pointer-events: none; }
+  output[hidden] { display: none; }
 </style>
 <header>
   <a href="https://github.com/indyjonesnl/rust3d"><strong>rust3d</strong></a>
   <nav></nav>
-  <small class="mouse">Drag to turn, right-drag to move, scroll to zoom</small>
-  <small class="touch">Drag to turn, two fingers to move and zoom</small>
+  <small class="mouse">Drag to turn, right-drag to move, scroll to zoom, click to select</small>
+  <small class="touch">Drag to turn, two fingers to move and zoom, tap to select</small>
 </header>
 <canvas id="rust3d"></canvas>
 <p id="message" hidden></p>
+<output id="selected" hidden></output>
 <script type="module">
   import start from "./app.js";
   const scenes = ["castle", "city", "materials", "models", "shapes", "table", "textures"];
@@ -63,6 +66,10 @@
   };
   const canvas = document.getElementById("rust3d");
   new MutationObserver(() => tell(canvas.dataset.error)).observe(canvas, { attributeFilter: ["data-error"] });
+  new MutationObserver(() => {
+    const name = canvas.dataset.selected;
+    Object.assign(document.getElementById("selected"), { textContent: name, hidden: !name });
+  }).observe(canvas, { attributeFilter: ["data-selected"] });
   start().catch((error) => tell(String(error)));
 </script>
 </html>

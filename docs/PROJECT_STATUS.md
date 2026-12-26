@@ -21,6 +21,7 @@ progress. Public on GitHub; no crates published.
 - **For agents**: JSON scenes, validation, reports, the `rust3d` command
 - **Snapshots**: `rust3d::snapshot` gives Rust programs what `render` and `inspect` give scene files; see [agents.md](agents.md)
 - **Gallery**: `rust3d gallery` draws all scenes, compares them with approved pictures and writes a page; seven example scenes
+- **Picking**: `Camera::ray` and `Scene::raycast`, clicks and taps in windows and browsers, and `rust3d pick` for a pixel
 - **Looking around**: `OrbitControls`, mouse input, and `rust3d view`, which follows changes to a scene file, its images and its models
 
 Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
@@ -30,6 +31,7 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 | What | Where |
 | --- | --- |
 | All tests, with all features | lavapipe, VROOOM `cf2c4ab`, NVIDIA RTX 5070, Intel integrated; Linux x86-64 |
+| Picking | Rays through every pixel of two pictures hit the mesh that was drawn there, but for at most 8 pixels on edges |
 | Pictures looked at by eye | All scenes in `examples/scenes`; `lighting`, `procedural_geometry`, `headless` |
 | glTF | 35 of Khronos' sample models, looked at by eye; all of their test cards pass for what is supported. They are not in this repository. 28,000 randomly damaged ones caused no panic |
 | `rotating_cube` | X11 (through Xwayland): two screenshots show it turning. Wayland: ran without errors, picture not captured |
@@ -52,6 +54,7 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 - Textures blur at shallow angles (no anisotropic filtering).
 - The shadow map covers all opaque meshes, so shadows are coarse in scenes with a very large floor.
 - Every object is drawn, even out of view, with one draw call each.
+- Raycasting looks at every triangle of each mesh whose box the ray touches, which is slow for very detailed models.
 - Wireframe lines are one pixel wide.
 - `out-of-view` uses bounding boxes, so an object just outside a corner may go unreported.
 
@@ -72,10 +75,10 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 
 ## Next tasks
 
-1. **Raycasting**: belongs in core and needs no GPU.
-2. **Animation**, first of transforms, then skins; glTF files have both.
-3. **Vertex colours and spotlights**, the most common things that glTF import still leaves out.
-4. **Environments from `.hdr` files**, and showing them as the background.
-5. **Browsers, continued**: iPhones, Safari, other systems.
+1. **Animation**, first of transforms, then skins; glTF files have both.
+2. **Vertex colours and spotlights**, the most common things that glTF import still leaves out.
+3. **Environments from `.hdr` files**, and showing them as the background.
+4. **Browsers, continued**: iPhones, Safari, other systems.
+5. **Culling and instancing**, for scenes with thousands of objects.
 
 Before publishing crates: test Windows and macOS.

@@ -176,13 +176,14 @@ makes shadows coarser.
 | `validate SCENE` | `valid` and every problem with its path, including unreadable images and models | invalid |
 | `render SCENE -o PNG` | driver used and warnings | it failed |
 | `inspect SCENE` | the report below | the scene is invalid |
+| `pick SCENE X Y` | the meshes at a pixel, nearest first: `object` (its path), `distance`, `point`, `normal` and `uv`. `hits` is empty if there are none | the scene is invalid, or the pixel is outside the picture |
 | `diff A B` | how many pixels differ and by how much | they differ more than allowed |
 | `view SCENE` | nothing until its window closes; reloads when the file, or an image or model it mentions, changes | it failed to start |
 | `gallery DIR -o DIR` | what became of each scene, and writes `index.html` | with `--expected DIR`, a picture is not as approved; always, a scene failed |
 | `adapters` | graphics drivers | there are none |
 
 `SCENE` may also be a `.glb` or `.gltf` file, which is then shown by itself, with a camera that fits it and, if it
-has no lights, a lamp and the `studio` environment. `-` reads a scene from standard input. Use the same `--width` and `--height` for `render` and `inspect`:
+has no lights, a lamp and the `studio` environment. `-` reads a scene from standard input. Use the same `--width` and `--height` for `render`, `inspect` and `pick`:
 they determine the aspect ratio.
 
 ### Reports

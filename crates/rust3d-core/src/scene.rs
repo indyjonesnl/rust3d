@@ -342,6 +342,28 @@ impl Scene {
         self.traverse().find(|visit| visit.object.name == name).map(|visit| visit.id)
     }
 
+    /// The names of the object and its parents, such as `car/wheel`. An object without
+    /// a name appears as `#n`, its position among its siblings. `None` if it was removed.
+    pub fn path(&self, id: ObjectId) -> Option<String> {
+        self.contains(id).then(|| {
+            let mut names: Vec<_> = self.ancestors(id).map(|id| self.label(id)).collect();
+            names.reverse();
+            names.join("/")
+        })
+    }
+
+    /// One part of a [`path`](Self::path).
+    pub(crate) fn label(&self, id: ObjectId) -> String {
+        match self.get(id) {
+            Some(object) if !object.name.is_empty() => object.name.clone(),
+            _ => {
+                let siblings = self.parent(id).map_or(self.roots(), |p| self.children(p));
+                let index = siblings.iter().position(|&other| other == id).unwrap_or_default();
+                format!("#{index}")
+            }
+        }
+    }
+
     /// The object's parent; `None` at the top level or if it was removed.
     pub fn parent(&self, id: ObjectId) -> Option<ObjectId> {
         self.node(id)?.parent

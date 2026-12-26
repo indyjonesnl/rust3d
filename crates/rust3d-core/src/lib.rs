@@ -15,6 +15,7 @@ mod geometry;
 mod light;
 mod material;
 mod orbit;
+mod raycast;
 #[cfg(feature = "json")]
 pub mod report;
 mod scene;
@@ -34,6 +35,7 @@ pub use glam as math;
 pub use light::{AmbientLight, DirectionalLight, Light, PointLight};
 pub use material::{AlphaMode, BasicMaterial, MapSlot, Material, StandardMaterial};
 pub use orbit::OrbitControls;
+pub use raycast::{Hit, Ray};
 pub use scene::{
     IntoObject, Mesh, Object3D, ObjectId, ObjectKind, Scene, SceneError, Traverse, Visit,
 };
