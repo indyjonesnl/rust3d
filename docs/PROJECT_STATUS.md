@@ -44,7 +44,6 @@ Experimental: windows, and rendering on VROOOM.
 - Every object is drawn, even out of view, with one draw call each.
 - Wireframe lines are one pixel wide.
 - `out-of-view` uses bounding boxes, so an object just outside a corner may go unreported.
-- The code of conduct has no contact address yet.
 
 ## Failed experiments
 
@@ -65,5 +64,4 @@ Experimental: windows, and rendering on VROOOM.
 4. **Raycasting**: belongs in core and needs no GPU.
 5. **Tone mapping**, so that bright areas do not clip.
 
-Before the repository becomes public: turn on private vulnerability reporting and add a contact to the code of
-conduct. Before publishing crates: test Windows and macOS.
+Before the repository becomes public: turn on private vulnerability reporting. Before publishing crates: test Windows and macOS.
