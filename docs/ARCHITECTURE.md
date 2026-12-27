@@ -62,18 +62,20 @@ sRGB and stored linear. Light intensities have three.js's meaning.
 2. **Upload.** Write uniforms, and the matrices of all joints into one texture, which works in WebGL too. The vertex shader blends them. Upload geometries and textures not seen before, the latter with
    mipmaps, and build pipelines for
    new combinations of topology, blending, culling and winding.
-3. **Shadows**, if a light casts them: draw the distance from the light to opaque meshes into a 2048 x 2048
-   shadow map, fitted to their bounds. Meshes with an alpha cutoff also look at their colour map there. There is nothing to configure, unlike in three.js. Lookups are moved a
+3. **Shadows**, if a light casts them: draw the distance from the light to opaque meshes into a
+   shadow map, whose size `Quality` sets, fitted to their bounds. Meshes with an alpha cutoff also look at their colour map there. There is nothing else to configure, unlike in three.js. Lookups are moved a
    little along the surface normal, and depths are biased by slope, so that surfaces do not shadow themselves.
 4. **Draw** in one render pass with 4x multisampling and a depth buffer. There is one
    shader for all materials; without a texture it samples a white pixel. Materials with more than a colour map use a
-   variant of the pipeline that also samples the other maps, so simple ones do not pay for them. Normal maps need no
+   variant of the pipeline that also samples the other maps, so simple ones do not pay for them. Those with a light map have their own entry points and one more vertex buffer ([ADR 16](decisions/0016-light-maps.md)). Normal maps need no
    tangents: the shader derives them from how texture coordinates change between pixels. An sRGB target format encodes the output.
 5. **Finish.** Present if there is a window. Free geometries and textures the program has dropped.
    Return any error wgpu reported; it never panics.
 
 GPU copies of geometries and textures are found by the address of the shared allocation. Each entry holds
 a `Weak`, which keeps that address from being reused while the entry exists.
+
+`Quality` decides what a renderer spends on all this; see [ADR 15](decisions/0015-quality-belongs-to-the-renderer.md).
 
 ## Several backends
 

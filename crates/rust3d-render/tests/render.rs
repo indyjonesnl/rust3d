@@ -8,7 +8,7 @@
 use std::f32::consts::PI;
 
 use rust3d_core::{math::Vec3, *};
-use rust3d_render::{Image, MAX_LIGHTS, RenderError, Renderer};
+use rust3d_render::{Image, MAX_LIGHTS, Quality, RenderError, Renderer};
 
 const SIZE: u32 = 64;
 
@@ -268,7 +268,10 @@ fn edges_are_smooth_only_with_multisampling() {
     let mut scene = Scene::new();
     scene.add(square(BasicMaterial::new()).rotated(0.0, 0.0, 30.0));
     let shades = |samples| {
-        let mut renderer = Renderer::builder(SIZE, SIZE).samples(samples).build().unwrap();
+        let mut renderer = Renderer::builder(SIZE, SIZE)
+            .quality(Quality { samples, ..Quality::STANDARD })
+            .build()
+            .unwrap();
         let image = renderer.render_image(&scene, &camera()).unwrap();
         image.pixels().iter().filter(|p| !matches!(p[0], 0 | 255)).count()
     };
@@ -318,7 +321,10 @@ fn many_objects_fit() {
 fn unusable_input_is_an_error() {
     assert!(matches!(Renderer::new(0, 10), Err(RenderError::Size { .. })));
     assert!(matches!(Renderer::new(10, u32::MAX), Err(RenderError::Size { .. })));
-    assert!(matches!(Renderer::builder(1, 1).samples(3).build(), Err(RenderError::Samples(3))));
+    assert!(matches!(
+        Renderer::builder(1, 1).quality(Quality { samples: 3, ..Quality::STANDARD }).build(),
+        Err(RenderError::Samples(3))
+    ));
 
     let mut renderer = Renderer::new(SIZE, SIZE).unwrap();
     let mut scene = Scene::new();
@@ -655,7 +661,10 @@ fn many_equal_meshes_keep_their_own_places_and_colours() {
         scene.add(Mesh::new(geometry.clone(), material).at(x + away, y, 0.0));
     }
     let camera = OrthographicCamera::new(16.0, 1.0, 0.1, 10.0).at(0.0, 0.0, 5.0);
-    let mut renderer = Renderer::builder(64, 64).samples(1).build().unwrap();
+    let mut renderer = Renderer::builder(64, 64)
+        .quality(Quality { samples: 1, ..Quality::STANDARD })
+        .build()
+        .unwrap();
     let image = renderer.render_image(&scene, &camera).unwrap();
     for i in 0..256 {
         let hex = if i % 5 == 0 { 0 } else { color(i) };
@@ -730,7 +739,10 @@ fn bent_meshes_are_where_rays_find_them() {
     }
     let camera = OrthographicCamera::new(4.0, 1.0, 0.1, 20.0).at(0.0, 0.0, 8.0);
     let size = SIZE * 2;
-    let mut renderer = Renderer::builder(size, size).samples(1).build().unwrap();
+    let mut renderer = Renderer::builder(size, size)
+        .quality(Quality { samples: 1, ..Quality::STANDARD })
+        .build()
+        .unwrap();
     let image = renderer.render_image(&scene, &camera).unwrap();
     let (mut wrong, mut seen) = (0, std::collections::HashSet::new());
     // Not every pixel, because that takes minutes.
@@ -820,7 +832,10 @@ fn rays_hit_exactly_what_is_drawn() {
         Box::new(perspective.at(0.5, 1.0, 4.5).looking_at(0.0, 0.0, 0.0)),
         Box::new(orthographic.at(0.5, 1.0, 4.5).looking_at(0.0, 0.0, 0.0)),
     ];
-    let mut renderer = Renderer::builder(SIZE * 2, SIZE * 2).samples(1).build().unwrap();
+    let mut renderer = Renderer::builder(SIZE * 2, SIZE * 2)
+        .quality(Quality { samples: 1, ..Quality::STANDARD })
+        .build()
+        .unwrap();
     for camera in cameras {
         let image = renderer.render_image(&scene, &*camera).unwrap();
         let mut seen = std::collections::HashSet::new();
@@ -840,5 +855,127 @@ fn rays_hit_exactly_what_is_drawn() {
         // All but the one that faces away. Rounding may decide pixels on edges.
         assert_eq!(seen.len(), 6);
         assert!(wrong <= 8, "{wrong} of {} pixels differ", SIZE * SIZE * 4);
+    }
+}
+
+/// The middle of a square with one colour in its light map.
+fn light_mapped(material: StandardMaterial, light: [u8; 4]) -> Mesh {
+    square(material.color(Color::linear(0.5, 0.2, 0.0)).light_map(pixel(light)))
+}
+
+#[test]
+fn light_maps_replace_ambient_light() {
+    for (ambient, environment) in [(0.0, false), (2.0, false), (0.0, true)] {
+        let mut scene = Scene::new();
+        // White stands for a light of 2.
+        let material = StandardMaterial::new().light_map_intensity(2.0);
+        scene.add(light_mapped(material, [255, 188, 0, 255]));
+        scene.add(AmbientLight::new(0xffffff, ambient));
+        if environment {
+            // Only its reflections may be added: what a black surface shows.
+            scene.environment = Some(Environment::sky(0xffffff, 0xffffff, 0xffffff));
+        }
+        let mut shine = 0.0;
+        if environment {
+            let mut black = Scene::new();
+            black.environment = scene.environment.clone();
+            black.add(square(StandardMaterial::new().color(Color::BLACK)));
+            shine = f32::from(centre(&render(&black))[2]) / 255.0;
+            shine = Color::srgb(shine, 0.0, 0.0).r;
+            assert!(shine > 0.01 && shine < 0.1, "{shine}");
+        }
+        // sRGB 188 is half the light of white.
+        let light = |color: f32, light: f32| color * light * 2.0 / PI + shine;
+        let half = Color::hex(188).b;
+        let expected = Color::linear(light(0.5, 1.0), light(0.2, half), shine);
+        assert_close(centre(&render(&scene)), expected);
+    }
+}
+
+#[test]
+fn baked_lights_add_only_shine_to_light_maps() {
+    for baked in [false, true] {
+        let mut scene = Scene::new();
+        scene.add(light_mapped(StandardMaterial::new(), [255; 4]).at(-0.5, 0.0, 0.0));
+        // Without a light map, being baked changes nothing.
+        let plain = StandardMaterial::new().color(Color::linear(0.5, 0.2, 0.0));
+        scene.add(square(plain).at(0.5, 0.0, 0.0));
+        let light = DirectionalLight::new(0xffffff, 1.0).baked(baked);
+        scene.add(light.at(0.0, 0.0, 9.0).looking_at(0.0, 0.0, 0.0));
+        let image = render(&scene);
+        // White shows the surface in its own colour by default.
+        let live = |albedo| if baked { head_on(0.0, 1.0) } else { head_on(albedo, 1.0) };
+        let expected = Color::linear(0.5 + live(0.5), 0.2 + live(0.2), live(0.0));
+        assert_close(image.pixel(SIZE / 4, SIZE / 2).unwrap(), expected);
+        let expected = Color::linear(head_on(0.5, 1.0), head_on(0.2, 1.0), head_on(0.0, 1.0));
+        assert_close(image.pixel(SIZE * 3 / 4, SIZE / 2).unwrap(), expected);
+    }
+}
+
+#[test]
+fn light_maps_have_their_own_coordinates() {
+    let corners = vec![[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]];
+    let halves = |left, right| {
+        let texture = Texture::new(2, 1, vec![left, right]).unwrap();
+        texture.filter(Filter::Nearest).wrap(Wrap::Clamp)
+    };
+    let (red, white) = ([255, 0, 0, 255], [255; 4]);
+    let black = [0, 0, 0, 255];
+    let material =
+        StandardMaterial::new().color_map(halves(white, red)).light_map(halves(white, black));
+    // The colour map covers the square; the light map is turned around.
+    let across = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let back = vec![[1.0, 0.0], [0.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
+    let geometry = BufferGeometry::new(corners).uvs(across).indices(vec![0, 1, 2, 0, 2, 3]);
+    let draw = |geometry: BufferGeometry| {
+        let mut scene = Scene::new();
+        scene.add(Mesh::new(geometry.build().unwrap(), material.clone()));
+        let image = render(&scene);
+        [SIZE / 4, SIZE * 3 / 4].map(|x| image.pixel(x, SIZE / 2).unwrap())
+    };
+    assert_eq!(draw(geometry.clone()), [white, black], "without its own, those of other maps");
+    assert_eq!(draw(geometry.light_uvs(back)), [black, red]);
+}
+
+#[test]
+fn anisotropy_keeps_lines_apart_at_shallow_angles() {
+    // Stripes that run away from the camera, two pixels black and two white.
+    let stripes: Vec<_> =
+        (0..64 * 64).map(|i| if i % 64 / 2 % 2 == 0 { [0, 0, 0, 255] } else { [255; 4] }).collect();
+    let map = Texture::new(64, 64, stripes).unwrap();
+    let contrast = |quality| {
+        let mut scene = Scene::new();
+        // As wide as the view, so that a pixel of one is a pixel of the other. Upwards
+        // about 6 pixels of the texture share one of the picture, and all of
+        // a stripe disappears if as many are blended sideways.
+        let floor =
+            Mesh::new(PlaneGeometry::new(2.0, 2.0), BasicMaterial::new().color_map(map.clone()));
+        scene.add(floor.rotated(-80.0, 0.0, 0.0));
+        let mut renderer = Renderer::builder(SIZE, SIZE).quality(quality).build().unwrap();
+        let image = renderer.render_image(&scene, &camera()).unwrap();
+        let row = (8..SIZE - 8).map(|x| image.pixel(x, SIZE / 2).unwrap()[0]);
+        let range = row.clone().max().unwrap() - row.min().unwrap();
+        (renderer.quality().anisotropy, range)
+    };
+    let (_, blurred) = contrast(Quality::STANDARD);
+    let (anisotropy, sharp) = contrast(Quality::HIGH);
+    assert!(blurred < 60, "{blurred}");
+    assert!(anisotropy == 1 || sharp > 200, "{sharp}");
+}
+
+#[test]
+fn shadows_stay_in_place_at_any_quality() {
+    let mut scene = wall_with_light(true);
+    let caster = Mesh::new(PlaneGeometry::new(0.5, 0.5), BasicMaterial::new());
+    scene.add(caster.at(0.5, 0.25, 1.0));
+    for quality in [Quality::FAST, Quality::HIGH] {
+        let mut renderer = Renderer::builder(SIZE, SIZE).quality(quality).build().unwrap();
+        let image = renderer.render_image(&scene, &camera()).unwrap();
+        // In the middle of the shadow, and to the left of it; see
+        // `shadows_fall_where_geometry_says`.
+        let dark = 0.5 / PI;
+        assert_close(image.pixel(SIZE / 4, SIZE * 3 / 8).unwrap(), Color::linear(dark, dark, dark));
+        let lit = render(&wall_with_light(false)).pixel(2, SIZE * 3 / 8);
+        assert_eq!(image.pixel(2, SIZE * 3 / 8), lit);
     }
 }

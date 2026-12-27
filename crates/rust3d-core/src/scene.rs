@@ -42,6 +42,7 @@ impl Mesh {
 /// What an [`Object3D`] is.
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
+#[allow(clippy::large_enum_variant, reason = "most objects are meshes, the large kind")]
 pub enum ObjectKind {
     /// Nothing visible; useful as a parent.
     #[default]

@@ -35,12 +35,20 @@ const FILES: &[(&str, &[u8])] = files![
     "models/rocket.glb",
     "models/walker.glb",
     "park.json",
+    "room.json",
     "shapes.json",
     "table.json",
     "textures.json",
     "textures/bricks.png",
     "textures/crate.png",
     "textures/fence.png",
+    "textures/room-back.png",
+    "textures/room-ball.png",
+    "textures/room-box.png",
+    "textures/room-ceiling.png",
+    "textures/room-floor.png",
+    "textures/room-left.png",
+    "textures/room-right.png",
 ];
 
 fn find(name: &str) -> Result<&'static [u8], String> {

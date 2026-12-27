@@ -22,7 +22,7 @@ use rust3d::{
         report::{SceneReport, Warning},
         scene_file::SceneFileError,
     },
-    render::{AdapterPreference, Image, Renderer, list_adapters},
+    render::{AdapterPreference, Image, Quality, Renderer, list_adapters},
 };
 use serde_json::{Value, json};
 
@@ -47,9 +47,12 @@ enum Command {
         output: PathBuf,
         #[command(flatten)]
         shot: Shot,
-        /// Samples per pixel: 1 or 4
-        #[arg(long, default_value_t = 4)]
-        samples: u32,
+        /// How good it looks and how long that takes: fast, standard or high
+        #[arg(long, default_value = "standard")]
+        quality: Quality,
+        /// Samples per pixel, instead of those of the quality: 1 or 4
+        #[arg(long)]
+        samples: Option<u32>,
         /// Graphics driver: auto, software, or part of an adapter's name
         #[arg(long, default_value = "auto")]
         adapter: AdapterPreference,
@@ -132,14 +135,21 @@ fn main() -> ExitCode {
 /// Runs a command, returning whether the answer is good and what to print.
 fn run(command: Command) -> Result<(bool, Value), Box<dyn Error>> {
     Ok(match command {
-        Command::Render { scene, output, shot, samples, adapter } => {
+        Command::Render { scene, output, shot, quality, samples, adapter } => {
+            let quality = Quality { samples: samples.unwrap_or(quality.samples), ..quality };
             let Opened { scene, camera, warnings, .. } = load(&scene, &shot)?;
             let mut renderer = Renderer::builder(shot.width, shot.height)
-                .samples(samples)
+                .quality(quality)
                 .adapter(adapter)
                 .build()?;
             renderer.render_image(&scene, camera.as_ref())?.save_png(&output)?;
-            let warnings = report(&scene, camera.as_ref(), warnings).warnings;
+            let mut warnings = report(&scene, camera.as_ref(), warnings).warnings;
+            let used = renderer.quality();
+            if used != quality {
+                let message =
+                    format!("the driver cannot do all of {quality:?}, so it did {used:?}");
+                warnings.push(Warning { code: "quality", object: None, message });
+            }
             let adapter = renderer.adapter();
             (
                 true,
@@ -150,6 +160,11 @@ fn run(command: Command) -> Result<(bool, Value), Box<dyn Error>> {
                     "adapter": adapter.name,
                     "software": adapter.software,
                     "conformant": adapter.conformant,
+                    "quality": {
+                        "samples": used.samples,
+                        "anisotropy": used.anisotropy,
+                        "shadow_size": used.shadow_size,
+                    },
                     "warnings": warnings,
                 }),
             )

@@ -7,6 +7,7 @@
 mod adapter;
 mod environment;
 mod error;
+mod quality;
 mod renderer;
 mod texture;
 
@@ -14,6 +15,7 @@ mod texture;
 pub use adapter::list_adapters;
 pub use adapter::{AdapterInfo, AdapterPreference};
 pub use error::RenderError;
+pub use quality::{ParseQualityError, Quality};
 pub use renderer::{MAX_LIGHTS, Renderer, RendererBuilder};
 pub use rust3d_assets::{Image, ImageDiff, ImageError};
 pub use wgpu;
