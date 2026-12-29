@@ -38,9 +38,13 @@ const FILES: &[(&str, &[u8])] = files![
     "park.json",
     "room.json",
     "shapes.json",
+    "streetlamp.json",
     "table.json",
     "textures.json",
     "textures/bricks.png",
+    "textures/cobbles-color.png",
+    "textures/cobbles-height.png",
+    "textures/cobbles-normal.png",
     "textures/crate.png",
     "textures/fence.png",
     "textures/room-back.png",
@@ -50,6 +54,9 @@ const FILES: &[(&str, &[u8])] = files![
     "textures/room-floor.png",
     "textures/room-left.png",
     "textures/room-right.png",
+    "textures/wall-color.png",
+    "textures/wall-height.png",
+    "textures/wall-normal.png",
 ];
 
 fn find(name: &str) -> Result<&'static [u8], String> {

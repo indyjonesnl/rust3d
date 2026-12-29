@@ -56,3 +56,8 @@ Then: soft shadows. With `Quality::shadow_samples`, which `Quality::HIGH` sets, 
 
 Then: looks. `Scene::look` has exposure, bloom, vignette and grain, `ToneMapping::Film` is new, and so is `emissive_intensity` in JSON.
 `Quality::film` can leave out what costs time. Scenes without a look draw what they did. New scene: `neon`.
+
+Then: relief and occlusion. `StandardMaterial::height_map` and `relief` (also in JSON) give surfaces depth that hides, and shades itself
+from every light; `Quality::relief_samples`. With `Quality::HIGH`, corners and places where objects touch get less light from all around;
+`Quality::occlusion_samples`, and `Scene::occlusion_radius` (`occlusion_radius` in JSON). `SceneFile` and `SceneReport` have a new field for it.
+New example scene: `streetlamp`.

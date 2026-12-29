@@ -74,6 +74,8 @@ fn still_life(paths: u32) -> rust3d::Result<Scene> {
 
     let mut scene = Scene::new();
     scene.tone_mapping = ToneMapping::Film;
+    // Everything is small and close together.
+    scene.occlusion_radius = 0.1;
     scene.look = Look::new().exposure(0.66).bloom(0.03).vignette(0.275).grain(0.01);
     scene.environment = Some(bake::reflections(&room, paths * 2));
     bake::add_sun(&mut scene);

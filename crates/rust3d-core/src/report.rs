@@ -25,6 +25,8 @@ pub struct SceneReport {
     pub tone_mapping: ToneMapping,
     /// Exposure, bloom, vignette and grain.
     pub look: Look,
+    /// How near things must be to keep light from all around away from each other.
+    pub occlusion_radius: f32,
     /// Totals over the whole scene.
     pub totals: Totals,
     /// World-space bounds of all visible meshes.
@@ -274,6 +276,7 @@ impl SceneReport {
                 .map(|environment| EnvironmentReport { intensity: environment.intensity }),
             tone_mapping: scene.tone_mapping,
             look: scene.look,
+            occlusion_radius: scene.occlusion_radius,
             totals: Totals::default(),
             bounds: None,
             camera: CameraReport {

@@ -228,7 +228,7 @@ struct Slot {
 /// The scene owns its objects. Adding one returns an [`ObjectId`], which stays
 /// valid until the object is removed; use `scene[id]` to reach the object, or
 /// [`get`](Self::get) if it might be gone.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Scene {
     /// What is drawn where there are no objects.
     pub background: Color,
@@ -238,11 +238,31 @@ pub struct Scene {
     pub tone_mapping: ToneMapping,
     /// Exposure, bloom, vignette and grain.
     pub look: Look,
+    /// How near things must be to keep light from all around away from each other, as in
+    /// corners and under objects. In the units of the scene; the default is 0.5, for scenes
+    /// in metres. With 0 they never do. Renderers can be told to leave this out.
+    pub occlusion_radius: f32,
     /// How objects move. Takes effect with [`animate`](Self::animate).
     pub animations: Vec<Animation>,
     slots: Vec<Slot>,
     free: Vec<u32>,
     roots: Vec<ObjectId>,
+}
+
+impl Default for Scene {
+    fn default() -> Self {
+        Self {
+            background: Color::default(),
+            environment: None,
+            tone_mapping: ToneMapping::default(),
+            look: Look::default(),
+            occlusion_radius: 0.5,
+            animations: Vec::new(),
+            slots: Vec::new(),
+            free: Vec::new(),
+            roots: Vec::new(),
+        }
+    }
 }
 
 impl Default for Color {

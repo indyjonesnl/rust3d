@@ -65,13 +65,15 @@ sRGB and stored linear. Light intensities have three.js's meaning.
 3. **Shadows**, if a light casts them: draw the distance from the light to opaque meshes into a
    shadow map, whose size `Quality` sets, fitted to their bounds. Meshes with an alpha cutoff also look at their colour map there. There is nothing else to configure, unlike in three.js. Lookups are moved a
    little along the surface normal, and depths are biased by slope, so that surfaces do not shadow themselves. Soft shadows are a variant of the pipeline ([ADR 17](decisions/0017-soft-shadows.md)).
-4. **Draw** in one render pass with 4x multisampling and a depth buffer. There is one
+4. **Occlusion**, if `Quality` asks for it and there is light from all around: draw the depth of what the camera sees, and work out from
+   that how much of such light reaches each pixel, in `occlusion.rs` and `occlusion.wgsl` ([ADR 20](decisions/0020-occlusion.md)).
+5. **Draw** in one render pass with 4x multisampling and a depth buffer. There is one
    shader for all materials; without a texture it samples a white pixel. Materials with more than a colour map use a
    variant of the pipeline that also samples the other maps, so simple ones do not pay for them. Those with a light map have their own entry points and one more vertex buffer ([ADR 16](decisions/0016-light-maps.md)). Normal maps need no
-   tangents: the shader derives them from how texture coordinates change between pixels. An sRGB target format encodes the output.
-5. **Film**, if the scene has a look that needs it: bloom, vignette and grain, in `film.rs` and `film.wgsl`. The scene is then drawn to a
+   tangents: the shader derives them from how texture coordinates change between pixels. Height maps are another variant ([ADR 19](decisions/0019-relief.md)). An sRGB target format encodes the output.
+6. **Film**, if the scene has a look that needs it: bloom, vignette and grain, in `film.rs` and `film.wgsl`. The scene is then drawn to a
    texture first and, for bloom, its light before tone mapping to a second one ([ADR 18](decisions/0018-looks.md)).
-6. **Finish.** Present if there is a window. Free geometries and textures the program has dropped.
+7. **Finish.** Present if there is a window. Free geometries and textures the program has dropped.
    Return any error wgpu reported; it never panics.
 
 GPU copies of geometries and textures are found by the address of the shared allocation. Each entry holds

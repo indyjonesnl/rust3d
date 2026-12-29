@@ -18,12 +18,14 @@ progress. Public on GitHub; no crates published.
   show the same
 - **Tone mapping**: none, Khronos' PBR Neutral, or film (ACES)
 - **Looks**: exposure, bloom from light beyond white, vignette and grain
+- **Relief**: height maps, for surfaces with depth that shade themselves from every light
+- **Occlusion**: with `Quality::HIGH`, less light from all around in corners and where objects touch
 - **Light maps**: light worked out beforehand, with its own texture coordinates, for soft shadows and bounced light at hardly any cost
-- **Quality**: `Quality::FAST`, `STANDARD` and `HIGH`, or your own mix: samples, sharpness of textures at an angle, size of the shadow map, soft shadows, bloom and the like
+- **Quality**: `Quality::FAST`, `STANDARD` and `HIGH`, or your own mix: samples, sharpness of textures at an angle, size of the shadow map, soft shadows, relief, occlusion, bloom and the like
 - **Rendering**: offscreen and in windows, 4x multisampling, choice of driver, PNG, image comparison
 - **For agents**: JSON scenes, validation, reports, the `rust3d` command
 - **Snapshots**: `rust3d::snapshot` gives Rust programs what `render` and `inspect` give scene files; see [agents.md](agents.md)
-- **Gallery**: `rust3d gallery` draws all scenes, compares them with approved pictures and writes a page; eleven example scenes
+- **Gallery**: `rust3d gallery` draws all scenes, compares them with approved pictures and writes a page; twelve example scenes
 - **Picking**: `Camera::ray` and `Scene::raycast`, clicks and taps in windows and browsers, and `rust3d pick` for a pixel
 - **Animation**: position, rotation and scale over time, blended by weight; from Rust, JSON and glTF. `--time` shows any moment
 - **Many objects**: equal meshes are drawn together, and what is out of view is skipped; `examples/asteroids` has 10,000
@@ -41,6 +43,8 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 | Animation | Curves against polynomials and hand-computed positions. Khronos' InterpolationTest, BoxAnimated and CesiumMilkTruck looked at by eye at several times |
 | Skeletons | Rays against a picture of 150 bent tubes, light and shadow of a bent one; Khronos' Fox, CesiumMan and BrainStem looked at by eye at several times |
 | Many objects | 256 squares with their own colours, some out of view; a shadow from out of view; the asteroids before and after: 11 of 921,600 pixels differ |
+| Relief | Where a step shades what is below it, for a directional and a point light; how far depth moves what is seen at an angle; the light on a slope; all against geometry. `streetlamp` looked at by eye. The shader translates to WebGL 2's language, but has not run in a browser |
+| Occlusion | Half of the light in a corner, all of it away from it, none taken from lights and light maps; `table`, `castle` and `streetlamp` looked at by eye. Not run in a browser |
 | Looks | Exposure, film curve, bloom, vignette and grain against hand-computed values; glow of lamps 20 times as strong, half transparent, and with a light map; `neon` and `still_life` looked at by eye. The shaders translate to WebGL 2's language, but have not run in a browser |
 | Soft shadows | The width and shape of an edge at two distances against geometry; surfaces up to 85 degrees from a wide light do not shadow themselves; `table`, `castle` and `still_life` looked at by eye. The shader translates to WebGL 2's language, but has not run in a browser |
 | Light maps and quality | Hand-computed colours; on an M1 Pro, all nine older scenes are bit for bit the same as before. The shader translates to WebGL 2's language, but has not run in a browser since |
@@ -58,6 +62,8 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 
 ## Known issues
 
+- Relief does not change outlines, and shadows of other objects fall on it as if it were flat. Point lights cast no other shadows.
+- Occlusion knows only what is in the picture, so it can change at the borders when the camera moves.
 - Grain stands still when things move.
 - Soft shadows of thin objects under very wide lights show grain, and highlights ignore how wide a light is.
 - Bright areas clip to white unless a scene sets `tone_mapping`, and metals look dark unless it has an `environment`.
@@ -93,8 +99,8 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 
 ## Next tasks
 
-Towards pictures that look real, each as a choice in `Quality`: darkening where
-objects touch; depth of field; reflections of nearby objects. `still_life` shows what they should replace.
+Towards pictures that look real, each as a choice in `Quality`: depth of field;
+reflections of nearby objects. `still_life` shows what they should replace.
 
 1. **Vertex colours, spotlights and morph targets**, the most common things that glTF import still leaves out.
 2. **Environments from `.hdr` files**, and showing them as the background.

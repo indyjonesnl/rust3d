@@ -36,6 +36,7 @@ Units are metres and degrees. +Y is up. Colours are `"#rrggbb"` or `"#rgb"`.
 | `environment` | none | Light from all around; see below |
 | `tone_mapping` | `"none"` | `"neutral"` compresses highlights instead of cutting them off at white. `"film"` has more contrast and turns bright colours white. `basic` materials and the background do not change |
 | `look` | none | What a camera does to the picture; see below |
+| `occlusion_radius` | 0.5 | How near things must be to keep light from all around away from each other, as in corners. Only with `--quality high`; 0 turns it off |
 | `objects` | `[]` | |
 
 ## Look
@@ -148,6 +149,8 @@ All fields are **required** except `segments` and those marked optional. Shapes 
 | `emissive_intensity` | 1 | yes | Multiplies `emissive`, for lamps brighter than white |
 | `light_map` | none | yes | |
 | `light_map_intensity` | 3.14 | yes | |
+| `height_map` | none | yes | |
+| `relief` | 0.02 | yes | |
 
 `type` (**required**) is `standard` or `basic`; `basic` ignores lights. Without a material, a mesh is matte white.
 
@@ -186,6 +189,15 @@ The other maps are written the same way, and follow glTF:
 | `occlusion_map` | Red darkens ambient light in corners |
 | `emissive_map` | Light the surface gives off, multiplied with `emissive` |
 | `light_map` | Light that falls on the surface; see below |
+| `height_map` | Red is the height of the surface: white is where the geometry is, black is `relief` below it; see below |
+
+#### Relief
+
+With a `height_map`, near parts of a surface hide others and cast shadows on them, from every light: bricks on the mortar between them,
+for example. `relief` is its depth in metres. Add a `normal_map` made from the same heights for fine detail; without one, the light on slopes
+follows from the heights. Outlines stay those of the geometry. `--quality fast` draws the surface flat.
+[make-bricks.py](../scripts/make-bricks.py) makes such maps, and
+[examples/scenes/streetlamp.json](../examples/scenes/streetlamp.json) shows them.
 
 #### Light maps
 

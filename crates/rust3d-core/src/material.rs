@@ -43,17 +43,20 @@ pub enum MapSlot {
     Emissive,
     /// [`StandardMaterial::light_map`]
     Light,
+    /// [`StandardMaterial::height_map`]
+    Height,
 }
 
 impl MapSlot {
     /// Every slot, in the order of their values as integers.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Color,
         Self::MetallicRoughness,
         Self::Normal,
         Self::Occlusion,
         Self::Emissive,
         Self::Light,
+        Self::Height,
     ];
 
     /// Whether the texture holds sRGB colours, as opposed to plain numbers.
@@ -70,6 +73,7 @@ impl MapSlot {
             Self::Occlusion => "occlusion_map",
             Self::Emissive => "emissive_map",
             Self::Light => "light_map",
+            Self::Height => "height_map",
         }
     }
 }
@@ -127,6 +131,11 @@ pub struct StandardMaterial {
     pub light_map: Option<Texture>,
     /// Brightness of the light map's white, in the units of lights.
     pub light_map_intensity: f32,
+    /// Image whose red channel is the height of the surface; see
+    /// [`height_map`](Self::height_map()).
+    pub height_map: Option<Texture>,
+    /// How far black in the height map lies below white, in the units of the scene.
+    pub relief: f32,
     /// `1.0` is opaque, `0.0` invisible.
     pub opacity: f32,
     /// What transparency does.
@@ -209,6 +218,8 @@ impl StandardMaterial {
             emissive_map: None,
             light_map: None,
             light_map_intensity: PI,
+            height_map: None,
+            relief: 0.02,
             opacity: 1.0,
             alpha_mode: AlphaMode::Blend,
             wireframe: false,
@@ -290,6 +301,25 @@ impl StandardMaterial {
         self.light_map_intensity = intensity;
         self
     }
+
+    /// Gives the surface depth, as of bricks and the mortar between them: nearer parts hide
+    /// others and cast shadows on them, from every light. White in the red channel is where
+    /// the geometry is, and black is [`relief`](Self::relief()) below it.
+    ///
+    /// Without a normal map, the light on slopes follows from the heights. Heights in 8 bits
+    /// have steps, so add a normal map for what is smooth. Outlines stay those of the
+    /// geometry.
+    pub fn height_map(mut self, texture: impl Into<Texture>) -> Self {
+        self.height_map = Some(texture.into());
+        self
+    }
+
+    /// Sets how far black in the height map lies below white, in the units of the scene. The
+    /// default is 0.02.
+    pub fn relief(mut self, depth: f32) -> Self {
+        self.relief = depth;
+        self
+    }
 }
 
 impl Default for BasicMaterial {
@@ -337,6 +367,7 @@ impl Material {
                 MapSlot::Occlusion => &m.occlusion_map,
                 MapSlot::Emissive => &m.emissive_map,
                 MapSlot::Light => &m.light_map,
+                MapSlot::Height => &m.height_map,
             }
             .as_ref(),
         }

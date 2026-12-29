@@ -15,6 +15,7 @@ use crate::{
     adapter::{self, AdapterInfo, AdapterPreference},
     environment::{self, SoftLight},
     film::{self, Film},
+    occlusion::Occlusion,
     texture::{MaterialKey, Textures, material_key},
 };
 
@@ -25,7 +26,7 @@ const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// `Frame` in the shader, in floats.
-const FRAME_FLOATS: usize = 16 + 4 + 4 + 4 + 16 + 4 + 9 * 4 + MAX_LIGHTS * 8;
+const FRAME_FLOATS: usize = 16 + 4 + 4 + 4 + 16 + 4 + 9 * 4 + MAX_LIGHTS * 8 + 4;
 /// `Object` in the shader, in floats: 256 bytes, the largest alignment any adapter may
 /// require of dynamic offsets, so that a draw can start at any object.
 const OBJECT_STRIDE: usize = 64;
@@ -195,6 +196,7 @@ impl RendererBuilder {
             surroundings: Surroundings::new(&device, &queue, &pipelines.surroundings_layout),
             pipelines,
             film: None,
+            occlusion: None,
             frame_uniforms,
             object_uniforms,
             joints,
@@ -235,6 +237,8 @@ pub struct Renderer {
     pipelines: Pipelines,
     /// Exists once a scene needs it.
     film: Option<Film>,
+    /// Exists once a scene needs it.
+    occlusion: Option<Occlusion>,
     frame_uniforms: Uniforms,
     object_uniforms: Uniforms,
     /// The matrices of all joints in the frame, bound with `object_uniforms`.
@@ -301,6 +305,7 @@ impl Renderer {
         self.attachments =
             Attachments::new(&self.device, &self.output, width, height, self.quality.samples);
         self.film = None;
+        self.occlusion = None;
         self.check()
     }
 
@@ -316,8 +321,7 @@ impl Renderer {
     pub fn render(&mut self, scene: &Scene, camera: &dyn Camera) -> Result<(), RenderError> {
         let film = self.quality.film && film::is_used(&scene.look);
         let bloom = film && scene.look.bloom > 0.0;
-        let mut frame =
-            FrameData::collect(scene, camera, self.max_size, self.quality.shadow_size, bloom)?;
+        let mut frame = FrameData::collect(scene, camera, self.max_size, &self.quality, bloom)?;
         if let Some(environment) = &scene.environment {
             let layout = &self.pipelines.surroundings_layout;
             self.surroundings.set_environment(&self.device, &self.queue, layout, environment);
@@ -344,7 +348,9 @@ impl Renderer {
                 wgpu::CurrentSurfaceTexture::Validation => return self.check(),
             },
         };
-        self.draw(scene.background, &frame, film.then_some(&scene.look), &view);
+        let occlusion =
+            frame.occlusion.then(|| (camera.projection_matrix(), scene.occlusion_radius));
+        self.draw(scene.background, &frame, film.then_some(&scene.look), occlusion, &view);
         if let Some(texture) = surface_texture {
             self.queue.present(texture);
         }
@@ -432,12 +438,20 @@ impl Renderer {
         background: Color,
         frame: &FrameData<'_>,
         look: Option<&Look>,
+        occlusion: Option<(Mat4, f32)>,
         output: &wgpu::TextureView,
     ) {
         let bloom = look.is_some_and(|look| look.bloom > 0.0);
         if look.is_some() && self.film.as_ref().is_none_or(|film| film.light.is_some() != bloom) {
             let (format, samples) = (self.output.view_format(), self.quality.samples);
             self.film = Some(Film::new(&self.device, format, self.size, samples, bloom));
+        }
+        if occlusion.is_some() && self.occlusion.is_none() {
+            let samples = self.quality.occlusion_samples;
+            let occlusion = Occlusion::new(&self.device, DEPTH_FORMAT, self.size, samples);
+            let layout = &self.pipelines.surroundings_layout;
+            self.surroundings.set_occlusion(&self.device, layout, &occlusion);
+            self.occlusion = Some(occlusion);
         }
         self.queue.write_buffer(
             &self.frame_uniforms.buffer,
@@ -454,6 +468,9 @@ impl Renderer {
         for draw in &frame.draws {
             if draw.visible > 0 {
                 self.pipelines.prepare(&self.device, draw.pipeline);
+                if frame.occlusion && draw.pipeline.casts_shadow() {
+                    self.pipelines.prepare_shadow(&self.device, draw.depth_pipeline());
+                }
             }
             if frame.casts_shadows && draw.pipeline.casts_shadow() {
                 self.pipelines.prepare_shadow(&self.device, draw.shadow_pipeline());
@@ -468,6 +485,10 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         if frame.casts_shadows {
             self.draw_shadows(frame, &mut encoder);
+        }
+        if let Some((occlusion, (projection, radius))) = self.occlusion.as_ref().zip(occlusion) {
+            self.draw_depth(frame, &mut encoder, &occlusion.depth);
+            occlusion.draw(&self.queue, &mut encoder, projection, radius);
         }
         // The scene goes to the film first, if there is one.
         let film = self.film.as_ref().zip(look);
@@ -599,6 +620,36 @@ impl Renderer {
         }
     }
 
+    /// Fills a texture with the depth of whatever the camera sees first.
+    fn draw_depth(
+        &self,
+        frame: &FrameData<'_>,
+        encoder: &mut wgpu::CommandEncoder,
+        depth: &wgpu::TextureView,
+    ) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("rust3d depth"),
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_bind_group(0, &self.frame_uniforms.bind_group, &[0]);
+        let solid = |draw: &&Draw<'_>| draw.visible > 0 && draw.pipeline.casts_shadow();
+        for draw in frame.draws.iter().filter(solid) {
+            if matches!(draw.mesh.material.alpha_mode(), AlphaMode::Cutoff(_)) {
+                pass.set_bind_group(3, self.textures.bind_group(&draw.textures), &[]);
+            }
+            pass.set_pipeline(&self.pipelines.shadows[&draw.depth_pipeline()]);
+            self.draw_meshes(&mut pass, draw, draw.visible);
+        }
+    }
+
     /// Draws the first `count` meshes with whichever pipeline is set.
     fn draw_meshes(&self, pass: &mut wgpu::RenderPass<'_>, draw: &Draw<'_>, count: u32) {
         let geometry = &self.geometries[&address(&draw.mesh.geometry)];
@@ -704,6 +755,8 @@ struct Surroundings {
     /// The environment in `reflections`. The `Weak` keeps its address from being
     /// reused.
     source: Weak<[Color]>,
+    /// How much light from all around reaches each pixel, and the depth of what is there.
+    occlusion: [wgpu::TextureView; 2],
     bind_group: wgpu::BindGroup,
 }
 
@@ -711,10 +764,27 @@ impl Surroundings {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::BindGroupLayout) -> Self {
         let shadow_map = shadow_map(device, 1);
         let reflections = reflection_map(device, queue, 1, 1, &[[0; 4]; 6]);
-        let bind_group = Self::bind(device, layout, &shadow_map, &reflections);
+        // Not looked at until there is something to see.
+        let occlusion = [self::shadow_map(device, 1), self::shadow_map(device, 1)];
+        let bind_group = Self::bind(device, layout, &shadow_map, &reflections, &occlusion);
         let source = Weak::<[Color; 0]>::new();
         let soft_light = SoftLight::default();
-        Self { shadow_map, shadow_size: 1, reflections, soft_light, source, bind_group }
+        Self { shadow_map, shadow_size: 1, reflections, soft_light, source, occlusion, bind_group }
+    }
+
+    fn set_occlusion(
+        &mut self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        occlusion: &Occlusion,
+    ) {
+        self.occlusion = [occlusion.open.clone(), occlusion.depth.clone()];
+        self.rebind(device, layout);
+    }
+
+    fn rebind(&mut self, device: &wgpu::Device, layout: &wgpu::BindGroupLayout) {
+        self.bind_group =
+            Self::bind(device, layout, &self.shadow_map, &self.reflections, &self.occlusion);
     }
 
     fn enlarge_shadow_map(
@@ -726,7 +796,7 @@ impl Surroundings {
         if self.shadow_size != size {
             self.shadow_map = shadow_map(device, size);
             self.shadow_size = size;
-            self.bind_group = Self::bind(device, layout, &self.shadow_map, &self.reflections);
+            self.rebind(device, layout);
         }
     }
 
@@ -746,7 +816,7 @@ impl Surroundings {
         self.reflections = reflection_map(device, queue, environment::face_size(), levels, &pixels);
         self.soft_light = environment::soft_light(environment);
         self.source = source;
-        self.bind_group = Self::bind(device, layout, &self.shadow_map, &self.reflections);
+        self.rebind(device, layout);
     }
 
     fn bind(
@@ -754,6 +824,7 @@ impl Surroundings {
         layout: &wgpu::BindGroupLayout,
         shadow_map: &wgpu::TextureView,
         reflections: &wgpu::TextureView,
+        [open, depth]: &[wgpu::TextureView; 2],
     ) -> wgpu::BindGroup {
         let linear = wgpu::SamplerDescriptor {
             label: Some("rust3d surroundings"),
@@ -774,6 +845,8 @@ impl Surroundings {
             wgpu::BindingResource::TextureView(reflections),
             wgpu::BindingResource::Sampler(&reflection_sampler),
             wgpu::BindingResource::TextureView(shadow_map),
+            wgpu::BindingResource::TextureView(open),
+            wgpu::BindingResource::TextureView(depth),
         ];
         let entries: Vec<_> = (0..)
             .zip(resources)
@@ -1033,18 +1106,25 @@ struct PipelineKey {
     detailed: bool,
     /// Most of the light comes from a texture.
     light_map: bool,
+    /// There is a height map.
+    relief: bool,
     /// Joints move the vertices.
     posed: bool,
     /// Also draws light, for bloom.
     bloom: bool,
+    /// Light from all around is dimmed by [`Occlusion`].
+    occlusion: bool,
 }
 
-/// What varies between the pipelines that draw shadows.
+/// What varies between the pipelines that draw only depth.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct ShadowKey {
     /// The material has holes.
     cutout: bool,
     posed: bool,
+    /// Draws what the camera sees instead of a shadow, and which sides of triangles it sees:
+    /// whether both, and whether they are mirrored.
+    seen: Option<(bool, bool)>,
 }
 
 impl PipelineKey {
@@ -1132,6 +1212,16 @@ impl Pipelines {
             count: None,
         };
         let object_layout = bind_group_layout(OBJECTS_FLOATS, Some(joints));
+        let numbers = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
         let surroundings_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("rust3d surroundings"),
@@ -1170,16 +1260,10 @@ impl Pipelines {
                     },
                     // The shadow map again. In WebGL, a texture that is compared with
                     // cannot also be read.
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 4,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
+                    numbers(4),
+                    // Occlusion, and the depth that belongs to it.
+                    numbers(5),
+                    numbers(6),
                 ],
             });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1246,13 +1330,7 @@ impl Pipelines {
                     } else {
                         wgpu::PrimitiveTopology::TriangleList
                     },
-                    front_face: if key.mirrored {
-                        wgpu::FrontFace::Cw
-                    } else {
-                        wgpu::FrontFace::Ccw
-                    },
-                    cull_mode: (!key.double_sided && !key.lines).then_some(wgpu::Face::Back),
-                    ..Default::default()
+                    ..faces(key.double_sided || key.lines, key.mirrored)
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
@@ -1278,6 +1356,9 @@ impl Pipelines {
                         constants: &[
                             ("DETAILED", f64::from(u8::from(key.detailed))),
                             ("SHADOW_SAMPLES", f64::from(quality.shadow_samples)),
+                            ("RELIEF", f64::from(u8::from(key.relief))),
+                            ("RELIEF_SAMPLES", f64::from(quality.relief_samples)),
+                            ("OCCLUSION", f64::from(u8::from(key.occlusion))),
                         ],
                         ..Default::default()
                     },
@@ -1297,6 +1378,15 @@ impl Pipelines {
 }
 
 /// Draws distances only.
+/// Which sides of triangles are drawn.
+fn faces(both: bool, mirrored: bool) -> wgpu::PrimitiveState {
+    wgpu::PrimitiveState {
+        front_face: if mirrored { wgpu::FrontFace::Cw } else { wgpu::FrontFace::Ccw },
+        cull_mode: (!both).then_some(wgpu::Face::Back),
+        ..Default::default()
+    }
+}
+
 fn shadow_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
@@ -1314,11 +1404,14 @@ fn shadow_pipeline(
                 (true, false) => "vertex_shadow_cutout",
                 (true, true) => "vertex_shadow_cutout_posed",
             }),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &[("SEEN", f64::from(u8::from(key.seen.is_some())))],
+                ..Default::default()
+            },
             buffers: &vertex_buffers(key.posed, false),
         },
         // Both sides block light, so that planes and open shapes work.
-        primitive: Default::default(),
+        primitive: key.seen.map_or_else(Default::default, |(both, mirrored)| faces(both, mirrored)),
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
             depth_write_enabled: Some(true),
@@ -1326,7 +1419,10 @@ fn shadow_pipeline(
             stencil: Default::default(),
             // Lookups reach up to two texels sideways. On a surface at a slant
             // to the light, the distance there differs by this much.
-            bias: wgpu::DepthBiasState { constant: 0, slope_scale: 2.5, clamp: 0.0 },
+            bias: match key.seen {
+                None => wgpu::DepthBiasState { constant: 0, slope_scale: 2.5, clamp: 0.0 },
+                Some(_) => Default::default(),
+            },
         }),
         multisample: Default::default(),
         fragment: key.cutout.then(|| wgpu::FragmentState {
@@ -1376,7 +1472,13 @@ struct Draw<'a> {
 impl Draw<'_> {
     fn shadow_pipeline(&self) -> ShadowKey {
         let cutout = matches!(self.mesh.material.alpha_mode(), AlphaMode::Cutoff(_));
-        ShadowKey { cutout, posed: self.pipeline.posed }
+        ShadowKey { cutout, posed: self.pipeline.posed, seen: None }
+    }
+
+    /// To draw its depth as the camera sees it.
+    fn depth_pipeline(&self) -> ShadowKey {
+        let seen = Some((self.pipeline.double_sided, self.pipeline.mirrored));
+        ShadowKey { seen, ..self.shadow_pipeline() }
     }
 }
 
@@ -1388,6 +1490,8 @@ struct FrameData<'a> {
     joints: Vec<f32>,
     draws: Vec<Draw<'a>>,
     casts_shadows: bool,
+    /// Whether light from all around is dimmed by [`Occlusion`].
+    occlusion: bool,
 }
 
 impl<'a> FrameData<'a> {
@@ -1395,7 +1499,7 @@ impl<'a> FrameData<'a> {
         scene: &'a Scene,
         camera: &dyn Camera,
         max_texture_size: u32,
-        shadow_size: u32,
+        quality: &Quality,
         bloom: bool,
     ) -> Result<Self, RenderError> {
         let view = camera.view_matrix();
@@ -1482,8 +1586,10 @@ impl<'a> FrameData<'a> {
                             .maps()
                             .any(|(slot, _)| !matches!(slot, MapSlot::Color | MapSlot::Light)),
                         light_map: mesh.material.map(MapSlot::Light).is_some(),
+                        relief: mesh.material.map(MapSlot::Height).is_some(),
                         posed: pose.is_some(),
                         bloom,
+                        occlusion: false,
                     };
                     if pipeline.casts_shadow() {
                         casters.push(bounds);
@@ -1521,6 +1627,14 @@ impl<'a> FrameData<'a> {
             Some((light, fit_shadow(towards, &casters)?, angular_size))
         });
         items.retain(|i| i.visible || (shadow.is_some() && i.pipeline.casts_shadow()));
+        // Dimming light from all around makes sense only if there is any.
+        let occlusion = quality.occlusion_samples > 0
+            && scene.occlusion_radius > 0.0
+            && (ambient != Vec3::ZERO || scene.environment.is_some());
+        for item in &mut items {
+            let lit = matches!(item.mesh.material, Material::Standard(_));
+            item.pipeline.occlusion = occlusion && lit && item.pipeline.casts_shadow();
+        }
         // Opaque meshes by group, then transparent ones from back to front.
         items.sort_by(|a, b| match (a.pipeline.transparent, b.pipeline.transparent) {
             (true, true) => b.depth.total_cmp(&a.depth),
@@ -1557,7 +1671,7 @@ impl<'a> FrameData<'a> {
         uniforms.extend(ambient.extend(0.0).to_array());
         let (mut shadow_counts, mut shadow_from_world) = ([-1.0, 0.0, 0.0], Mat4::IDENTITY);
         if let Some((light, fit, angular_size)) = &shadow {
-            let texel = fit.extent / shadow_size as f32;
+            let texel = fit.extent / quality.shadow_size as f32;
             // How far a shadow's edge spreads for each unit between it and its caster.
             let spread = (angular_size.clamp(0.0, 90.0).to_radians() / 2.0).tan();
             shadow_counts = [*light as f32, texel * 2.0, spread * fit.depth / fit.extent];
@@ -1576,8 +1690,11 @@ impl<'a> FrameData<'a> {
         uniforms.extend([0.0, (environment::LEVELS - 1) as f32, tone_mapping, exposure]);
         uniforms.extend([0.0; 9 * 4]);
         uniforms.extend(lights.as_flattened());
-        uniforms.resize(FRAME_FLOATS, 0.0);
-        Ok(Self { uniforms, objects, joints, draws, casts_shadows: shadow.is_some() })
+        uniforms.resize(FRAME_FLOATS - 4, 0.0);
+        let inverse = projection.inverse();
+        let (z, w) = (inverse.z_axis, inverse.w_axis);
+        uniforms.extend([z.z, w.z, z.w, w.w]);
+        Ok(Self { uniforms, objects, joints, draws, casts_shadows: shadow.is_some(), occlusion })
     }
 
     /// Where `environment` starts in `uniforms`.
@@ -1642,6 +1759,12 @@ fn push_object(objects: &mut Vec<f32>, world: Mat4, material: &Material, first_j
         Material::Standard(m) => m.light_map_intensity,
         _ => 0.0,
     });
+    objects.push(0.0);
+    if let Material::Standard(m) = material {
+        objects.extend(repeat(MapSlot::Height));
+        // Lying below by nothing would divide by it.
+        objects.extend([m.relief.max(1e-6), f32::from(u8::from(m.normal_map.is_some()))]);
+    }
     objects.resize(end, 0.0);
 }
 
@@ -1769,7 +1892,8 @@ mod tests {
         let other = Geometry::from(PlaneGeometry::new(1.0, 1.0));
         scene.add(Mesh::new(other, glass).at(0.0, 0.0, 2.5));
         let draws = |scene: &Scene| -> Vec<(u32, u32)> {
-            let frame = FrameData::collect(scene, &camera, 1024, 1024, false).unwrap();
+            let frame =
+                FrameData::collect(scene, &camera, 1024, &Quality::STANDARD, false).unwrap();
             frame.draws.iter().map(|draw| (draw.visible, draw.count)).collect()
         };
         // Glass from back to front: two of a kind, another, and the third.

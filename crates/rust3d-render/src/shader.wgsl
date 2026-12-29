@@ -9,6 +9,13 @@ const MAX_INSTANCES = 64u;
 override DETAILED = false;
 // How often to look for a soft shadow, or 0 for shadows with the same edge everywhere.
 override SHADOW_SAMPLES = 0u;
+// Whether there is a height map, and how often to look for where it is hit.
+override RELIEF = false;
+override RELIEF_SAMPLES = 0u;
+// Whether `openness` has been worked out.
+override OCCLUSION = false;
+// Whether to draw what the camera sees instead of the shadow map.
+override SEEN = false;
 
 struct Light {
     // xyz: towards the light (w = 0) or its position (w = 1).
@@ -35,6 +42,8 @@ struct Frame {
     // Its light on matte surfaces; see `soft_light`.
     soft_light: array<vec4f, 9>,
     lights: array<Light, MAX_LIGHTS>,
+    // Turns depth into distance; see `distance_of`.
+    distance: vec4f,
 }
 
 struct Object {
@@ -55,8 +64,10 @@ struct Object {
     repeats: array<vec4f, 2>,
     // how often the light map repeats, and the light that its white stands for
     light_map: vec4f,
+    // how often the height map repeats, how deep it is, and 1 if there is a normal map too
+    height: vec4f,
     // Fills up to 256 bytes.
-    padding: array<vec4f, 2>,
+    padding: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -73,6 +84,9 @@ struct Object {
 @group(2) @binding(3) var reflection_sampler: sampler;
 // The same as `shadow_map`, to read distances from.
 @group(2) @binding(4) var shadow_distances: texture_2d<f32>;
+// How much light from all around reaches each pixel, and the depth of what is there.
+@group(2) @binding(5) var openness: texture_2d<f32>;
+@group(2) @binding(6) var depths: texture_2d<f32>;
 
 // In the order of MapSlot::ALL. White if there is no texture.
 @group(3) @binding(0) var color_map: texture_2d<f32>;
@@ -87,6 +101,8 @@ struct Object {
 @group(3) @binding(9) var emissive_sampler: sampler;
 @group(3) @binding(10) var light_map: texture_2d<f32>;
 @group(3) @binding(11) var light_sampler: sampler;
+@group(3) @binding(12) var height_map: texture_2d<f32>;
+@group(3) @binding(13) var height_sampler: sampler;
 
 // Which of `objects` is being drawn. Entry points set it first.
 var<private> instance: u32;
@@ -201,8 +217,15 @@ fn place_posed(
     return Varyings(frame.clip_from_world * world, world.xyz, n, uv, index);
 }
 
+fn depth_clip(world: vec4f) -> vec4f {
+    if SEEN {
+        return frame.clip_from_world * world;
+    }
+    return frame.shadow_from_world * world;
+}
+
 fn shadow_clip(position: vec3f) -> vec4f {
-    return frame.shadow_from_world * objects[instance].world_from_local * vec4f(position, 1.0);
+    return depth_clip(objects[instance].world_from_local * vec4f(position, 1.0));
 }
 
 @vertex
@@ -222,7 +245,7 @@ fn vertex_shadow_posed(
     @location(4) weights: vec4f,
 ) -> @builtin(position) vec4f {
     instance = index;
-    return frame.shadow_from_world * posed(joints, weights) * vec4f(position, 1.0);
+    return depth_clip(posed(joints, weights) * vec4f(position, 1.0));
 }
 
 struct CutoutVaryings {
@@ -250,14 +273,14 @@ fn vertex_shadow_cutout_posed(
     @location(4) weights: vec4f,
 ) -> CutoutVaryings {
     instance = index;
-    let clip = frame.shadow_from_world * posed(joints, weights) * vec4f(position, 1.0);
+    let clip = depth_clip(posed(joints, weights) * vec4f(position, 1.0));
     return CutoutVaryings(clip, uv, index);
 }
 
 @fragment
 fn fragment_shadow_cutout(in: CutoutVaryings) {
     instance = in.instance;
-    if surface_color(in.uv).a < objects[instance].detail.y {
+    if surface_color(Place(in.uv, vec2f(0.0), vec2f(0.0))).a < objects[instance].detail.y {
         discard;
     }
 }
@@ -268,21 +291,45 @@ fn map_uv(uv: vec2f, repeat: vec2f) -> vec2f {
     return vec2f(0.0, 1.0) + uv * repeat * vec2f(1.0, -1.0);
 }
 
-fn surface_color(uv: vec2f) -> vec4f {
+// Texture coordinates of the surface that is seen, and how those of the geometry change to
+// the next pixel. With relief, the former jump at edges, so they cannot tell how blurry
+// textures should be.
+struct Place {
+    uv: vec2f,
+    right: vec2f,
+    down: vec2f,
+}
+
+fn look_up(map: texture_2d<f32>, map_sampler: sampler, place: Place, repeat: vec2f) -> vec4f {
+    let uv = map_uv(place.uv, repeat);
+    if RELIEF {
+        let scale = repeat * vec2f(1.0, -1.0);
+        return textureSampleGrad(map, map_sampler, uv, place.right * scale, place.down * scale);
+    }
+    return textureSample(map, map_sampler, uv);
+}
+
+fn surface_color(place: Place) -> vec4f {
     let object = &objects[instance];
-    return object.color * textureSample(color_map, color_sampler, map_uv(uv, object.surface.zw));
+    return object.color * look_up(color_map, color_sampler, place, object.surface.zw);
 }
 
 // Tilts a normal by the normal map. The directions in which the image runs
 // across the surface follow from how both change between neighbouring pixels, so
 // that geometry needs no tangents.
-fn bumped(n: vec3f, world: vec3f, uv: vec2f) -> vec3f {
-    let texel = textureSample(normal_map, normal_sampler, uv).xyz * 2.0 - 1.0;
+fn bumped(n: vec3f, world: vec3f, place: Place) -> vec3f {
+    let repeat = objects[instance].repeats[0].zw;
+    let texel = look_up(normal_map, normal_sampler, place, repeat).xyz * 2.0 - 1.0;
     let right = dpdx(world);
     let down = dpdy(world);
-    // Image coordinates run down, but green means up.
-    let uv_right = dpdx(uv) * vec2f(1.0, -1.0);
-    let uv_down = dpdy(uv) * vec2f(1.0, -1.0);
+    var uv_right = place.right;
+    var uv_down = place.down;
+    if !RELIEF {
+        // Image coordinates run down, but green means up.
+        let uv = map_uv(place.uv, repeat);
+        uv_right = dpdx(uv) * vec2f(1.0, -1.0);
+        uv_down = dpdy(uv) * vec2f(1.0, -1.0);
+    }
     let a = cross(down, n);
     let b = cross(n, right);
     let facing = sign(dot(n, cross(right, down)));
@@ -294,6 +341,98 @@ fn bumped(n: vec3f, world: vec3f, uv: vec2f) -> vec3f {
     }
     let tilt = (tangent * texel.x + bitangent * texel.y) * objects[instance].detail.x / sqrt(longest);
     return normalize(tilt + n * texel.z);
+}
+
+// A surface with depth. Its height map is a layer between the geometry and `depth` below it.
+struct Relief {
+    // The normal of the geometry, on the side that is seen.
+    n: vec3f,
+    depth: f32,
+    // How texture coordinates change along the surface, per unit of the world.
+    across: vec3f,
+    up: vec3f,
+}
+
+fn relief_of(world: vec3f, n: vec3f, place: Place) -> Relief {
+    let right = dpdx(world);
+    let down = dpdy(world);
+    let area = dot(n, cross(right, down));
+    let a = cross(down, n);
+    let b = cross(n, right);
+    // Triangles seen from the side have none.
+    let scale = select(0.0, 1.0 / area, abs(area) > 1e-20);
+    return Relief(
+        n,
+        objects[instance].height.z,
+        (a * place.right.x + b * place.down.x) * scale,
+        (a * place.right.y + b * place.down.y) * scale,
+    );
+}
+
+// How far below the geometry the surface is.
+fn depth_at(relief: Relief, place: Place, uv: vec2f) -> f32 {
+    let at = Place(uv, place.right, place.down);
+    return (1.0 - look_up(height_map, height_sampler, at, objects[instance].height.xy).r) * relief.depth;
+}
+
+// How texture coordinates change for each unit of depth, on a way in some direction.
+fn drift(relief: Relief, direction: vec3f) -> vec2f {
+    let along_n = dot(direction, relief.n);
+    let steepness = select(-1.0, 1.0, along_n > 0.0) * max(abs(along_n), 0.08);
+    let sideways = (direction - relief.n * along_n) / steepness;
+    return -vec2f(dot(relief.across, sideways), dot(relief.up, sideways));
+}
+
+// Follows the line of sight down to where it hits (Tatarchuk, 2006). Returns the texture
+// coordinates there, and how deep that is.
+fn hit_relief(relief: Relief, place: Place, v: vec3f) -> vec3f {
+    let way = drift(relief, v);
+    // Seen from the front, a few steps do.
+    let steps = ceil(f32(RELIEF_SAMPLES) * mix(1.0, 0.35, saturate(dot(v, relief.n))));
+    let step = relief.depth / steps;
+    var above = depth_at(relief, place, place.uv);
+    for (var i = 1.0; i <= steps; i += 1.0) {
+        let depth = i * step;
+        let rest = depth_at(relief, place, place.uv + way * depth) - depth;
+        if rest <= 0.0 {
+            // Between this step and the last, as if the surface were straight there.
+            let hit = depth - step * rest / min(rest - above, -1e-9);
+            return vec3f(place.uv + way * hit, hit);
+        }
+        above = rest;
+    }
+    return vec3f(place.uv + way * relief.depth, relief.depth);
+}
+
+// The fraction of light from a direction that reaches the relief at `hit`.
+fn relief_shadow(relief: Relief, place: Place, hit: vec3f, l: vec3f) -> f32 {
+    let facing = dot(relief.n, l);
+    if facing <= 0.0 {
+        return 0.0;
+    }
+    let way = drift(relief, l);
+    let steps = max(floor(f32(RELIEF_SAMPLES) * 0.5), 1.0);
+    // How far above the way to the light something is, as seen from `hit`.
+    var highest = -1.0;
+    for (var i = 1.0; i <= steps; i += 1.0) {
+        let up = hit.z * i / steps;
+        let depth = hit.z - up;
+        let over = depth - depth_at(relief, place, hit.xy - way * up);
+        highest = max(highest, over * facing / max(up, 1e-9));
+    }
+    // Lights are not points, so edges are a little soft. A flat surface is at -facing.
+    let soft = min(0.05, facing * 0.5);
+    return 1.0 - smoothstep(-soft, soft, highest);
+}
+
+// The normal that follows from the heights around.
+fn relief_normal(relief: Relief, place: Place, uv: vec2f) -> vec3f {
+    let texel = 1.0 / (vec2f(textureDimensions(height_map)) * objects[instance].height.xy);
+    let x = vec2f(texel.x, 0.0);
+    let y = vec2f(0.0, texel.y);
+    let slope_x = (depth_at(relief, place, uv + x) - depth_at(relief, place, uv - x)) / (2.0 * texel.x);
+    let slope_y = (depth_at(relief, place, uv + y) - depth_at(relief, place, uv - y)) / (2.0 * texel.y);
+    return normalize(relief.n + relief.across * slope_x + relief.up * slope_y);
 }
 
 // The fraction of the shadow-casting light that arrives, averaged over 3 x 3
@@ -411,7 +550,8 @@ fn soft_light(n: vec3f) -> vec3f {
 
 // Light from all around. As in three.js, light that bounces between the bumps of
 // rough surfaces is not lost (Fdez-Aguera, 2019).
-fn environment_light(n: vec3f, v: vec3f, albedo: vec3f, f0: vec3f, roughness: f32) -> vec3f {
+// `open` is how much of it things nearby let through.
+fn environment_light(n: vec3f, v: vec3f, albedo: vec3f, f0: vec3f, roughness: f32, open: f32) -> vec3f {
     let level = roughness * frame.environment.y;
     let reflected = textureSampleLevel(reflections, reflection_sampler, reflect(-v, n), level).rgb;
     let soft = soft_light(n);
@@ -424,7 +564,13 @@ fn environment_light(n: vec3f, v: vec3f, albedo: vec3f, f0: vec3f, roughness: f3
     let missing = 1.0 - (ab.x + ab.y);
     let average = f0 + (1.0 - f0) / 21.0;
     let multiple = single * average / (1.0 - missing * average) * missing;
-    let light = reflected * single + soft * (multiple + albedo * (1.0 - single - multiple));
+    var light = reflected * single + soft * (multiple + albedo * (1.0 - single - multiple));
+    if OCCLUSION {
+        // Smooth surfaces look in one direction, so what is elsewhere matters less (Lagarde, 2014).
+        let sharpness = exp2(-16.0 * roughness - 1.0);
+        let clear = saturate(pow(saturate(dot(n, v)) + open, sharpness) - 1.0 + open);
+        light = reflected * single * clear + soft * (multiple + albedo * (1.0 - single - multiple)) * open;
+    }
     return light * frame.environment.x;
 }
 
@@ -501,28 +647,76 @@ fn fragment_light_map_with_light(
 }
 
 // `baked` is the light from a light map, if there is one.
+fn distance_of(depth: f32) -> f32 {
+    let d = frame.distance;
+    return -(d.x * depth + d.y) / (d.z * depth + d.w);
+}
+
+// How much light from all around reaches the surface at a pixel. At edges, a pixel shows
+// several surfaces but `openness` knows only one, so the others ask their neighbours.
+fn open_at(clip: vec4f) -> f32 {
+    let last = vec2i(textureDimensions(depths)) - 1;
+    let pixel = clamp(vec2i(clip.xy), vec2i(0), last);
+    let distance = distance_of(clip.z);
+    if abs(distance_of(textureLoad(depths, pixel, 0).r) - distance) < 0.002 * distance {
+        return textureLoad(openness, pixel, 0).r;
+    }
+    var nearest = 0.02 * distance;
+    var open = 1.0;
+    for (var i = 0; i < 4; i++) {
+        let side = vec2i(select(0, 1 - i, i % 2 == 0), select(0, 2 - i, i % 2 == 1));
+        let other = clamp(pixel + side, vec2i(0), last);
+        let apart = abs(distance_of(textureLoad(depths, other, 0).r) - distance);
+        if apart < nearest {
+            nearest = apart;
+            open = textureLoad(openness, other, 0).r;
+        }
+    }
+    return open;
+}
+
 fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f) -> Shaded {
     instance = in.instance;
     let object = &objects[instance];
-    let surface = surface_color(in.uv);
+    let v = normalize(frame.eye.xyz - in.world * frame.eye.w);
     var n = normalize(in.normal);
+    var place = Place(in.uv, vec2f(0.0), vec2f(0.0));
+    var relief: Relief;
+    var hit = vec3f(in.uv, 0.0);
+    var world = in.world;
+    if RELIEF {
+        place.right = dpdx(in.uv);
+        place.down = dpdy(in.uv);
+        relief = relief_of(in.world, select(-n, n, front), place);
+        if RELIEF_SAMPLES > 0u {
+            hit = hit_relief(relief, place, v);
+            place.uv = hit.xy;
+            // Lamps are close enough to tell the difference.
+            world -= v * hit.z / max(dot(v, relief.n), 0.08);
+        }
+    }
+    let surface = surface_color(place);
     var roughness = object.surface.x;
     var metalness = object.surface.y;
     var emissive = object.emissive.rgb;
     var occlusion = 1.0;
     if DETAILED {
-        let metallic_roughness = textureSample(
+        let metallic_roughness = look_up(
             metallic_roughness_map,
             metallic_roughness_sampler,
-            map_uv(in.uv, object.repeats[0].xy),
+            place,
+            object.repeats[0].xy,
         );
         roughness *= metallic_roughness.g;
         metalness *= metallic_roughness.b;
-        n = bumped(n, in.world, map_uv(in.uv, object.repeats[0].zw));
-        let occlusion_uv = map_uv(in.uv, object.repeats[1].xy);
-        occlusion = textureSample(occlusion_map, occlusion_sampler, occlusion_uv).r;
-        let emissive_uv = map_uv(in.uv, object.repeats[1].zw);
-        emissive *= textureSample(emissive_map, emissive_sampler, emissive_uv).rgb;
+        n = bumped(n, in.world, place);
+        occlusion = look_up(occlusion_map, occlusion_sampler, place, object.repeats[1].xy).r;
+        emissive *= look_up(emissive_map, emissive_sampler, place, object.repeats[1].zw).rgb;
+    }
+
+    var open = 1.0;
+    if OCCLUSION {
+        open = open_at(in.clip);
     }
 
     var alpha = surface.a;
@@ -538,7 +732,9 @@ fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f) -> Shaded
     }
 
     n = select(-n, n, front);
-    let v = normalize(frame.eye.xyz - in.world * frame.eye.w);
+    if RELIEF && object.height.w == 0.0 {
+        n = relief_normal(relief, place, place.uv);
+    }
     roughness = saturate(roughness);
     // Below this, highlights of lights are too small to hit any pixel.
     let highlight = max(roughness, 0.0525);
@@ -546,13 +742,13 @@ fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f) -> Shaded
     let f0 = mix(vec3f(0.04), color, metalness);
 
     // A light map knows better than ambient light how much arrives, also in corners.
-    let even = select(frame.ambient.rgb * occlusion, baked, has_light_map);
+    let even = select(frame.ambient.rgb * occlusion * open, baked, has_light_map);
     // What is left for light that is in the map already: shine.
     let shine = select(albedo, vec3f(0.0), has_light_map);
     var radiance = emissive + even * albedo / PI;
     for (var i = 0u; i < u32(frame.counts.x); i++) {
         let light = frame.lights[i];
-        let to_light = light.position.xyz - in.world * light.position.w;
+        let to_light = light.position.xyz - world * light.position.w;
         let distance_squared = dot(to_light, to_light);
         let falloff = select(1.0, 1.0 / max(distance_squared, 0.01), light.position.w > 0.5);
         let l = to_light / sqrt(max(distance_squared, 1e-12));
@@ -565,11 +761,14 @@ fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f) -> Shaded
                 visible = soft_shadow(in.world, select(-smooth_n, smooth_n, front), in.clip.xy);
             }
         }
+        if RELIEF && RELIEF_SAMPLES > 0u && dot(n, l) > 0.0 {
+            visible *= relief_shadow(relief, place, hit, l);
+        }
         let matte = select(albedo, shine, light.color.w > 0.5);
         radiance += light.color.rgb * falloff * visible * direct_light(n, v, l, matte, f0, highlight * highlight);
     }
     if frame.environment.x > 0.0 {
-        radiance += occlusion * environment_light(n, v, shine, f0, roughness);
+        radiance += occlusion * environment_light(n, v, shine, f0, roughness, open);
     }
     radiance *= frame.environment.w;
     // Glints can be brighter than half floats go, and would then spread everywhere.

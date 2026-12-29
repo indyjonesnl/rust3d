@@ -30,6 +30,17 @@ pub struct Quality {
     /// With 0, all shadows have the same narrow edge. How blurry they get is up to
     /// [`DirectionalLight::angular_size`](rust3d_core::DirectionalLight::angular_size).
     pub shadow_samples: u32,
+    /// How often to look for each pixel of a surface with a
+    /// [`height_map`](rust3d_core::StandardMaterial::height_map()), up to 128, and again for
+    /// each light on it. Few leave steps where relief is deep and seen at a shallow angle.
+    /// With 0 it is flat, but still lit as if it were not. Costs nothing on other surfaces.
+    pub relief_samples: u32,
+    /// Darkens corners and places where objects touch, where less light from all around
+    /// arrives: how often to look for each pixel, up to 64 in steps of 8. How near things
+    /// must be is up to [`Scene::occlusion_radius`](rust3d_core::Scene::occlusion_radius).
+    /// Costs nothing with 0, or in scenes without such light. Lights and light maps have
+    /// shadows of their own, so this does not change them.
+    pub occlusion_samples: u32,
     /// Whether to draw the bloom, vignette and grain of a scene's
     /// [`Look`](rust3d_core::Look). Costs nothing in scenes without those.
     pub film: bool,
@@ -37,14 +48,35 @@ pub struct Quality {
 
 impl Quality {
     /// For phones, browsers and large scenes.
-    pub const FAST: Self =
-        Self { samples: 4, anisotropy: 1, shadow_size: 1024, shadow_samples: 0, film: false };
+    pub const FAST: Self = Self {
+        samples: 4,
+        anisotropy: 1,
+        shadow_size: 1024,
+        shadow_samples: 0,
+        relief_samples: 0,
+        occlusion_samples: 0,
+        film: false,
+    };
     /// The default.
-    pub const STANDARD: Self =
-        Self { samples: 4, anisotropy: 1, shadow_size: 2048, shadow_samples: 0, film: true };
+    pub const STANDARD: Self = Self {
+        samples: 4,
+        anisotropy: 1,
+        shadow_size: 2048,
+        shadow_samples: 0,
+        relief_samples: 32,
+        occlusion_samples: 0,
+        film: true,
+    };
     /// For detailed models on a good GPU.
-    pub const HIGH: Self =
-        Self { samples: 4, anisotropy: 16, shadow_size: 4096, shadow_samples: 32, film: true };
+    pub const HIGH: Self = Self {
+        samples: 4,
+        anisotropy: 16,
+        shadow_size: 4096,
+        shadow_samples: 32,
+        relief_samples: 64,
+        occlusion_samples: 16,
+        film: true,
+    };
 
     /// The nearest that a device can do.
     pub(crate) fn limited(self, max_size: u32, can_anisotropy: bool, can_film: bool) -> Self {
@@ -53,6 +85,8 @@ impl Quality {
             anisotropy: if can_anisotropy { self.anisotropy.clamp(1, 16) } else { 1 },
             shadow_size: self.shadow_size.clamp(1, max_size),
             shadow_samples: self.shadow_samples.min(64),
+            relief_samples: self.relief_samples.min(128),
+            occlusion_samples: self.occlusion_samples.min(64).next_multiple_of(8),
             film: self.film && can_film,
         }
     }
@@ -96,6 +130,8 @@ mod tests {
             anisotropy: 16,
             shadow_size: 8192,
             shadow_samples: 64,
+            relief_samples: 64,
+            occlusion_samples: 16,
             film: true,
         };
         assert_eq!(wanted.limited(8192, true, true), expected);

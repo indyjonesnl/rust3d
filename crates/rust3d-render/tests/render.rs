@@ -1000,7 +1000,9 @@ fn soft_shadows_spread_with_distance() {
                 light.angular_size = 2.0 * 0.1_f32.atan().to_degrees();
             }
         }
-        let mut renderer = Renderer::builder(SIZE, SIZE).quality(Quality::HIGH).build().unwrap();
+        // Ambient light would be dimmed near the caster.
+        let quality = Quality { occlusion_samples: 0, ..Quality::HIGH };
+        let mut renderer = Renderer::builder(SIZE, SIZE).quality(quality).build().unwrap();
         let image = renderer.render_image(&scene, &camera()).unwrap();
         // Light travels sqrt(2) * distance from the edge to the wall and spreads by a tenth
         // of that. The wall is at 45 degrees to it, which makes that sqrt(2) times wider.
@@ -1173,4 +1175,183 @@ fn a_look_can_come_and_go_and_be_left_out() {
         renderer.render(&scene, &camera()).unwrap();
     }
     assert_eq!(renderer.read_image().unwrap(), with_look);
+}
+
+/// A texture that is 64 pixels wide and 1 high, with a height for each.
+fn heights(height: impl Fn(u32) -> u8) -> Texture {
+    let pixels = (0..64).map(|x| [height(x), 0, 0, 255]).collect();
+    Texture::new(64, 1, pixels).unwrap().filter(Filter::Nearest).wrap(Wrap::Clamp)
+}
+
+#[test]
+fn relief_shades_itself_from_every_light() {
+    // The right half of a wall lies 0.2 deeper. Light over the edge at 45 degrees leaves
+    // the first 0.2 of that dark.
+    let wall = StandardMaterial::new().height_map(heights(|x| if x < 32 { 255 } else { 0 }));
+    let sun = DirectionalLight::new(0xffffff, 2.0);
+    let sun = sun.at(-1.0, 0.0, 1.0).looking_at(0.0, 0.0, 0.0);
+    let lamp = PointLight::new(0xffffff, 2.0).at(-0.5, 0.0, 0.5);
+    for light in [sun, lamp] {
+        let mut scene = Scene::new();
+        scene.add(Mesh::new(PlaneGeometry::new(2.0, 2.0), wall.clone().relief(0.2)));
+        scene.add(light);
+        let image = render(&scene);
+        let at = |x: f32| image.pixel(((x + 1.0) * 32.0) as u32, SIZE / 2).unwrap()[0];
+        let values = [-0.9, -0.5, -0.1, 0.08, 0.12, 0.16, 0.25, 0.4, 0.8].map(at);
+        assert_eq!(
+            values.map(|v| v > 60),
+            [true, true, true, false, false, false, true, true, true],
+            "{values:?}"
+        );
+        // The third is near the edge, which is a little soft.
+        assert_eq!(values[3..5], [0; 2]);
+    }
+}
+
+#[test]
+fn relief_lies_as_deep_as_it_says() {
+    // Everything is 0.2 below the geometry. Seen from the right at 45 degrees, that moves
+    // the border between two colours by 0.2 * sin 45 = 0.1414 to the right.
+    let colors = Texture::new(2, 1, vec![[255, 0, 0, 255], [0, 255, 0, 255]]).unwrap();
+    let material = StandardMaterial::new()
+        .color_map(colors.filter(Filter::Nearest).wrap(Wrap::Clamp))
+        .height_map(heights(|_| 0))
+        .relief(0.2);
+    let mut scene = Scene::new();
+    scene.add(Mesh::new(PlaneGeometry::new(2.0, 2.0), material));
+    scene.add(AmbientLight::new(0xffffff, PI));
+    let camera = OrthographicCamera::new(2.0, 1.0, 0.1, 10.0).at(3.0, 0.0, 3.0);
+    let camera = camera.looking_at(0.0, 0.0, 0.0);
+    let image = Renderer::new(SIZE, SIZE).unwrap().render_image(&scene, &camera).unwrap();
+    let at = |x: f32| image.pixel(((x + 1.0) * 32.0) as u32, SIZE / 2).unwrap();
+    assert_eq!([at(0.10), at(0.18)], [RED, GREEN]);
+
+    let flat = Quality { relief_samples: 0, ..Quality::STANDARD };
+    let mut renderer = Renderer::builder(SIZE, SIZE).quality(flat).build().unwrap();
+    let image = renderer.render_image(&scene, &camera).unwrap();
+    let at = |x: f32| image.pixel(((x + 1.0) * 32.0) as u32, SIZE / 2).unwrap();
+    assert_eq!([at(-0.04), at(0.04)], [RED, GREEN]);
+}
+
+#[test]
+fn slopes_follow_from_heights() {
+    // Each of the 64 pixels is 1/32 wide and 4/255 of the relief higher than the last. For a
+    // slope of 30 degrees that takes a relief of tan 30 * (1/32) / (4/255) = 1.1502.
+    let light = |scene: &mut Scene| {
+        scene.add(DirectionalLight::new(0xffffff, 2.0).at(0.0, 0.0, 5.0).looking_at(0.0, 0.0, 0.0));
+    };
+    let ramp = StandardMaterial::new().height_map(heights(|x| x as u8 * 4)).relief(1.1502);
+    let mut scene = Scene::new();
+    light(&mut scene);
+    scene.add(Mesh::new(PlaneGeometry::new(2.0, 2.0), ramp));
+    let mut plain = Scene::new();
+    light(&mut plain);
+    plain.add(square(StandardMaterial::new()).rotated(0.0, -30.0, 0.0));
+    let (actual, expected) = (centre(&render(&scene)), centre(&render(&plain)));
+    assert!(actual[0].abs_diff(expected[0]) <= 2, "{actual:?} instead of {expected:?}");
+}
+
+fn occluding() -> Renderer {
+    let quality = Quality { occlusion_samples: 32, ..Quality::STANDARD };
+    Renderer::builder(SIZE, SIZE).quality(quality).build().unwrap()
+}
+
+/// A floor and a wall that meet in the middle of the picture, seen from 45 degrees above.
+fn corner(material: &StandardMaterial) -> (Scene, OrthographicCamera) {
+    let mut scene = Scene::new();
+    let plane = |material| Mesh::new(PlaneGeometry::new(8.0, 4.0), material);
+    scene.add(plane(material.clone()).at(0.0, 2.0, 0.0));
+    scene.add(plane(material.clone()).at(0.0, 0.0, 2.0).rotated(-90.0, 0.0, 0.0));
+    let camera = OrthographicCamera::new(2.0, 1.0, 0.1, 20.0).at(0.0, 5.0, 5.0);
+    (scene, camera.looking_at(0.0, 0.0, 0.0))
+}
+
+#[test]
+fn corners_get_half_of_the_light_from_all_around() {
+    let (mut scene, camera) = corner(&StandardMaterial::new());
+    scene.add(AmbientLight::new(0xffffff, PI));
+    // Right in the corner, the wall hides half of what the floor sees, and the other way
+    // around. Half of the light is sRGB 188. At a distance x from a wall of height h it is
+    // (1 + x / sqrt(x² + h²)) / 2. Pixels look up to a quarter of the picture, h = 0.7, and
+    // are averages up to x = 0.11: at most 0.58 of the light, which is sRGB 200.
+    scene.occlusion_radius = 100.0;
+    let image = occluding().render_image(&scene, &camera).unwrap();
+    for y in [31, 32] {
+        let value = image.pixel(SIZE / 2, y).unwrap()[0];
+        assert!((186..=202).contains(&value), "{value} at {y}");
+    }
+
+    scene.occlusion_radius = 0.5;
+    let image = occluding().render_image(&scene, &camera).unwrap();
+    let at = |y: u32| image.pixel(SIZE / 2, y).unwrap()[0];
+    assert!(at(31) < 225 && at(32) < 225);
+    // Pixels are 1/32 * sqrt 2 = 0.044 apart on both. Beyond 0.5, the radius, nothing counts.
+    for y in [4, 16, 47, 60] {
+        assert!(at(y) >= 253, "{} at {y}", at(y));
+    }
+
+    // Standard quality leaves it out, as does a radius of 0.
+    let plain = Renderer::new(SIZE, SIZE).unwrap().render_image(&scene, &camera).unwrap();
+    assert_eq!(plain.pixel(SIZE / 2, 32), Some([255; 4]));
+    scene.occlusion_radius = 0.0;
+    let image = occluding().render_image(&scene, &camera).unwrap();
+    assert_eq!(image.pixel(SIZE / 2, 32), Some([255; 4]));
+}
+
+#[test]
+fn occlusion_leaves_other_light_alone() {
+    // From a light, and from a light map.
+    let white = Texture::new(1, 1, vec![[255; 4]]).unwrap();
+    for material in [StandardMaterial::new(), StandardMaterial::new().light_map(white)] {
+        let (mut scene, camera) = corner(&material);
+        if material.light_map.is_none() {
+            scene.add(
+                DirectionalLight::new(0xffffff, 2.0).at(0.0, 5.0, 5.0).looking_at(0.0, 0.0, 0.0),
+            );
+            // So little that it cannot be seen, but enough to need occlusion.
+            scene.add(AmbientLight::new(0xffffff, 1e-5));
+        } else {
+            scene.add(AmbientLight::new(0xffffff, 1.0));
+        }
+        let expected = Renderer::new(SIZE, SIZE).unwrap().render_image(&scene, &camera).unwrap();
+        let actual = occluding().render_image(&scene, &camera).unwrap();
+        for y in 0..SIZE {
+            assert_eq!(actual.pixel(32, y), expected.pixel(32, y), "{y}");
+        }
+    }
+}
+
+#[test]
+fn what_is_in_front_is_not_dimmed_by_the_corner_behind_it() {
+    let (mut scene, camera) = corner(&StandardMaterial::new());
+    scene.add(AmbientLight::new(0xffffff, PI));
+    // One that is transparent, and one far in front of the corner.
+    let green = StandardMaterial::new().color(0x00ff00);
+    for (x, material) in [(-0.5, green.clone().opacity(0.999)), (0.5, green)] {
+        let sheet = Mesh::new(PlaneGeometry::new(0.4, 0.4), material);
+        scene.add(sheet.at(x, 2.0, 2.0).rotated(-45.0, 0.0, 0.0));
+    }
+    let image = occluding().render_image(&scene, &camera).unwrap();
+    for x in [16, 48] {
+        let [red, green, blue, _] = image.pixel(x, 32).unwrap();
+        assert!(red < 16 && green >= 253 && blue < 16, "{red} {green} {blue} at {x}");
+    }
+}
+
+#[test]
+fn mirrors_lose_less_light_in_corners_than_matte_surfaces() {
+    // White from everywhere, on white that reflects all of it.
+    let corner_with = |roughness: f32| {
+        let metal = StandardMaterial::new().metalness(1.0).roughness(roughness);
+        let (mut scene, camera) = corner(&metal);
+        scene.environment = Some(Environment::from_fn(|_| Color::WHITE));
+        scene.occlusion_radius = 100.0;
+        let image = occluding().render_image(&scene, &camera).unwrap();
+        grey(image.pixel(SIZE / 2, 32).unwrap())
+    };
+    // Between 0.5 and 0.58 of the light gets here; see the test for corners. Seen from 45
+    // degrees, a mirror gets sqrt(0.707 + open) - 1 + open of it: 0.60 to 0.71.
+    let (matte, mirror) = (corner_with(1.0), corner_with(0.0));
+    assert!((0.48..0.61).contains(&matte), "{matte}");
+    assert!((0.58..0.74).contains(&mirror), "{mirror}");
 }

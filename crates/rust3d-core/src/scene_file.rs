@@ -43,6 +43,9 @@ pub struct SceneFile {
     /// Exposure, bloom, vignette and grain.
     #[serde(default)]
     pub look: Look,
+    /// How near things must be to keep light from all around away from each other.
+    #[serde(default = "defaults::occlusion_radius")]
+    pub occlusion_radius: f32,
     /// The viewpoint.
     pub camera: CameraSpec,
     /// Top-level objects.
@@ -364,6 +367,10 @@ pub enum MaterialSpec {
         light_map: Option<TextureSpec>,
         #[serde(default = "defaults::pi")]
         light_map_intensity: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height_map: Option<TextureSpec>,
+        #[serde(default = "defaults::relief")]
+        relief: f32,
         #[serde(default = "defaults::one")]
         opacity: f32,
         #[serde(default)]
@@ -432,6 +439,12 @@ pub enum LightSpec {
 mod defaults {
     use crate::Color;
 
+    pub fn occlusion_radius() -> f32 {
+        crate::Scene::new().occlusion_radius
+    }
+    pub fn relief() -> f32 {
+        crate::StandardMaterial::new().relief
+    }
     pub fn sun_size() -> f32 {
         crate::light::SUN_SIZE
     }
@@ -489,6 +502,8 @@ impl Default for MaterialSpec {
             emissive_map: None,
             light_map: None,
             light_map_intensity: defaults::pi(),
+            height_map: None,
+            relief: defaults::relief(),
             opacity: 1.0,
             alpha_mode: AlphaMode::Blend,
             wireframe: false,
@@ -817,8 +832,10 @@ impl Checker<'_> {
                 normal_scale,
                 light_map_intensity,
                 emissive_intensity,
+                relief,
                 ..
             } => {
+                self.not_negative(path, "relief", relief);
                 self.not_negative(path, "emissive_intensity", emissive_intensity);
                 self.not_negative(path, "light_map_intensity", light_map_intensity);
                 self.unit(path, "opacity", opacity);
@@ -893,6 +910,7 @@ impl SceneFile {
         checker.not_negative("look", "bloom", bloom);
         checker.unit("look", "vignette", vignette);
         checker.unit("look", "grain", grain);
+        checker.not_negative("scene", "occlusion_radius", self.occlusion_radius);
         checker.camera(&self.camera);
         for (i, object) in self.objects.iter().enumerate() {
             checker.object(&format!("objects[{i}]"), object);
@@ -954,6 +972,7 @@ impl SceneFile {
         scene.environment = self.environment.as_ref().map(EnvironmentSpec::build);
         scene.tone_mapping = self.tone_mapping;
         scene.look = self.look;
+        scene.occlusion_radius = self.occlusion_radius;
         let mut geometries = HashMap::new();
         let mut pending: Vec<_> = self.objects.iter().rev().map(|o| (o, None)).collect();
         while let Some((spec, parent)) = pending.pop() {
@@ -1086,7 +1105,8 @@ impl MaterialSpec {
             | (Self::Standard { normal_map: map, .. }, MapSlot::Normal)
             | (Self::Standard { occlusion_map: map, .. }, MapSlot::Occlusion)
             | (Self::Standard { emissive_map: map, .. }, MapSlot::Emissive)
-            | (Self::Standard { light_map: map, .. }, MapSlot::Light) => map.as_ref(),
+            | (Self::Standard { light_map: map, .. }, MapSlot::Light)
+            | (Self::Standard { height_map: map, .. }, MapSlot::Height) => map.as_ref(),
             (Self::Basic { .. }, _) => None,
         }
     }
@@ -1117,6 +1137,7 @@ impl MaterialSpec {
                 normal_scale,
                 emissive,
                 emissive_intensity: strength,
+                relief,
                 light_map_intensity,
                 opacity,
                 alpha_mode,
@@ -1145,6 +1166,8 @@ impl MaterialSpec {
                     ),
                     emissive_map,
                     light_map: map(MapSlot::Light),
+                    height_map: map(MapSlot::Height),
+                    relief,
                     light_map_intensity,
                     opacity,
                     alpha_mode,
@@ -1460,6 +1483,28 @@ mod tests {
         assert!(matches!(&mesh.material, Material::Standard(m) if m.light_map_intensity == 9.0));
         assert!(scene[*point].light().unwrap().is_baked());
         assert!(!scene[*sun].light().unwrap().is_baked());
+    }
+
+    #[test]
+    fn relief_and_occlusion_are_read() {
+        let wall = |relief: &str| {
+            let json = format!(
+                r##"[{{"mesh": {{"geometry": {{"type": "plane", "size": [1, 1]}}, "material":
+                {{"type": "standard", "height_map": {{"pixels": [["#ffffff"]]}}, "relief": {relief}}}}}}}]"##
+            );
+            with_objects(&json)
+        };
+        let (scene, _) = wall("0.1").build().unwrap();
+        let mesh = scene.traverse().next().unwrap().object.mesh().unwrap();
+        assert!(mesh.material.map(MapSlot::Height).is_some());
+        assert!(matches!(&mesh.material, Material::Standard(m) if m.relief == 0.1));
+        assert_eq!(wall("-1").problems().len(), 1);
+
+        assert_eq!(SceneFile::parse(MINIMAL).unwrap().build().unwrap().0.occlusion_radius, 0.5);
+        let radius = |r: &str| MINIMAL.replacen('{', &format!(r#"{{"occlusion_radius": {r}, "#), 1);
+        let file = SceneFile::parse(&radius("2")).unwrap();
+        assert_eq!(file.build().unwrap().0.occlusion_radius, 2.0);
+        assert_eq!(SceneFile::parse(&radius("-1")).unwrap().problems().len(), 1);
     }
 
     #[test]
