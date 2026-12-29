@@ -60,7 +60,7 @@ it: `scene[cube].transform.rotate_y(0.01)`.
 - A Vulkan, Metal or Direct3D 12 driver. **Without a GPU**, install a software
   Vulkan driver; on Debian and Ubuntu: `apt install libvulkan1 mesa-vulkan-drivers`.
 
-Only Linux on x86-64 has been tested so far.
+Linux on x86-64 has been tested most; the tests also pass on macOS with an M1 Pro.
 
 ## Examples
 
@@ -68,6 +68,7 @@ Only Linux on x86-64 has been tested so far.
 | --- | --- |
 | `cargo run --example rotating_cube` | A cube turning in a window |
 | `cargo run --release --example asteroids` | Ten thousand rocks around a planet, and how long a frame takes |
+| `cargo run --release --example still_life -- out/still_life.png` | Fruit in window light, as realistic as it gets; takes a few minutes. Add `--quick` for a draft, `--view` to look around |
 | `cargo run --example headless -- out` | The same cube, written to PNGs |
 | `cargo run --example lighting` | Materials and lights |
 | `cargo run --example scenes -- fair` | A moving scene file to look around in, built into the program |
@@ -142,7 +143,7 @@ programs are in [docs/rendering-backends.md](docs/rendering-backends.md).
 
 | | |
 | --- | --- |
-| **Works, tested** | Scene graph; box, sphere, plane, cylinder, cone, torus and custom geometry; unlit and metallic-roughness materials; textures from PNG, JPEG or code for colour, roughness, metalness, normals, occlusion and emission; opacity and alpha cutoff; glTF models; animation of position, rotation and scale, from code, JSON or glTF; characters with skeletons; wireframe; ambient, directional and point lights; shadows from one directional light; perspective and orthographic cameras; offscreen rendering; PNG; JSON scenes; scene reports; reflections and soft light from a studio, a sky or a function; tone mapping; image comparison; gallery page; orbit controls; picking objects by click, tap or pixel |
+| **Works, tested** | Scene graph; box, sphere, plane, cylinder, cone, torus and custom geometry; unlit and metallic-roughness materials; textures from PNG, JPEG or code for colour, roughness, metalness, normals, occlusion and emission; opacity and alpha cutoff; glTF models; animation of position, rotation and scale, from code, JSON or glTF; characters with skeletons; wireframe; ambient, directional and point lights; shadows from one directional light; perspective and orthographic cameras; offscreen rendering; PNG; JSON scenes; scene reports; reflections and soft light from a studio, a sky or a function; tone mapping; light maps; quality presets for speed or detail; image comparison; gallery page; orbit controls; picking objects by click, tap or pixel |
 | **Experimental** | Browsers with WebGPU or WebGL 2 (tested in Chrome and Firefox on Linux); windows and `rust3d view` (tested on Linux only); VROOOM, which is weeks old |
 | **Planned, not started** | Morph targets, spotlights, environments from files. See the [roadmap](docs/ROADMAP.md) |
 

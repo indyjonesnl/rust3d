@@ -40,5 +40,9 @@ path = "scenes.rs"
 name = "snapshot"
 path = "snapshot.rs"
 
+[[example]]
+name = "still_life"
+path = "still_life/main.rs"
+
 [lints.rust]
 unsafe_code = "forbid"

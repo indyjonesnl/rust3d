@@ -113,7 +113,7 @@ All fields are **required** except `segments` and those marked optional. Shapes 
 | `cylinder` | `radius_top`, `radius_bottom`, `height`, `segments` (32) |
 | `cone` | `radius`, `height`, `segments` (32) |
 | `torus` | `radius`, `tube`, `segments`: [around tube, around ring] (`[16, 48]`) |
-| `buffer` | `positions`: [[x, y, z], ...]; optional `indices`, `normals`, `uvs` |
+| `buffer` | `positions`: [[x, y, z], ...]; optional `indices`, `normals`, `uvs`, `light_uvs` |
 
 ### Material
 
@@ -133,6 +133,8 @@ All fields are **required** except `segments` and those marked optional. Shapes 
 | `occlusion_map` | none | yes | |
 | `emissive` | `"#000000"`, or white with `emissive_map` | yes | |
 | `emissive_map` | none | yes | |
+| `light_map` | none | yes | |
+| `light_map_intensity` | 3.14 | yes | |
 
 `type` (**required**) is `standard` or `basic`; `basic` ignores lights. Without a material, a mesh is matte white.
 
@@ -170,6 +172,23 @@ The other maps are written the same way, and follow glTF:
 | `normal_map` | Which way the surface faces, for relief: red is right, green is up, blue is outwards. `normal_scale` exaggerates it |
 | `occlusion_map` | Red darkens ambient light in corners |
 | `emissive_map` | Light the surface gives off, multiplied with `emissive` |
+| `light_map` | Light that falls on the surface; see below |
+
+#### Light maps
+
+A `light_map` holds light that another program worked out beforehand, with soft shadows and light that bounces. It costs
+hardly any time to draw, also on phones, but is only right as long as lights and objects stay where they are. rust3d does not make
+them; Blender can ("bake"), and [make-room.py](../scripts/make-room.py) shows how it works.
+[examples/scenes/room.json](../examples/scenes/room.json) has no other light, but for one glint.
+
+- The image shows the light, not the colour of the surface: that stays in `color` and `color_map`. Its white stands for
+  `light_map_intensity`, in the units of lights. The default shows a surface in its own colour. Use more for light that is
+  brighter than that, and make the image darker by as much.
+- It replaces `ambient` light and the soft light of the `environment`, which still gives reflections. Other lights are added.
+  Give those that are in the map already `"baked": true`: they then add only shine, and still light objects without a light map.
+- Parts of a surface that share a place in `uvs`, such as the faces of a `box`, need a place of their own here.
+  Use a `buffer` with `light_uvs`. Without those, `uvs` count.
+- Objects that move do not darken a light map.
 
 ### Models
 
@@ -194,6 +213,8 @@ extensions. Cameras are skipped silently. Files compressed with Draco, meshopt o
 `intensity` (**required**) and `color` (`"#ffffff"`). As in three.js, an ambient intensity of about 3.14
 shows surfaces in their own colour.
 
+`directional` and `point` lights can have `baked` (`false`): their light is in the [light maps](#light-maps) already.
+
 A `directional` light can also have `cast_shadow` (`false`). Only one light in a scene can. Opaque meshes then
 block it; transparent and wireframe ones do not. The shadow map covers everything opaque, so a very large floor
 makes shadows coarser.
@@ -203,7 +224,7 @@ makes shadows coarser.
 | Command | Prints | Exit status 1 if |
 | --- | --- | --- |
 | `validate SCENE` | `valid` and every problem with its path, including unreadable images and models | invalid |
-| `render SCENE -o PNG` | driver used and warnings | it failed |
+| `render SCENE -o PNG` | driver and quality used, and warnings | it failed |
 | `inspect SCENE` | the report below | the scene is invalid |
 | `pick SCENE X Y` | the meshes at a pixel, nearest first: `object` (its path), `distance`, `point`, `normal` and `uv`. `hits` is empty if there are none | the scene is invalid, or the pixel is outside the picture |
 | `diff A B` | how many pixels differ and by how much | they differ more than allowed |
@@ -214,6 +235,9 @@ makes shadows coarser.
 `SCENE` may also be a `.glb` or `.gltf` file, which is then shown by itself, with a camera that fits it and, if it
 has no lights, a lamp and the `studio` environment. `-` reads a scene from standard input. Use the same `--width` and `--height` for `render`, `inspect` and `pick`:
 they determine the aspect ratio. Use the same `--time` too, if the scene moves.
+
+`render` and `view` take `--quality`: `fast`, `standard` or `high`. Quality is not part of a scene, because it depends on the
+machine that draws. `high` keeps textures sharp at shallow angles and gives shadows finer edges.
 
 ### Reports
 
@@ -233,4 +257,5 @@ If anything moves, `animations` lists each animation's `name`, `duration`, `star
 | `no-uvs` | A textured mesh has no texture coordinates, so it shows a single colour |
 | `model` | A model contains something that is not shown as intended |
 | `zero-scale` | An object has no size |
+| `quality` | Only from `render`: the driver cannot do all of the `--quality` that was asked for |
 | `not-finite` | A transform contains NaN or infinity (only possible from Rust) |

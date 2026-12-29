@@ -10,6 +10,7 @@ use std::{
 use clap::Args;
 use rust3d::{
     core::{Camera, OrbitControls, Scene, report::Warning, scene_file::CameraSpec},
+    render::Quality,
     window::{self, Frame},
 };
 use serde_json::{Value, json};
@@ -27,13 +28,16 @@ pub struct View {
     /// Close after this many frames, to test that windows work
     #[arg(long)]
     frames: Option<u32>,
+    /// How good it looks and how long that takes: fast, standard or high
+    #[arg(long, default_value = "standard")]
+    quality: Quality,
 }
 
 pub fn run(args: &View) -> Result<(bool, Value), Box<dyn Error>> {
     let (mut viewer, (scene, camera)) = Viewer::open(&args.scene)?;
     let title = format!("{} - rust3d", args.scene.display());
     let mut frames = 0;
-    window::run(&title, scene, camera, |scene, camera, frame| {
+    window::run_with_quality(&title, args.quality, scene, camera, |scene, camera, frame| {
         viewer.update(scene, camera, frame);
         frames += 1;
         if args.frames.is_some_and(|limit| frames >= limit) {

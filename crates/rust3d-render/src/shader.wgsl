@@ -11,6 +11,7 @@ override DETAILED = false;
 struct Light {
     // xyz: towards the light (w = 0) or its position (w = 1).
     position: vec4f,
+    // rgb, 1 if light maps contain its light on matte surfaces.
     color: vec4f,
 }
 
@@ -48,8 +49,10 @@ struct Object {
     detail: vec4f,
     // how often the other maps repeat: metallic-roughness and normal, occlusion and emissive
     repeats: array<vec4f, 2>,
+    // how often the light map repeats, and the light that its white stands for
+    light_map: vec4f,
     // Fills up to 256 bytes.
-    padding: array<vec4f, 3>,
+    padding: array<vec4f, 2>,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -76,6 +79,8 @@ struct Object {
 @group(3) @binding(7) var occlusion_sampler: sampler;
 @group(3) @binding(8) var emissive_map: texture_2d<f32>;
 @group(3) @binding(9) var emissive_sampler: sampler;
+@group(3) @binding(10) var light_map: texture_2d<f32>;
+@group(3) @binding(11) var light_sampler: sampler;
 
 // Which of `objects` is being drawn. Entry points set it first.
 var<private> instance: u32;
@@ -95,10 +100,53 @@ fn vertex(
     @location(1) normal: vec3f,
     @location(2) uv: vec2f,
 ) -> Varyings {
+    return place(index, position, normal, uv);
+}
+
+fn place(index: u32, position: vec3f, normal: vec3f, uv: vec2f) -> Varyings {
     let object = &objects[index];
     let world = object.world_from_local * vec4f(position, 1.0);
     let normal_matrix = mat3x3f(object.normal_x.xyz, object.normal_y.xyz, object.normal_z.xyz);
     return Varyings(frame.clip_from_world * world, world.xyz, normal_matrix * normal, uv, index);
+}
+
+// What is drawn with a light map has another set of texture coordinates. Others do not
+// pay for it.
+struct LightMapVaryings {
+    @builtin(position) clip: vec4f,
+    @location(0) world: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
+    @location(3) @interpolate(flat, either) instance: u32,
+    @location(4) light_uv: vec2f,
+}
+
+fn with_light_uv(v: Varyings, light_uv: vec2f) -> LightMapVaryings {
+    return LightMapVaryings(v.clip, v.world, v.normal, v.uv, v.instance, light_uv);
+}
+
+@vertex
+fn vertex_light_map(
+    @builtin(instance_index) index: u32,
+    @location(0) position: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
+    @location(5) light_uv: vec2f,
+) -> LightMapVaryings {
+    return with_light_uv(place(index, position, normal, uv), light_uv);
+}
+
+@vertex
+fn vertex_posed_light_map(
+    @builtin(instance_index) index: u32,
+    @location(0) position: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
+    @location(3) joints: vec4u,
+    @location(4) weights: vec4f,
+    @location(5) light_uv: vec2f,
+) -> LightMapVaryings {
+    return with_light_uv(place_posed(index, position, normal, uv, joints, weights), light_uv);
 }
 
 // The average of the matrices of a vertex's joints.
@@ -124,6 +172,17 @@ fn vertex_posed(
     @location(2) uv: vec2f,
     @location(3) joints: vec4u,
     @location(4) weights: vec4f,
+) -> Varyings {
+    return place_posed(index, position, normal, uv, joints, weights);
+}
+
+fn place_posed(
+    index: u32,
+    position: vec3f,
+    normal: vec3f,
+    uv: vec2f,
+    joints: vec4u,
+    weights: vec4f,
 ) -> Varyings {
     instance = index;
     let m = posed(joints, weights);
@@ -315,6 +374,23 @@ fn compress_highlights(light: vec3f) -> vec3f {
 
 @fragment
 fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    return shade(in, front, false, vec3f(0.0));
+}
+
+@fragment
+fn fragment_light_map(
+    in: LightMapVaryings,
+    @builtin(front_facing) front: bool,
+) -> @location(0) vec4f {
+    let object = &objects[in.instance];
+    let uv = map_uv(in.light_uv, object.light_map.xy);
+    let baked = textureSample(light_map, light_sampler, uv).rgb * object.light_map.z;
+    let rest = Varyings(in.clip, in.world, in.normal, in.uv, in.instance);
+    return shade(rest, front, true, baked);
+}
+
+// `baked` is the light from a light map, if there is one.
+fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f) -> vec4f {
     instance = in.instance;
     let object = &objects[instance];
     let surface = surface_color(in.uv);
@@ -358,7 +434,11 @@ fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) ve
     let albedo = color * (1.0 - metalness);
     let f0 = mix(vec3f(0.04), color, metalness);
 
-    var radiance = emissive + frame.ambient.rgb * occlusion * albedo / PI;
+    // A light map knows better than ambient light how much arrives, also in corners.
+    let even = select(frame.ambient.rgb * occlusion, baked, has_light_map);
+    // What is left for light that is in the map already: shine.
+    let shine = select(albedo, vec3f(0.0), has_light_map);
+    var radiance = emissive + even * albedo / PI;
     for (var i = 0u; i < u32(frame.counts.x); i++) {
         let light = frame.lights[i];
         let to_light = light.position.xyz - in.world * light.position.w;
@@ -369,10 +449,11 @@ fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) ve
         if i32(i) == i32(frame.counts.y) {
             visible = shadow(in.world, n);
         }
-        radiance += light.color.rgb * falloff * visible * direct_light(n, v, l, albedo, f0, highlight * highlight);
+        let matte = select(albedo, shine, light.color.w > 0.5);
+        radiance += light.color.rgb * falloff * visible * direct_light(n, v, l, matte, f0, highlight * highlight);
     }
     if frame.environment.x > 0.0 {
-        radiance += occlusion * environment_light(n, v, albedo, f0, roughness);
+        radiance += occlusion * environment_light(n, v, shine, f0, roughness);
     }
     if frame.environment.z > 0.5 {
         radiance = compress_highlights(radiance);

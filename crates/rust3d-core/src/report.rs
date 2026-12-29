@@ -241,6 +241,8 @@ pub struct LightReport {
     pub direction: Option<Vec3Array>,
     /// Whether meshes block the light.
     pub cast_shadow: bool,
+    /// Whether light maps contain the light already.
+    pub baked: bool,
 }
 
 /// A likely mistake.
@@ -310,7 +312,7 @@ impl SceneReport {
                     };
                     if visit.visible {
                         report.totals.triangles += mesh.geometry.triangle_count();
-                        any_lit |= matches!(mesh.material, Material::Standard(_));
+                        any_lit |= matches!(&mesh.material, Material::Standard(m) if m.light_map.is_none());
                         if screen.is_none() {
                             warn(
                                 "out-of-view",
@@ -318,11 +320,14 @@ impl SceneReport {
                             );
                         }
                     }
-                    let uvs = mesh.geometry.uvs();
-                    if visit.visible
-                        && mesh.material.maps().next().is_some()
-                        && uvs.iter().all(|uv| *uv == uvs[0])
-                    {
+                    let no_uvs = mesh.material.maps().any(|(slot, _)| {
+                        let uvs = match slot {
+                            MapSlot::Light => mesh.geometry.light_uvs(),
+                            _ => mesh.geometry.uvs(),
+                        };
+                        uvs.iter().all(|uv| *uv == uvs[0])
+                    });
+                    if visit.visible && no_uvs {
                         warn(
                             "no-uvs",
                             "geometry has no texture coordinates, so its texture shows as one \
@@ -360,8 +365,9 @@ impl SceneReport {
                         Light::Point(_) => ("point", None),
                     };
                     let cast_shadow = matches!(light, Light::Directional(l) if l.cast_shadow);
+                    let baked = light.is_baked();
                     light_report =
-                        Some(LightReport { kind, color, intensity, direction, cast_shadow });
+                        Some(LightReport { kind, color, intensity, direction, cast_shadow, baked });
                     "light"
                 }
             };

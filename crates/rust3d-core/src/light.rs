@@ -36,6 +36,8 @@ pub struct DirectionalLight {
     pub intensity: f32,
     /// Whether opaque meshes block this light. One light per scene can do this.
     pub cast_shadow: bool,
+    /// Whether light maps contain this light already. See [`Self::baked`].
+    pub baked: bool,
 }
 
 /// Light radiating from the object's position with inverse-square falloff.
@@ -45,6 +47,8 @@ pub struct PointLight {
     pub color: Color,
     /// Luminous intensity: the brightness at a distance of one metre.
     pub intensity: f32,
+    /// Whether light maps contain this light already. See [`Self::baked`].
+    pub baked: bool,
 }
 
 macro_rules! light {
@@ -65,8 +69,29 @@ macro_rules! light {
 }
 
 light!(AmbientLight, Ambient);
-light!(DirectionalLight, Directional, cast_shadow: false);
-light!(PointLight, Point);
+light!(DirectionalLight, Directional, cast_shadow: false, baked: false);
+light!(PointLight, Point, baked: false);
+
+macro_rules! baked {
+    ($type:ident) => {
+        impl $type {
+            /// Sets whether this light is already in the scene's
+            /// [light maps](crate::StandardMaterial::light_map).
+            ///
+            /// Surfaces with a light map then get only their shine from it, because the
+            /// map has the rest. Surfaces without one, such as things that move, are
+            /// lit as usual.
+            #[must_use]
+            pub fn baked(mut self, baked: bool) -> Self {
+                self.baked = baked;
+                self
+            }
+        }
+    };
+}
+
+baked!(DirectionalLight);
+baked!(PointLight);
 
 impl DirectionalLight {
     /// Sets whether opaque meshes block this light. The shadowed volume is
@@ -85,6 +110,16 @@ impl Light {
             Self::Ambient(l) => (l.color, l.intensity),
             Self::Directional(l) => (l.color, l.intensity),
             Self::Point(l) => (l.color, l.intensity),
+        }
+    }
+
+    /// Whether light maps contain this light already.
+    pub fn is_baked(&self) -> bool {
+        match self {
+            // Light maps replace ambient light altogether.
+            Self::Ambient(_) => false,
+            Self::Directional(l) => l.baked,
+            Self::Point(l) => l.baked,
         }
     }
 }

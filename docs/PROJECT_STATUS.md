@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: 2026-12-26. Milestone 0.1 of the [roadmap](ROADMAP.md) is complete, 0.2 is in
+Last updated: 2026-12-27. Milestone 0.1 of the [roadmap](ROADMAP.md) is complete, 0.2 is in
 progress. Public on GitHub; no crates published.
 
 ## Implemented
@@ -17,10 +17,12 @@ progress. Public on GitHub; no crates published.
 - **Environments**: reflections and soft light from a studio, a sky, or a function; prepared on the CPU, so all drivers
   show the same
 - **Tone mapping**: none, or Khronos' PBR Neutral
+- **Light maps**: light worked out beforehand, with its own texture coordinates, for soft shadows and bounced light at hardly any cost
+- **Quality**: `Quality::FAST`, `STANDARD` and `HIGH`, or your own mix: samples, sharpness of textures at an angle, size of the shadow map
 - **Rendering**: offscreen and in windows, 4x multisampling, choice of driver, PNG, image comparison
 - **For agents**: JSON scenes, validation, reports, the `rust3d` command
 - **Snapshots**: `rust3d::snapshot` gives Rust programs what `render` and `inspect` give scene files; see [agents.md](agents.md)
-- **Gallery**: `rust3d gallery` draws all scenes, compares them with approved pictures and writes a page; nine example scenes
+- **Gallery**: `rust3d gallery` draws all scenes, compares them with approved pictures and writes a page; ten example scenes
 - **Picking**: `Camera::ray` and `Scene::raycast`, clicks and taps in windows and browsers, and `rust3d pick` for a pixel
 - **Animation**: position, rotation and scale over time, blended by weight; from Rust, JSON and glTF. `--time` shows any moment
 - **Many objects**: equal meshes are drawn together, and what is out of view is skipped; `examples/asteroids` has 10,000
@@ -33,12 +35,13 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 
 | What | Where |
 | --- | --- |
-| All tests, with all features | lavapipe, VROOOM `cf2c4ab`, NVIDIA RTX 5070, Intel integrated; Linux x86-64 |
+| All tests, with all features | lavapipe, VROOOM `cf2c4ab`, NVIDIA RTX 5070, Intel integrated; Linux x86-64. Apple M1 Pro; macOS 14 |
 | Picking | Rays through every pixel of two pictures hit the mesh that was drawn there, but for at most 8 pixels on edges |
 | Animation | Curves against polynomials and hand-computed positions. Khronos' InterpolationTest, BoxAnimated and CesiumMilkTruck looked at by eye at several times |
 | Skeletons | Rays against a picture of 150 bent tubes, light and shadow of a bent one; Khronos' Fox, CesiumMan and BrainStem looked at by eye at several times |
 | Many objects | 256 squares with their own colours, some out of view; a shadow from out of view; the asteroids before and after: 11 of 921,600 pixels differ |
-| Pictures looked at by eye | All scenes in `examples/scenes`; `lighting`, `procedural_geometry`, `headless` |
+| Light maps and quality | Hand-computed colours; on an M1 Pro, all nine older scenes are bit for bit the same as before. The shader translates to WebGL 2's language, but has not run in a browser since |
+| Pictures looked at by eye | All scenes in `examples/scenes`; `lighting`, `procedural_geometry`, `headless`, `still_life` |
 | glTF | 35 of Khronos' sample models, looked at by eye; all of their test cards pass for what is supported. They are not in this repository. 60,000 randomly damaged ones, some animated or with a skeleton, caused no panic |
 | `rotating_cube` | X11 (through Xwayland): two screenshots show it turning. Wayland: ran without errors, picture not captured |
 | `rust3d view` | Virtual X11 display with a simulated mouse: turning, zooming, reloading, and surviving a broken file. CI opens a window for 5 frames |
@@ -48,7 +51,7 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 | That CI notices mistakes | Mirroring shadow lookups in the shader made `scripts/ci.sh` fail on all five scenes |
 | Minimum Rust version | `cargo +1.98 check` |
 
-**Not tested**: Windows, macOS, browsers other than Chrome and Firefox, aarch64, resizing a window by hand.
+**Not tested**: Windows, windows on macOS beyond one that opened and stayed open, browsers other than Chrome and Firefox, Linux on aarch64, resizing a window by hand.
 
 ## Known issues
 
@@ -57,7 +60,9 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 - Preparing a new environment takes a moment, so do not make one for every frame. Changing `intensity` is free.
 - Transparent objects are sorted by their centres, so intersecting ones can blend wrongly.
 - Blended meshes cast no shadow; use an alpha cutoff for leaves and fences.
-- Textures blur at shallow angles (no anisotropic filtering).
+- Textures blur at shallow angles, unless `Quality::anisotropy` is more than 1.
+- Light maps have 8 bits and no direction, so relief does not catch their light. rust3d cannot make them, or read them from glTF.
+- `Quality::FAST` has not been measured on a phone.
 - The shadow map covers all opaque meshes, so shadows are coarse in scenes with a very large floor.
 - Every object costs the CPU some time in every frame, also out of view: about 3 ms for 10,000 of them. [ADR 14](decisions/0014-equal-meshes-are-drawn-together.md) says where it goes.
 - Raycasting looks at every triangle of each mesh whose box the ray touches, which is slow for very detailed models.
@@ -83,8 +88,11 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 
 ## Next tasks
 
+Towards pictures that look real, each as a choice in `Quality`: soft shadows; drawing in HDR, then bloom and a film look; darkening where
+objects touch; depth of field; reflections of nearby objects. `still_life` shows what they should replace.
+
 1. **Vertex colours, spotlights and morph targets**, the most common things that glTF import still leaves out.
 2. **Environments from `.hdr` files**, and showing them as the background.
 3. **Browsers, continued**: iPhones, Safari, other systems.
 
-Before publishing crates: test Windows and macOS.
+Before publishing crates: test Windows, and windows on macOS.

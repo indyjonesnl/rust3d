@@ -302,6 +302,8 @@ pub enum GeometrySpec {
         normals: Option<Vec<[f32; 3]>>,
         #[serde(default)]
         uvs: Option<Vec<[f32; 2]>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        light_uvs: Option<Vec<[f32; 2]>>,
         #[serde(default)]
         indices: Option<Vec<u32>>,
     },
@@ -352,6 +354,10 @@ pub enum MaterialSpec {
         emissive: Option<Color>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         emissive_map: Option<TextureSpec>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        light_map: Option<TextureSpec>,
+        #[serde(default = "defaults::pi")]
+        light_map_intensity: f32,
         #[serde(default = "defaults::one")]
         opacity: f32,
         #[serde(default)]
@@ -402,12 +408,16 @@ pub enum LightSpec {
         intensity: f32,
         #[serde(default)]
         cast_shadow: bool,
+        #[serde(default)]
+        baked: bool,
     },
     /// See [`PointLight`].
     Point {
         #[serde(default = "defaults::white")]
         color: Color,
         intensity: f32,
+        #[serde(default)]
+        baked: bool,
     },
 }
 
@@ -425,6 +435,9 @@ mod defaults {
     }
     pub fn one() -> f32 {
         1.0
+    }
+    pub fn pi() -> f32 {
+        std::f32::consts::PI
     }
     pub fn one2() -> [f32; 2] {
         [1.0; 2]
@@ -462,6 +475,8 @@ impl Default for MaterialSpec {
             occlusion_map: None,
             emissive: None,
             emissive_map: None,
+            light_map: None,
+            light_map_intensity: defaults::pi(),
             opacity: 1.0,
             alpha_mode: AlphaMode::Blend,
             wireframe: false,
@@ -774,7 +789,15 @@ impl Checker<'_> {
         }
         match *material {
             MaterialSpec::Basic { opacity, .. } => self.unit(path, "opacity", opacity),
-            MaterialSpec::Standard { opacity, roughness, metalness, normal_scale, .. } => {
+            MaterialSpec::Standard {
+                opacity,
+                roughness,
+                metalness,
+                normal_scale,
+                light_map_intensity,
+                ..
+            } => {
+                self.not_negative(path, "light_map_intensity", light_map_intensity);
                 self.unit(path, "opacity", opacity);
                 self.unit(path, "roughness", roughness);
                 self.unit(path, "metalness", metalness.unwrap_or(0.0));
@@ -1005,13 +1028,16 @@ impl GeometrySpec {
             &Self::Torus { radius, tube, segments: [r, t] } => {
                 TorusGeometry::new(radius, tube).segments(r, t).into()
             }
-            Self::Buffer { positions, normals, uvs, indices } => {
+            Self::Buffer { positions, normals, uvs, light_uvs, indices } => {
                 let mut buffer = BufferGeometry::new(positions.clone());
                 if let Some(normals) = normals {
                     buffer = buffer.normals(normals.clone());
                 }
                 if let Some(uvs) = uvs {
                     buffer = buffer.uvs(uvs.clone());
+                }
+                if let Some(uvs) = light_uvs {
+                    buffer = buffer.light_uvs(uvs.clone());
                 }
                 if let Some(indices) = indices {
                     buffer = buffer.indices(indices.clone());
@@ -1030,7 +1056,8 @@ impl MaterialSpec {
             | (Self::Standard { metallic_roughness_map: map, .. }, MapSlot::MetallicRoughness)
             | (Self::Standard { normal_map: map, .. }, MapSlot::Normal)
             | (Self::Standard { occlusion_map: map, .. }, MapSlot::Occlusion)
-            | (Self::Standard { emissive_map: map, .. }, MapSlot::Emissive) => map.as_ref(),
+            | (Self::Standard { emissive_map: map, .. }, MapSlot::Emissive)
+            | (Self::Standard { light_map: map, .. }, MapSlot::Light) => map.as_ref(),
             (Self::Basic { .. }, _) => None,
         }
     }
@@ -1060,6 +1087,7 @@ impl MaterialSpec {
                 metalness,
                 normal_scale,
                 emissive,
+                light_map_intensity,
                 opacity,
                 alpha_mode,
                 wireframe,
@@ -1081,6 +1109,8 @@ impl MaterialSpec {
                     occlusion_map: map(MapSlot::Occlusion),
                     emissive: emissive.unwrap_or(glow),
                     emissive_map,
+                    light_map: map(MapSlot::Light),
+                    light_map_intensity,
                     opacity,
                     alpha_mode,
                     wireframe,
@@ -1120,10 +1150,12 @@ impl LightSpec {
     fn build(&self) -> Light {
         match *self {
             Self::Ambient { color, intensity } => AmbientLight { color, intensity }.into(),
-            Self::Directional { color, intensity, cast_shadow } => {
-                DirectionalLight { color, intensity, cast_shadow }.into()
+            Self::Directional { color, intensity, cast_shadow, baked } => {
+                DirectionalLight { color, intensity, cast_shadow, baked }.into()
             }
-            Self::Point { color, intensity } => PointLight { color, intensity }.into(),
+            Self::Point { color, intensity, baked } => {
+                PointLight { color, intensity, baked }.into()
+            }
         }
     }
 }
@@ -1371,6 +1403,28 @@ mod tests {
         assert_eq!((m.metalness, m.emissive), (1.0, Color::WHITE));
         let m = material(&format!(r##"{maps}, "metalness": 0.25, "emissive": "#000""##));
         assert_eq!((m.metalness, m.emissive), (0.25, Color::BLACK));
+    }
+
+    #[test]
+    fn light_maps_and_baked_lights_are_read() {
+        let file = with_objects(
+            r##"[{"mesh": {
+                    "geometry": {"type": "buffer", "positions": [[0, 0, 0], [1, 0, 0], [0, 1, 0]],
+                        "light_uvs": [[0, 0], [0.5, 0], [0, 0.5]]},
+                    "material": {"type": "standard", "light_map": {"pixels": [["#fff"]]},
+                        "light_map_intensity": 9}}},
+                {"light": {"type": "point", "intensity": 1, "baked": true}},
+                {"light": {"type": "directional", "intensity": 1}}]"##,
+        );
+        let (scene, _) = file.build().unwrap();
+        let [mesh, point, sun] = scene.roots() else { panic!("not three objects") };
+        let mesh = scene[*mesh].mesh().unwrap();
+        assert_eq!(mesh.geometry.light_uvs()[1], [0.5, 0.0]);
+        assert_eq!(mesh.geometry.uvs()[1], [0.0, 0.0]);
+        assert!(mesh.material.map(MapSlot::Light).is_some());
+        assert!(matches!(&mesh.material, Material::Standard(m) if m.light_map_intensity == 9.0));
+        assert!(scene[*point].light().unwrap().is_baked());
+        assert!(!scene[*sun].light().unwrap().is_baked());
     }
 
     #[test]

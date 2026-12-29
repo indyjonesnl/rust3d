@@ -1,3 +1,5 @@
+use std::f32::consts::PI;
+
 use crate::{Color, Texture};
 
 /// How a mesh's surface looks.
@@ -39,16 +41,24 @@ pub enum MapSlot {
     Occlusion,
     /// [`StandardMaterial::emissive_map`]
     Emissive,
+    /// [`StandardMaterial::light_map`]
+    Light,
 }
 
 impl MapSlot {
     /// Every slot, in the order of their values as integers.
-    pub const ALL: [Self; 5] =
-        [Self::Color, Self::MetallicRoughness, Self::Normal, Self::Occlusion, Self::Emissive];
+    pub const ALL: [Self; 6] = [
+        Self::Color,
+        Self::MetallicRoughness,
+        Self::Normal,
+        Self::Occlusion,
+        Self::Emissive,
+        Self::Light,
+    ];
 
     /// Whether the texture holds sRGB colours, as opposed to plain numbers.
     pub fn is_srgb(self) -> bool {
-        matches!(self, Self::Color | Self::Emissive)
+        matches!(self, Self::Color | Self::Emissive | Self::Light)
     }
 
     /// The name of the slot in scene files, e.g. `normal_map`.
@@ -59,6 +69,7 @@ impl MapSlot {
             Self::Normal => "normal_map",
             Self::Occlusion => "occlusion_map",
             Self::Emissive => "emissive_map",
+            Self::Light => "light_map",
         }
     }
 }
@@ -111,6 +122,11 @@ pub struct StandardMaterial {
     pub emissive: Color,
     /// Image that `emissive` is multiplied with.
     pub emissive_map: Option<Texture>,
+    /// Image of the light that arrives, worked out beforehand; see
+    /// [`light_map`](Self::light_map()).
+    pub light_map: Option<Texture>,
+    /// Brightness of the light map's white, in the units of lights.
+    pub light_map_intensity: f32,
     /// `1.0` is opaque, `0.0` invisible.
     pub opacity: f32,
     /// What transparency does.
@@ -191,6 +207,8 @@ impl StandardMaterial {
             occlusion_map: None,
             emissive: Color::BLACK,
             emissive_map: None,
+            light_map: None,
+            light_map_intensity: PI,
             opacity: 1.0,
             alpha_mode: AlphaMode::Blend,
             wireframe: false,
@@ -251,6 +269,27 @@ impl StandardMaterial {
         self.emissive = Color::WHITE;
         self
     }
+
+    /// Uses light that was worked out beforehand, with soft shadows and light that
+    /// bounces. Costs hardly any time to draw, also on phones, but is only right as
+    /// long as lights and objects stay where they are.
+    ///
+    /// The image shows the light that falls on the surface, not the surface's own colour, and is placed
+    /// by [`BufferGeometry::light_uvs`](crate::BufferGeometry::light_uvs). It replaces
+    /// ambient light and the soft light of an environment, which still gives reflections.
+    /// Other lights are added, unless they are marked as
+    /// [`baked`](crate::DirectionalLight::baked()).
+    pub fn light_map(mut self, texture: impl Into<Texture>) -> Self {
+        self.light_map = Some(texture.into());
+        self
+    }
+
+    /// Sets how much light the white of the light map stands for. By default that is
+    /// π, which shows a surface in its own colour. A higher number makes room for light that is brighter.
+    pub fn light_map_intensity(mut self, intensity: f32) -> Self {
+        self.light_map_intensity = intensity;
+        self
+    }
 }
 
 impl Default for BasicMaterial {
@@ -297,6 +336,7 @@ impl Material {
                 MapSlot::Normal => &m.normal_map,
                 MapSlot::Occlusion => &m.occlusion_map,
                 MapSlot::Emissive => &m.emissive_map,
+                MapSlot::Light => &m.light_map,
             }
             .as_ref(),
         }

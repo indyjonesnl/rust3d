@@ -29,6 +29,8 @@ pub(crate) struct Textures {
     bind_groups: HashMap<MaterialKey, wgpu::BindGroup>,
     /// For empty slots. One white pixel changes nothing.
     white: wgpu::TextureView,
+    /// See [`Quality::anisotropy`](crate::Quality::anisotropy).
+    anisotropy: u16,
 }
 
 #[derive(Debug)]
@@ -38,7 +40,7 @@ struct GpuTexture {
 }
 
 impl Textures {
-    pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+    pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, anisotropy: u16) -> Self {
         let entries: Vec<_> = (0..MapSlot::ALL.len() as u32)
             .flat_map(|slot| {
                 [
@@ -73,6 +75,7 @@ impl Textures {
             uploaded: HashMap::new(),
             bind_groups: HashMap::new(),
             white,
+            anisotropy,
         }
     }
 
@@ -97,7 +100,9 @@ impl Textures {
         let key = material_key(material);
         // The default is for empty slots.
         for sampling in key.iter().flatten().map(|map| map.1).chain([Sampling::default()]) {
-            self.samplers.entry(sampling).or_insert_with(|| sampler(device, sampling));
+            self.samplers
+                .entry(sampling)
+                .or_insert_with(|| sampler(device, sampling, self.anisotropy));
         }
         self.bind_groups.entry(key).or_insert_with(|| {
             let entries: Vec<_> = key
@@ -159,7 +164,7 @@ pub(crate) fn material_key(material: &Material) -> MaterialKey {
     })
 }
 
-fn sampler(device: &wgpu::Device, (filter, wrap): Sampling) -> wgpu::Sampler {
+fn sampler(device: &wgpu::Device, (filter, wrap): Sampling, anisotropy: u16) -> wgpu::Sampler {
     let [across, up] = wrap.map(|wrap| match wrap {
         Wrap::Repeat => wgpu::AddressMode::Repeat,
         Wrap::Mirror => wgpu::AddressMode::MirrorRepeat,
@@ -175,6 +180,8 @@ fn sampler(device: &wgpu::Device, (filter, wrap): Sampling) -> wgpu::Sampler {
         },
         min_filter: wgpu::FilterMode::Linear,
         mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        // Not allowed in combination with sharp pixels.
+        anisotropy_clamp: if filter == Filter::Nearest { 1 } else { anisotropy },
         ..Default::default()
     })
 }

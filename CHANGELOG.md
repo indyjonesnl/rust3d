@@ -43,3 +43,10 @@ Then: skeletons. Characters from glTF move; `Mesh::joints`, `BufferGeometry::inf
 
 Then: speed with many objects. Meshes that share a geometry and textures are drawn together, and those out of
 view are skipped. Equal shapes in scene files share a geometry. New example: `asteroids`.
+
+Then: quality as a choice. `Quality::FAST`, `STANDARD` and `HIGH`, or a mix, for `RendererBuilder::quality`,
+`window::run_with_quality` and `--quality`. Textures can stay sharp at shallow angles, and shadow maps can be smaller or
+larger. `RendererBuilder::samples` is now `Quality::samples`. The default draws what it did.
+
+Then: light maps. `StandardMaterial::light_map`, `BufferGeometry::light_uvs`, and `baked` for lights that are in them;
+all of it in JSON too. New scene: `room`. New example: `still_life`. Structs for lights have a new field, so make lights with `new`.

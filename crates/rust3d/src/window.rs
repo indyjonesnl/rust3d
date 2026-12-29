@@ -3,7 +3,7 @@
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use rust3d_core::{Camera, OrbitControls, Scene, math::Vec2};
-use rust3d_render::Renderer;
+use rust3d_render::{Quality, Renderer};
 use web_time::Instant;
 use winit::{
     application::ApplicationHandler,
@@ -277,7 +277,31 @@ pub fn run<C: Camera>(
     camera: C,
     update: impl FnMut(&mut Scene, &mut C, &mut Frame),
 ) -> Result<(), Error> {
-    let mut app = App::new(title, scene, camera, update);
+    run_with_quality(title, Quality::default(), scene, camera, update)
+}
+
+/// As [`run`], at another quality than usual: faster, or better looking.
+///
+/// ```no_run
+/// use rust3d::prelude::*;
+///
+/// let camera = PerspectiveCamera::new(50.0, 1.0, 0.1, 100.0).at(0.0, 0.0, 3.0);
+/// rust3d::window::run_with_quality("Fast", Quality::FAST, Scene::new(), camera, |_, _, _| {})?;
+/// # Ok::<(), rust3d::Error>(())
+/// ```
+///
+/// # Errors
+///
+/// As [`run`].
+#[cfg(not(target_family = "wasm"))]
+pub fn run_with_quality<C: Camera>(
+    title: &str,
+    quality: Quality,
+    scene: Scene,
+    camera: C,
+    update: impl FnMut(&mut Scene, &mut C, &mut Frame),
+) -> Result<(), Error> {
+    let mut app = App::new(title, quality, scene, camera, update);
     event_loop()?.run_app(&mut app).map_err(WindowError::from)?;
     app.result
 }
@@ -299,10 +323,26 @@ pub fn run<C: Camera + 'static>(
     camera: C,
     update: impl FnMut(&mut Scene, &mut C, &mut Frame) + 'static,
 ) -> Result<(), Error> {
+    run_with_quality(title, Quality::default(), scene, camera, update)
+}
+
+/// As [`run`], at another quality than usual: faster, or better looking.
+///
+/// # Errors
+///
+/// As [`run`].
+#[cfg(target_family = "wasm")]
+pub fn run_with_quality<C: Camera + 'static>(
+    title: &str,
+    quality: Quality,
+    scene: Scene,
+    camera: C,
+    update: impl FnMut(&mut Scene, &mut C, &mut Frame) + 'static,
+) -> Result<(), Error> {
     use winit::platform::web::EventLoopExtWebSys;
 
     web::show_panics();
-    event_loop()?.spawn_app(App::new(title, scene, camera, update));
+    event_loop()?.spawn_app(App::new(title, quality, scene, camera, update));
     Ok(())
 }
 
@@ -320,6 +360,7 @@ struct View {
 
 struct App<C, U> {
     title: String,
+    quality: Quality,
     scene: Scene,
     camera: C,
     update: U,
@@ -333,9 +374,10 @@ struct App<C, U> {
 }
 
 impl<C: Camera, U: FnMut(&mut Scene, &mut C, &mut Frame)> App<C, U> {
-    fn new(title: &str, scene: Scene, camera: C, update: U) -> Self {
+    fn new(title: &str, quality: Quality, scene: Scene, camera: C, update: U) -> Self {
         Self {
             title: title.to_owned(),
+            quality,
             scene,
             camera,
             update,
@@ -356,6 +398,7 @@ impl<C: Camera, U: FnMut(&mut Scene, &mut C, &mut Frame)> App<C, U> {
         let window = Arc::new(event_loop.create_window(attributes).map_err(WindowError::from)?);
         let size = window.inner_size();
         let renderer = Renderer::builder(size.width.max(1), size.height.max(1));
+        let renderer = renderer.quality(self.quality);
 
         #[cfg(not(target_family = "wasm"))]
         {

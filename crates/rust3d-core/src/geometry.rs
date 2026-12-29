@@ -65,6 +65,8 @@ pub struct GeometryData {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
+    /// If different from `uvs`.
+    light_uvs: Option<Vec<[f32; 2]>>,
     indices: Vec<u32>,
     bounds: Aabb,
     influences: Vec<Influences>,
@@ -100,6 +102,12 @@ impl GeometryData {
     /// Texture coordinates, one per position, with `(0, 0)` at the bottom left.
     pub fn uvs(&self) -> &[[f32; 2]] {
         &self.uvs
+    }
+
+    /// Where vertices are in a light map: as given to
+    /// [`BufferGeometry::light_uvs`], or else the same as [`uvs`](Self::uvs).
+    pub fn light_uvs(&self) -> &[[f32; 2]] {
+        self.light_uvs.as_deref().unwrap_or(&self.uvs)
     }
 
     /// Triangle list; counter-clockwise triangles face the viewer.
@@ -227,6 +235,7 @@ pub struct BufferGeometry {
     positions: Vec<[f32; 3]>,
     normals: Option<Vec<[f32; 3]>>,
     uvs: Option<Vec<[f32; 2]>>,
+    light_uvs: Option<Vec<[f32; 2]>>,
     indices: Option<Vec<u32>>,
     joints: Option<Vec<[u16; 4]>>,
     weights: Vec<[f32; 4]>,
@@ -247,6 +256,14 @@ impl BufferGeometry {
     /// Sets texture coordinates.
     pub fn uvs(mut self, uvs: Vec<[f32; 2]>) -> Self {
         self.uvs = Some(uvs);
+        self
+    }
+
+    /// Sets where vertices are in a [light map](crate::StandardMaterial::light_map).
+    /// Needed if parts of the surface share a place in `uvs`, as the faces of a box
+    /// do, because each has its own light.
+    pub fn light_uvs(mut self, uvs: Vec<[f32; 2]>) -> Self {
+        self.light_uvs = Some(uvs);
         self
     }
 
@@ -299,8 +316,11 @@ impl BufferGeometry {
             }
             None => vec![[0.0; 2]; vertices],
         };
+        if let Some(uvs) = &self.light_uvs {
+            check_attribute("light_uvs", uvs, vertices)?;
+        }
         let Some(joints) = self.joints else {
-            return Ok(finish("custom", self.positions, normals, uvs, indices));
+            return Ok(finish("custom", self.positions, normals, uvs, self.light_uvs, indices));
         };
         if joints.len() != vertices {
             let (attribute, actual) = ("joints", joints.len());
@@ -316,6 +336,7 @@ impl BufferGeometry {
             positions: self.positions,
             normals,
             uvs,
+            light_uvs: self.light_uvs,
             indices,
             bounds,
             influences,
@@ -392,6 +413,7 @@ fn finish(
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
+    light_uvs: Option<Vec<[f32; 2]>>,
     indices: Vec<u32>,
 ) -> Geometry {
     let bounds = bounds(&positions);
@@ -401,6 +423,7 @@ fn finish(
         positions,
         normals,
         uvs,
+        light_uvs,
         indices,
         bounds,
         influences,
@@ -461,7 +484,7 @@ impl Surface {
     }
 
     fn finish(self, kind: &'static str) -> Geometry {
-        finish(kind, self.positions, self.normals, self.uvs, self.indices)
+        finish(kind, self.positions, self.normals, self.uvs, None, self.indices)
     }
 }
 
