@@ -6,7 +6,7 @@ use std::{
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
 use crate::{
-    Aabb, Animation, Color, Environment, Geometry, Light, Material, ToneMapping, Transform,
+    Aabb, Animation, Color, Environment, Geometry, Light, Look, Material, ToneMapping, Transform,
 };
 
 /// A shape with a surface.
@@ -236,6 +236,8 @@ pub struct Scene {
     pub environment: Option<Environment>,
     /// How brightness beyond white is shown.
     pub tone_mapping: ToneMapping,
+    /// Exposure, bloom, vignette and grain.
+    pub look: Look,
     /// How objects move. Takes effect with [`animate`](Self::animate).
     pub animations: Vec<Animation>,
     slots: Vec<Slot>,

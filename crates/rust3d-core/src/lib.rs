@@ -14,6 +14,7 @@ mod color;
 mod environment;
 mod geometry;
 mod light;
+mod look;
 mod material;
 mod orbit;
 mod raycast;
@@ -35,6 +36,7 @@ pub use geometry::{
 };
 pub use glam as math;
 pub use light::{AmbientLight, DirectionalLight, Light, PointLight};
+pub use look::Look;
 pub use material::{AlphaMode, BasicMaterial, MapSlot, Material, StandardMaterial};
 pub use orbit::OrbitControls;
 pub use raycast::{Hit, Ray};

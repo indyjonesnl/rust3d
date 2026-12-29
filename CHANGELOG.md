@@ -53,3 +53,6 @@ all of it in JSON too. New scene: `room`. New example: `still_life`. Structs for
 
 Then: soft shadows. With `Quality::shadow_samples`, which `Quality::HIGH` sets, shadows get blurrier with distance.
 `DirectionalLight::angular_size`, also in JSON, says how wide the light is. The default draws what it did.
+
+Then: looks. `Scene::look` has exposure, bloom, vignette and grain, `ToneMapping::Film` is new, and so is `emissive_intensity` in JSON.
+`Quality::film` can leave out what costs time. Scenes without a look draw what they did. New scene: `neon`.

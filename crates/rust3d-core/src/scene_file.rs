@@ -13,9 +13,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AlphaMode, AmbientLight, Animation, BasicMaterial, BoxGeometry, BufferGeometry, Camera,
     Channel, Color, ConeGeometry, Curve, CurveError, CylinderGeometry, DirectionalLight,
-    Environment, Filter, Geometry, Light, MapSlot, Material, Mesh, Object3D, ObjectId, ObjectKind,
-    OrthographicCamera, PerspectiveCamera, PlaneGeometry, PointLight, Scene, SphereGeometry,
-    StandardMaterial, Texture, ToneMapping, TorusGeometry, Transform, Wrap,
+    Environment, Filter, Geometry, Light, Look, MapSlot, Material, Mesh, Object3D, ObjectId,
+    ObjectKind, OrthographicCamera, PerspectiveCamera, PlaneGeometry, PointLight, Scene,
+    SphereGeometry, StandardMaterial, Texture, ToneMapping, TorusGeometry, Transform, Wrap,
 };
 
 /// The only format version there is so far.
@@ -40,6 +40,9 @@ pub struct SceneFile {
     /// How brightness beyond white is shown.
     #[serde(default)]
     pub tone_mapping: ToneMapping,
+    /// Exposure, bloom, vignette and grain.
+    #[serde(default)]
+    pub look: Look,
     /// The viewpoint.
     pub camera: CameraSpec,
     /// Top-level objects.
@@ -352,6 +355,9 @@ pub enum MaterialSpec {
         /// Black, or white if there is an `emissive_map`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         emissive: Option<Color>,
+        /// Multiplies `emissive`, for what is brighter than white.
+        #[serde(default = "defaults::one")]
+        emissive_intensity: f32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         emissive_map: Option<TextureSpec>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -479,6 +485,7 @@ impl Default for MaterialSpec {
             normal_scale: 1.0,
             occlusion_map: None,
             emissive: None,
+            emissive_intensity: 1.0,
             emissive_map: None,
             light_map: None,
             light_map_intensity: defaults::pi(),
@@ -809,8 +816,10 @@ impl Checker<'_> {
                 metalness,
                 normal_scale,
                 light_map_intensity,
+                emissive_intensity,
                 ..
             } => {
+                self.not_negative(path, "emissive_intensity", emissive_intensity);
                 self.not_negative(path, "light_map_intensity", light_map_intensity);
                 self.unit(path, "opacity", opacity);
                 self.unit(path, "roughness", roughness);
@@ -879,6 +888,11 @@ impl SceneFile {
                 message: format!("must not be negative, got {intensity}"),
             });
         }
+        let Look { exposure, bloom, vignette, grain } = self.look;
+        checker.not_negative("look", "exposure", exposure);
+        checker.not_negative("look", "bloom", bloom);
+        checker.unit("look", "vignette", vignette);
+        checker.unit("look", "grain", grain);
         checker.camera(&self.camera);
         for (i, object) in self.objects.iter().enumerate() {
             checker.object(&format!("objects[{i}]"), object);
@@ -939,6 +953,7 @@ impl SceneFile {
         scene.background = self.background;
         scene.environment = self.environment.as_ref().map(EnvironmentSpec::build);
         scene.tone_mapping = self.tone_mapping;
+        scene.look = self.look;
         let mut geometries = HashMap::new();
         let mut pending: Vec<_> = self.objects.iter().rev().map(|o| (o, None)).collect();
         while let Some((spec, parent)) = pending.pop() {
@@ -1101,6 +1116,7 @@ impl MaterialSpec {
                 metalness,
                 normal_scale,
                 emissive,
+                emissive_intensity: strength,
                 light_map_intensity,
                 opacity,
                 alpha_mode,
@@ -1112,6 +1128,7 @@ impl MaterialSpec {
                 let emissive_map = map(MapSlot::Emissive);
                 let metal = if metallic_roughness_map.is_some() { 1.0 } else { 0.0 };
                 let glow = if emissive_map.is_some() { Color::WHITE } else { Color::BLACK };
+                let glow = emissive.unwrap_or(glow);
                 StandardMaterial {
                     color,
                     color_map: map(MapSlot::Color),
@@ -1121,7 +1138,11 @@ impl MaterialSpec {
                     normal_map: map(MapSlot::Normal),
                     normal_scale,
                     occlusion_map: map(MapSlot::Occlusion),
-                    emissive: emissive.unwrap_or(glow),
+                    emissive: Color::linear(
+                        glow.r * strength,
+                        glow.g * strength,
+                        glow.b * strength,
+                    ),
                     emissive_map,
                     light_map: map(MapSlot::Light),
                     light_map_intensity,
@@ -1439,6 +1460,25 @@ mod tests {
         assert!(matches!(&mesh.material, Material::Standard(m) if m.light_map_intensity == 9.0));
         assert!(scene[*point].light().unwrap().is_baked());
         assert!(!scene[*sun].light().unwrap().is_baked());
+    }
+
+    #[test]
+    fn looks_and_strong_lamps_are_read() {
+        let look = |look: &str| MINIMAL.replacen('{', &format!(r#"{{"look": {look}, "#), 1);
+        let file = SceneFile::parse(&look(r#"{"exposure": 2, "bloom": 0.1}"#)).unwrap();
+        assert_eq!(file.build().unwrap().0.look, Look::new().exposure(2.0).bloom(0.1));
+        let wrong = look(r#"{"exposure": -1, "bloom": -1, "vignette": 2, "grain": 2}"#);
+        assert_eq!(SceneFile::parse(&wrong).unwrap().problems().len(), 4);
+        assert!(SceneFile::parse(&look(r#"{"blom": 1}"#)).is_err());
+
+        let file = with_objects(
+            r##"[{"mesh": {"geometry": {"type": "plane", "size": [1, 1]},
+                "material": {"type": "standard", "emissive": "#f00", "emissive_intensity": 9}}}]"##,
+        );
+        let (scene, _) = file.build().unwrap();
+        let material = &scene[scene.roots()[0]].mesh().unwrap().material;
+        let Material::Standard(material) = material else { panic!("not standard") };
+        assert_eq!(material.emissive, Color::linear(9.0, 0.0, 0.0));
     }
 
     #[test]

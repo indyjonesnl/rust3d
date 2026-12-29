@@ -10,8 +10,8 @@ use glam::{Mat4, Vec3, Vec4};
 use serde::Serialize;
 
 use crate::{
-    Aabb, Animation, Camera, Color, Filter, Light, MapSlot, Material, ObjectKind, Scene, Texture,
-    ToneMapping, Wrap,
+    Aabb, Animation, Camera, Color, Filter, Light, Look, MapSlot, Material, ObjectKind, Scene,
+    Texture, ToneMapping, Wrap,
 };
 
 /// A scene as seen by one camera. Serialises to JSON.
@@ -23,6 +23,8 @@ pub struct SceneReport {
     pub environment: Option<EnvironmentReport>,
     /// How brightness beyond white is shown.
     pub tone_mapping: ToneMapping,
+    /// Exposure, bloom, vignette and grain.
+    pub look: Look,
     /// Totals over the whole scene.
     pub totals: Totals,
     /// World-space bounds of all visible meshes.
@@ -271,6 +273,7 @@ impl SceneReport {
                 .as_ref()
                 .map(|environment| EnvironmentReport { intensity: environment.intensity }),
             tone_mapping: scene.tone_mapping,
+            look: scene.look,
             totals: Totals::default(),
             bounds: None,
             camera: CameraReport {

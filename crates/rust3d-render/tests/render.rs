@@ -1043,3 +1043,134 @@ fn wide_lights_do_not_make_surfaces_shadow_themselves() {
         assert_eq!(lit(true), lit(false), "at {angle} degrees");
     }
 }
+
+fn uniform_grey(light: f32) -> Scene {
+    let mut scene = Scene::new();
+    scene.add(Mesh::new(PlaneGeometry::new(2.0, 2.0), StandardMaterial::new()));
+    scene.add(AmbientLight::new(Color::WHITE, PI * light));
+    scene
+}
+
+#[test]
+fn exposure_and_film_change_lit_surfaces_only() {
+    let mut scene = uniform_grey(0.25);
+    scene.look.exposure = 2.0;
+    assert_close(centre(&render(&scene)), Color::linear(0.5, 0.5, 0.5));
+
+    // The curve at 1 is (1.0245786 - 0.000090537) / (0.983729 + 0.432951 + 0.238081), and
+    // its matrices keep greys as they are.
+    scene.look.exposure = 4.0;
+    scene.tone_mapping = ToneMapping::Film;
+    assert_close(centre(&render(&scene)), Color::linear(0.6191, 0.6191, 0.6191));
+
+    let mut scene = Scene::new();
+    scene.tone_mapping = ToneMapping::Film;
+    scene.look.exposure = 4.0;
+    scene.background = Color::hex(0x44aa88);
+    assert_close(centre(&render(&scene)), Color::hex(0x44aa88));
+    scene.add(square(BasicMaterial::new().color(0xaa4488)));
+    assert_close(centre(&render(&scene)), Color::hex(0xaa4488));
+}
+
+#[test]
+fn bloom_adds_the_light_around() {
+    // Where everything is 0.5, so is its average, at the edges too. What is left to white
+    // shrinks by exp(-0.4 * 0.5) = 0.81873.
+    let mut scene = Scene::new();
+    scene.background = Color::linear(0.5, 0.5, 0.5);
+    scene.look = Look::new().bloom(0.4);
+    let value = 1.0 - 0.5 * 0.81873;
+    for samples in [1, 4] {
+        let quality = Quality { samples, ..Quality::STANDARD };
+        let mut renderer = Renderer::builder(SIZE, SIZE).quality(quality).build().unwrap();
+        let image = renderer.render_image(&scene, &camera()).unwrap();
+        for (x, y) in [(0, 0), (SIZE / 2, SIZE / 2), (SIZE - 1, 3)] {
+            assert_close(image.pixel(x, y).unwrap(), Color::linear(value, value, value));
+        }
+    }
+}
+
+#[test]
+fn lamps_glow_in_their_own_colour_as_bright_as_they_are() {
+    let glow = |strength: f32, light_map: bool, opacity: f32| {
+        let mut scene = Scene::new();
+        scene.tone_mapping = ToneMapping::Film;
+        scene.look = Look::new().bloom(0.05);
+        let mut lamp = StandardMaterial::new()
+            .color(Color::BLACK)
+            .emissive(Color::linear(strength, 0.0, 0.0))
+            .opacity(opacity);
+        if light_map {
+            lamp = lamp.light_map(Texture::new(1, 1, vec![WHITE]).unwrap());
+        }
+        scene.add(Mesh::new(PlaneGeometry::new(0.5, 0.5), lamp));
+        // Just outside the lamp, whose edge is at 0.25.
+        render(&scene).pixel(SIZE / 2 + 10, SIZE / 2).unwrap()
+    };
+    let [dim, bright] = [1.0, 20.0].map(|strength| glow(strength, false, 1.0));
+    // On black, light nearly adds up: 20 times as much, but for what turns to white.
+    let ratio = grey(bright) / grey(dim);
+    assert!((12.0..=20.0).contains(&ratio), "{ratio}: {dim:?}, {bright:?}");
+    assert_eq!(bright[1..], [0, 0, 255]);
+    assert_eq!(glow(20.0, true, 1.0), bright);
+    // Half of a lamp's light is as much as that of a lamp half as strong.
+    let (half, weaker) = (glow(20.0, false, 0.5), glow(10.0, false, 1.0));
+    assert!(half[0].abs_diff(weaker[0]) <= 1, "{half:?}, {weaker:?}");
+}
+
+#[test]
+fn vignettes_darken_corners() {
+    let mut scene = Scene::new();
+    scene.background = Color::WHITE;
+    scene.look = Look::new().vignette(0.5);
+    let image = render(&scene);
+    assert_eq!(centre(&image), WHITE);
+    // The middle of the first pixel is 0.4921875 from the centre both ways:
+    // 1 - 0.5 * 2 * (2 * 0.4921875^2) = 0.5155.
+    let corner = Color::linear(0.5155, 0.5155, 0.5155);
+    for (x, y) in [(0, 0), (SIZE - 1, 0), (0, SIZE - 1), (SIZE - 1, SIZE - 1)] {
+        assert_close(image.pixel(x, y).unwrap(), corner);
+    }
+}
+
+#[test]
+fn grain_is_even_and_repeatable() {
+    let mut scene = Scene::new();
+    scene.background = Color::hex(0x808080);
+    scene.look = Look::new().grain(0.1);
+    let image = render(&scene);
+    assert_eq!(image.pixels(), render(&scene).pixels());
+    let values: Vec<f32> = image.pixels().iter().map(|p| f32::from(p[0]) - 128.0).collect();
+    let count = values.len() as f32;
+    let mean = values.iter().sum::<f32>() / count;
+    let deviation = (values.iter().map(|v| v * v).sum::<f32>() / count).sqrt();
+    // The sum of two even numbers from -0.5 to 0.5 deviates by 1 / sqrt(6) = 0.408.
+    assert!(mean.abs() < 0.5, "{mean}");
+    assert!((deviation - 0.408 * 25.5).abs() < 0.4, "{deviation}");
+    assert!(values.iter().all(|v| v.abs() <= 26.0));
+}
+
+#[test]
+fn a_look_can_come_and_go_and_be_left_out() {
+    let plain = wall_with_light(true);
+    let mut scene = plain.clone();
+    scene.look = Look::new().bloom(0.2).vignette(0.3).grain(0.05);
+    let quality = Quality { film: false, ..Quality::STANDARD };
+    let mut fast = Renderer::builder(SIZE, SIZE).quality(quality).build().unwrap();
+    let expected = render(&plain);
+    assert_eq!(fast.render_image(&scene, &camera()).unwrap(), expected);
+
+    let mut renderer = Renderer::new(SIZE, SIZE).unwrap();
+    let with_look = renderer.render_image(&scene, &camera()).unwrap();
+    assert_ne!(with_look, expected);
+    assert_eq!(renderer.render_image(&plain, &camera()).unwrap(), expected);
+    let mut vignette = plain.clone();
+    vignette.look = Look::new().vignette(0.3);
+    renderer.render(&vignette, &camera()).unwrap();
+    // Other sizes, also tiny ones.
+    for size in [1, 7, 100, SIZE] {
+        renderer.resize(size, size).unwrap();
+        renderer.render(&scene, &camera()).unwrap();
+    }
+    assert_eq!(renderer.read_image().unwrap(), with_look);
+}

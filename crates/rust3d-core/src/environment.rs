@@ -117,6 +117,11 @@ pub enum ToneMapping {
     /// slightly darker. This is Khronos' PBR Neutral. Basic materials and the
     /// background do not change.
     Neutral,
+    /// As film: more contrast, and bright colours turn white. This is Stephen Hill's fit of
+    /// the ACES curve. three.js calls it `ACESFilmicToneMapping`, and brightens the picture
+    /// by 1/0.6 first; use [`Look::exposure`](crate::Look::exposure) for that. Basic
+    /// materials and the background do not change.
+    Film,
 }
 
 /// 0 before `from`, 1 after `to`, and smooth in between. `from` may be larger.

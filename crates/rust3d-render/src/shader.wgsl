@@ -29,7 +29,8 @@ struct Frame {
     // To the shadow map's clip space.
     shadow_from_world: mat4x4f,
     // x: brightness of the environment (0 if there is none), y: its blurriest level,
-    // z: 1 to compress highlights.
+    // z: tone mapping: 0 for none, 1 for `compress_highlights`, 2 for `film`,
+    // w: exposure.
     environment: vec4f,
     // Its light on matte surfaces; see `soft_light`.
     soft_light: array<vec4f, 9>,
@@ -443,8 +444,35 @@ fn compress_highlights(light: vec3f) -> vec3f {
     return mix(color * new_peak / peak, vec3f(new_peak), whiteness);
 }
 
+// Stephen Hill's fit of the ACES film curve.
+fn film(light: vec3f) -> vec3f {
+    let c = vec3f(
+        dot(light, vec3f(0.59719, 0.35458, 0.04823)),
+        dot(light, vec3f(0.07600, 0.90834, 0.01566)),
+        dot(light, vec3f(0.02840, 0.13383, 0.83777)),
+    );
+    let d = (c * (c + 0.0245786) - 0.000090537) / (c * (0.983729 * c + 0.4329510) + 0.238081);
+    return saturate(vec3f(
+        dot(d, vec3f(1.60475, -0.53108, -0.07367)),
+        dot(d, vec3f(-0.10208, 1.10813, -0.00605)),
+        dot(d, vec3f(-0.00327, -0.07276, 1.07602)),
+    ));
+}
+
+// What a pixel shows, and the light behind that.
+struct Shaded {
+    @location(0) color: vec4f,
+    // Not limited to white. For bloom; see `film.wgsl`.
+    @location(1) light: vec4f,
+}
+
 @fragment
 fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    return shade(in, front, false, vec3f(0.0)).color;
+}
+
+@fragment
+fn fragment_with_light(in: Varyings, @builtin(front_facing) front: bool) -> Shaded {
     return shade(in, front, false, vec3f(0.0));
 }
 
@@ -457,11 +485,23 @@ fn fragment_light_map(
     let uv = map_uv(in.light_uv, object.light_map.xy);
     let baked = textureSample(light_map, light_sampler, uv).rgb * object.light_map.z;
     let rest = Varyings(in.clip, in.world, in.normal, in.uv, in.instance);
+    return shade(rest, front, true, baked).color;
+}
+
+@fragment
+fn fragment_light_map_with_light(
+    in: LightMapVaryings,
+    @builtin(front_facing) front: bool,
+) -> Shaded {
+    let object = &objects[in.instance];
+    let uv = map_uv(in.light_uv, object.light_map.xy);
+    let baked = textureSample(light_map, light_sampler, uv).rgb * object.light_map.z;
+    let rest = Varyings(in.clip, in.world, in.normal, in.uv, in.instance);
     return shade(rest, front, true, baked);
 }
 
 // `baked` is the light from a light map, if there is one.
-fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f) -> vec4f {
+fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f) -> Shaded {
     instance = in.instance;
     let object = &objects[instance];
     let surface = surface_color(in.uv);
@@ -494,7 +534,7 @@ fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f) -> vec4f 
     }
     let color = surface.rgb;
     if object.emissive.w > 0.5 {
-        return vec4f(color, alpha);
+        return Shaded(vec4f(color, alpha), vec4f(color, alpha));
     }
 
     n = select(-n, n, front);
@@ -531,8 +571,13 @@ fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f) -> vec4f 
     if frame.environment.x > 0.0 {
         radiance += occlusion * environment_light(n, v, shine, f0, roughness);
     }
-    if frame.environment.z > 0.5 {
+    radiance *= frame.environment.w;
+    // Glints can be brighter than half floats go, and would then spread everywhere.
+    let light = vec4f(clamp(radiance, vec3f(0.0), vec3f(100.0)), alpha);
+    if frame.environment.z > 1.5 {
+        radiance = film(radiance);
+    } else if frame.environment.z > 0.5 {
         radiance = compress_highlights(radiance);
     }
-    return vec4f(radiance, alpha);
+    return Shaded(vec4f(radiance, alpha), light);
 }

@@ -32,6 +32,7 @@ const FILES: &[(&str, &[u8])] = files![
     "fair.json",
     "materials.json",
     "models.json",
+    "neon.json",
     "models/rocket.glb",
     "models/walker.glb",
     "park.json",

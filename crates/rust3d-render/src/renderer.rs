@@ -4,8 +4,8 @@ use std::{
 };
 
 use rust3d_core::{
-    Aabb, AlphaMode, Camera, Color, Environment, Geometry, Influences, Light, MapSlot, Material,
-    Mesh, ObjectKind, Scene, ToneMapping,
+    Aabb, AlphaMode, Camera, Color, Environment, Geometry, Influences, Light, Look, MapSlot,
+    Material, Mesh, ObjectKind, Scene, ToneMapping,
     math::{Mat4, Vec3, Vec4},
 };
 use wgpu::util::DeviceExt;
@@ -14,6 +14,7 @@ use crate::{
     Quality, RenderError,
     adapter::{self, AdapterInfo, AdapterPreference},
     environment::{self, SoftLight},
+    film::{self, Film},
     texture::{MaterialKey, Textures, material_key},
 };
 
@@ -119,7 +120,13 @@ impl RendererBuilder {
         check_size(self.width, self.height, max_size)?;
         let flags = selection.adapter.get_downlevel_capabilities().flags;
         let can_anisotropy = flags.contains(wgpu::DownlevelFlags::ANISOTROPIC_FILTERING);
-        let quality = self.quality.limited(max_size, can_anisotropy);
+        let light = selection.adapter.get_texture_format_features(film::LIGHT_FORMAT);
+        let can_film = light.flags.contains(
+            wgpu::TextureFormatFeatureFlags::FILTERABLE
+                | wgpu::TextureFormatFeatureFlags::BLENDABLE,
+        ) && light.flags.sample_count_supported(self.quality.samples)
+            && light.allowed_usages.contains(wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let quality = self.quality.limited(max_size, can_anisotropy, can_film);
         let (device, queue) = selection
             .adapter
             .request_device(&wgpu::DeviceDescriptor {
@@ -187,6 +194,7 @@ impl RendererBuilder {
             textures,
             surroundings: Surroundings::new(&device, &queue, &pipelines.surroundings_layout),
             pipelines,
+            film: None,
             frame_uniforms,
             object_uniforms,
             joints,
@@ -225,6 +233,8 @@ pub struct Renderer {
     quality: Quality,
     max_size: u32,
     pipelines: Pipelines,
+    /// Exists once a scene needs it.
+    film: Option<Film>,
     frame_uniforms: Uniforms,
     object_uniforms: Uniforms,
     /// The matrices of all joints in the frame, bound with `object_uniforms`.
@@ -290,6 +300,7 @@ impl Renderer {
         self.size = (width, height);
         self.attachments =
             Attachments::new(&self.device, &self.output, width, height, self.quality.samples);
+        self.film = None;
         self.check()
     }
 
@@ -303,7 +314,10 @@ impl Renderer {
     /// is too large, the camera or a transform is not finite, or the driver
     /// reports an error.
     pub fn render(&mut self, scene: &Scene, camera: &dyn Camera) -> Result<(), RenderError> {
-        let mut frame = FrameData::collect(scene, camera, self.max_size, self.quality.shadow_size)?;
+        let film = self.quality.film && film::is_used(&scene.look);
+        let bloom = film && scene.look.bloom > 0.0;
+        let mut frame =
+            FrameData::collect(scene, camera, self.max_size, self.quality.shadow_size, bloom)?;
         if let Some(environment) = &scene.environment {
             let layout = &self.pipelines.surroundings_layout;
             self.surroundings.set_environment(&self.device, &self.queue, layout, environment);
@@ -330,7 +344,7 @@ impl Renderer {
                 wgpu::CurrentSurfaceTexture::Validation => return self.check(),
             },
         };
-        self.draw(scene.background, &frame, &view);
+        self.draw(scene.background, &frame, film.then_some(&scene.look), &view);
         if let Some(texture) = surface_texture {
             self.queue.present(texture);
         }
@@ -412,7 +426,19 @@ impl Renderer {
         }
     }
 
-    fn draw(&mut self, background: Color, frame: &FrameData<'_>, view: &wgpu::TextureView) {
+    /// Draws to `output`, with a look if there is one.
+    fn draw(
+        &mut self,
+        background: Color,
+        frame: &FrameData<'_>,
+        look: Option<&Look>,
+        output: &wgpu::TextureView,
+    ) {
+        let bloom = look.is_some_and(|look| look.bloom > 0.0);
+        if look.is_some() && self.film.as_ref().is_none_or(|film| film.light.is_some() != bloom) {
+            let (format, samples) = (self.output.view_format(), self.quality.samples);
+            self.film = Some(Film::new(&self.device, format, self.size, samples, bloom));
+        }
         self.queue.write_buffer(
             &self.frame_uniforms.buffer,
             0,
@@ -443,14 +469,16 @@ impl Renderer {
         if frame.casts_shadows {
             self.draw_shadows(frame, &mut encoder);
         }
+        // The scene goes to the film first, if there is one.
+        let film = self.film.as_ref().zip(look);
+        let view = film.map_or(output, |(film, _)| &film.color);
         let (target, resolve_target) = match &self.attachments.multisampled {
             Some(multisampled) => (multisampled, Some(view)),
             None => (view, None),
         };
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("rust3d scene"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: target,
+        let attachment = |view, resolve_target: Option<_>| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
                 depth_slice: None,
                 resolve_target,
                 ops: wgpu::Operations {
@@ -465,7 +493,15 @@ impl Renderer {
                         None => wgpu::StoreOp::Store,
                     },
                 },
-            })],
+            })
+        };
+        let mut attachments = vec![attachment(target, resolve_target)];
+        if let Some(light) = film.and_then(|(film, _)| film.light.as_ref()) {
+            attachments.push(attachment(&light.target, light.resolve_target.as_ref()));
+        }
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("rust3d scene"),
+            color_attachments: &attachments,
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &self.attachments.depth,
                 depth_ops: Some(wgpu::Operations {
@@ -484,6 +520,9 @@ impl Renderer {
             self.draw_meshes(&mut pass, draw, draw.visible);
         }
         drop(pass);
+        if let Some((film, look)) = film {
+            film.develop(&self.queue, &mut encoder, look, output);
+        }
         self.queue.submit([encoder.finish()]);
     }
 
@@ -996,6 +1035,8 @@ struct PipelineKey {
     light_map: bool,
     /// Joints move the vertices.
     posed: bool,
+    /// Also draws light, for bloom.
+    bloom: bool,
 }
 
 /// What varies between the pipelines that draw shadows.
@@ -1227,10 +1268,11 @@ impl Pipelines {
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: shader,
-                    entry_point: Some(if key.light_map {
-                        "fragment_light_map"
-                    } else {
-                        "fragment"
+                    entry_point: Some(match (key.light_map, key.bloom) {
+                        (false, false) => "fragment",
+                        (true, false) => "fragment_light_map",
+                        (false, true) => "fragment_with_light",
+                        (true, true) => "fragment_light_map_with_light",
                     }),
                     compilation_options: wgpu::PipelineCompilationOptions {
                         constants: &[
@@ -1239,11 +1281,13 @@ impl Pipelines {
                         ],
                         ..Default::default()
                     },
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: *format,
-                        blend: key.transparent.then_some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
+                    targets: &[*format, film::LIGHT_FORMAT].map(|format| {
+                        Some(wgpu::ColorTargetState {
+                            format,
+                            blend: key.transparent.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })
+                    })[..if key.bloom { 2 } else { 1 }],
                 }),
                 multiview_mask: None,
                 cache: None,
@@ -1352,6 +1396,7 @@ impl<'a> FrameData<'a> {
         camera: &dyn Camera,
         max_texture_size: u32,
         shadow_size: u32,
+        bloom: bool,
     ) -> Result<Self, RenderError> {
         let view = camera.view_matrix();
         let projection = camera.projection_matrix();
@@ -1438,6 +1483,7 @@ impl<'a> FrameData<'a> {
                             .any(|(slot, _)| !matches!(slot, MapSlot::Color | MapSlot::Light)),
                         light_map: mesh.material.map(MapSlot::Light).is_some(),
                         posed: pose.is_some(),
+                        bloom,
                     };
                     if pipeline.casts_shadow() {
                         casters.push(bounds);
@@ -1520,9 +1566,14 @@ impl<'a> FrameData<'a> {
         uniforms.push(lights.len() as f32);
         uniforms.extend(shadow_counts);
         uniforms.extend(shadow_from_world.to_cols_array());
-        let compress = f32::from(u8::from(scene.tone_mapping == ToneMapping::Neutral));
+        let tone_mapping = match scene.tone_mapping {
+            ToneMapping::Neutral => 1.0,
+            ToneMapping::Film => 2.0,
+            _ => 0.0,
+        };
+        let exposure = scene.look.exposure;
         debug_assert_eq!(uniforms.len(), Self::ENVIRONMENT);
-        uniforms.extend([0.0, (environment::LEVELS - 1) as f32, compress, 0.0]);
+        uniforms.extend([0.0, (environment::LEVELS - 1) as f32, tone_mapping, exposure]);
         uniforms.extend([0.0; 9 * 4]);
         uniforms.extend(lights.as_flattened());
         uniforms.resize(FRAME_FLOATS, 0.0);
@@ -1718,7 +1769,7 @@ mod tests {
         let other = Geometry::from(PlaneGeometry::new(1.0, 1.0));
         scene.add(Mesh::new(other, glass).at(0.0, 0.0, 2.5));
         let draws = |scene: &Scene| -> Vec<(u32, u32)> {
-            let frame = FrameData::collect(scene, &camera, 1024, 1024).unwrap();
+            let frame = FrameData::collect(scene, &camera, 1024, 1024, false).unwrap();
             frame.draws.iter().map(|draw| (draw.visible, draw.count)).collect()
         };
         // Glass from back to front: two of a kind, another, and the third.

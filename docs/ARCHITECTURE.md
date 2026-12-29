@@ -69,7 +69,9 @@ sRGB and stored linear. Light intensities have three.js's meaning.
    shader for all materials; without a texture it samples a white pixel. Materials with more than a colour map use a
    variant of the pipeline that also samples the other maps, so simple ones do not pay for them. Those with a light map have their own entry points and one more vertex buffer ([ADR 16](decisions/0016-light-maps.md)). Normal maps need no
    tangents: the shader derives them from how texture coordinates change between pixels. An sRGB target format encodes the output.
-5. **Finish.** Present if there is a window. Free geometries and textures the program has dropped.
+5. **Film**, if the scene has a look that needs it: bloom, vignette and grain, in `film.rs` and `film.wgsl`. The scene is then drawn to a
+   texture first and, for bloom, its light before tone mapping to a second one ([ADR 18](decisions/0018-looks.md)).
+6. **Finish.** Present if there is a window. Free geometries and textures the program has dropped.
    Return any error wgpu reported; it never panics.
 
 GPU copies of geometries and textures are found by the address of the shared allocation. Each entry holds

@@ -34,8 +34,20 @@ Units are metres and degrees. +Y is up. Colours are `"#rrggbb"` or `"#rgb"`.
 | `camera` | **required** | See below |
 | `background` | `"#000000"` | |
 | `environment` | none | Light from all around; see below |
-| `tone_mapping` | `"none"` | `"neutral"` compresses highlights instead of cutting them off at white. `basic` materials and the background do not change |
+| `tone_mapping` | `"none"` | `"neutral"` compresses highlights instead of cutting them off at white. `"film"` has more contrast and turns bright colours white. `basic` materials and the background do not change |
+| `look` | none | What a camera does to the picture; see below |
 | `objects` | `[]` | |
+
+## Look
+
+| Field | Default | |
+| --- | --- | --- |
+| `exposure` | 1 | Multiplies light, before tone mapping. `basic` materials and the background do not change |
+| `bloom` | 0 | How much bright things glow; try 0.05. Lamps need an `emissive_intensity` of 5 or more to stand out |
+| `vignette` | 0 | How much darker the corners are, up to 1 |
+| `grain` | 0 | How much pixels differ at random, up to 1; film has about 0.01 |
+
+`--quality fast` leaves out all but `exposure`. [examples/scenes/neon.json](../examples/scenes/neon.json) uses all of them.
 
 ## Environment
 
@@ -133,6 +145,7 @@ All fields are **required** except `segments` and those marked optional. Shapes 
 | `occlusion_map` | none | yes | |
 | `emissive` | `"#000000"`, or white with `emissive_map` | yes | |
 | `emissive_map` | none | yes | |
+| `emissive_intensity` | 1 | yes | Multiplies `emissive`, for lamps brighter than white |
 | `light_map` | none | yes | |
 | `light_map_intensity` | 3.14 | yes | |
 
@@ -240,7 +253,7 @@ has no lights, a lamp and the `studio` environment. `-` reads a scene from stand
 they determine the aspect ratio. Use the same `--time` too, if the scene moves.
 
 `render` and `view` take `--quality`: `fast`, `standard` or `high`. Quality is not part of a scene, because it depends on the
-machine that draws. `high` keeps textures sharp at shallow angles, and makes shadows finer and softer with distance.
+machine that draws. `high` keeps textures sharp at shallow angles, and makes shadows finer and softer with distance. `fast` leaves out bloom, vignette and grain.
 
 ### Reports
 

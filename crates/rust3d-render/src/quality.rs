@@ -30,25 +30,30 @@ pub struct Quality {
     /// With 0, all shadows have the same narrow edge. How blurry they get is up to
     /// [`DirectionalLight::angular_size`](rust3d_core::DirectionalLight::angular_size).
     pub shadow_samples: u32,
+    /// Whether to draw the bloom, vignette and grain of a scene's
+    /// [`Look`](rust3d_core::Look). Costs nothing in scenes without those.
+    pub film: bool,
 }
 
 impl Quality {
     /// For phones, browsers and large scenes.
-    pub const FAST: Self = Self { samples: 4, anisotropy: 1, shadow_size: 1024, shadow_samples: 0 };
+    pub const FAST: Self =
+        Self { samples: 4, anisotropy: 1, shadow_size: 1024, shadow_samples: 0, film: false };
     /// The default.
     pub const STANDARD: Self =
-        Self { samples: 4, anisotropy: 1, shadow_size: 2048, shadow_samples: 0 };
+        Self { samples: 4, anisotropy: 1, shadow_size: 2048, shadow_samples: 0, film: true };
     /// For detailed models on a good GPU.
     pub const HIGH: Self =
-        Self { samples: 4, anisotropy: 16, shadow_size: 4096, shadow_samples: 32 };
+        Self { samples: 4, anisotropy: 16, shadow_size: 4096, shadow_samples: 32, film: true };
 
     /// The nearest that a device can do.
-    pub(crate) fn limited(self, max_size: u32, can_anisotropy: bool) -> Self {
+    pub(crate) fn limited(self, max_size: u32, can_anisotropy: bool, can_film: bool) -> Self {
         Self {
             samples: self.samples,
             anisotropy: if can_anisotropy { self.anisotropy.clamp(1, 16) } else { 1 },
             shadow_size: self.shadow_size.clamp(1, max_size),
             shadow_samples: self.shadow_samples.min(64),
+            film: self.film && can_film,
         }
     }
 }
@@ -86,12 +91,18 @@ mod tests {
     fn devices_limit_quality() {
         let wanted =
             Quality { anisotropy: 99, shadow_size: 9000, shadow_samples: 99, ..Quality::HIGH };
-        let expected =
-            Quality { samples: 4, anisotropy: 16, shadow_size: 8192, shadow_samples: 64 };
-        assert_eq!(wanted.limited(8192, true), expected);
-        assert_eq!(wanted.limited(8192, false).anisotropy, 1);
+        let expected = Quality {
+            samples: 4,
+            anisotropy: 16,
+            shadow_size: 8192,
+            shadow_samples: 64,
+            film: true,
+        };
+        assert_eq!(wanted.limited(8192, true, true), expected);
+        assert_eq!(wanted.limited(8192, false, true).anisotropy, 1);
+        assert!(!wanted.limited(8192, true, false).film);
         let nothing = Quality { anisotropy: 0, shadow_size: 0, ..Quality::FAST };
-        assert_eq!(nothing.limited(8192, true), Quality { shadow_size: 1, ..Quality::FAST });
+        assert_eq!(nothing.limited(8192, true, true), Quality { shadow_size: 1, ..Quality::FAST });
     }
 
     #[test]

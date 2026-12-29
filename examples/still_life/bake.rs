@@ -63,8 +63,8 @@ impl Thing {
         Body { grid: &self.grid, colors, is_room: self.is_room }
     }
 
-    /// The mesh, with the light on it in its textures. `brightness` scales that.
-    pub fn lit(&self, world: &World<'_>, paths: u32, brightness: f32) -> rust3d::Result<Object3D> {
+    /// The mesh, with the light on it in its textures.
+    pub fn lit(&self, world: &World<'_>, paths: u32) -> rust3d::Result<Object3D> {
         let lights = self.light_map(world, paths);
         let [width, height] = self.texture;
         let spot = |i: usize| {
@@ -154,7 +154,7 @@ impl Thing {
         if !self.is_metal {
             material = material
                 .light_map(texture(&|p| color(p.light / brightest))?)
-                .light_map_intensity(brightest * brightness);
+                .light_map_intensity(brightest);
         }
         Ok(Mesh::new(self.grid.geometry()?, material).named(self.name.clone()))
     }
@@ -279,12 +279,12 @@ pub fn reflections(room: &World<'_>, paths: u32) -> Environment {
 
 /// The sun itself, for glints, and the wall that keeps it out except at the window.
 /// All other light is in the light maps.
-pub fn add_sun(scene: &mut Scene, brightness: f32) {
+pub fn add_sun(scene: &mut Scene) {
     let strongest = light::SUNLIGHT.max_element();
     let color = light::SUNLIGHT / strongest;
     let at = light::SUN.normalize() * 4.0;
     scene.add(
-        DirectionalLight::new(Color::linear(color.x, color.y, color.z), strongest * brightness)
+        DirectionalLight::new(Color::linear(color.x, color.y, color.z), strongest)
             .cast_shadow(true)
             .angular_size(2.0 * light::SUN_RADIUS.atan().to_degrees())
             .baked(true)

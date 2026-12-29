@@ -32,10 +32,8 @@ fn main() -> rust3d::Result<()> {
     let (quick, view) = (has("--quick"), has("--view"));
     let path = paths.first().map_or("out/still_life.png", String::as_str);
 
-    // Dark enough that the sunlit cloth is not cut off at white; film brightens it.
-    let drawn = if view { 0.5 } else { 0.16 };
     let start = Instant::now();
-    let mut scene = still_life(if quick { 12 } else { 64 }, drawn)?;
+    let scene = still_life(if quick { 12 } else { 64 })?;
     println!("light: {:.1} s", start.elapsed().as_secs_f32());
 
     let (width, height) = if quick { (1200, 800) } else { (2400, 1600) };
@@ -45,7 +43,6 @@ fn main() -> rust3d::Result<()> {
         .looking_at(target.x, target.y, target.z);
 
     if view {
-        scene.tone_mapping = ToneMapping::Neutral;
         let mut controls = OrbitControls::new(target);
         return rust3d::window::run_with_quality(
             "Still life",
@@ -60,14 +57,8 @@ fn main() -> rust3d::Result<()> {
 
     let start = Instant::now();
     let mut renderer = Renderer::builder(width, height).quality(Quality::HIGH).build()?;
-    let shot = photo::Shot {
-        camera,
-        aperture: 0.0075,
-        focus: 1.30,
-        frames: if quick { 24 } else { 160 },
-        drawn,
-        exposure: 0.66,
-    };
+    let shot =
+        photo::Shot { camera, aperture: 0.0075, focus: 1.30, frames: if quick { 24 } else { 160 } };
     shot.take(&mut renderer, &scene)?.save_png(path)?;
     println!("photo: {:.1} s on {}", start.elapsed().as_secs_f32(), renderer.adapter().name);
     println!("wrote {path}");
@@ -75,17 +66,19 @@ fn main() -> rust3d::Result<()> {
 }
 
 /// The scene, with its light worked out by following `paths` paths for every spot.
-fn still_life(paths: u32, brightness: f32) -> rust3d::Result<Scene> {
+fn still_life(paths: u32) -> rust3d::Result<Scene> {
     let things = things::all();
     let world = light::World::new(things.iter().map(bake::Thing::body).collect());
     let room =
         light::World::new(things.iter().filter(|t| t.is_room).map(bake::Thing::body).collect());
 
     let mut scene = Scene::new();
-    scene.environment = Some(bake::reflections(&room, paths * 2).intensity(brightness));
-    bake::add_sun(&mut scene, brightness);
+    scene.tone_mapping = ToneMapping::Film;
+    scene.look = Look::new().exposure(0.66).bloom(0.03).vignette(0.275).grain(0.01);
+    scene.environment = Some(bake::reflections(&room, paths * 2));
+    bake::add_sun(&mut scene);
     for thing in &things {
-        scene.add(thing.lit(&world, paths, brightness)?);
+        scene.add(thing.lit(&world, paths)?);
     }
     Ok(scene)
 }

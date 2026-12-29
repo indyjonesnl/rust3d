@@ -7,6 +7,7 @@
 mod adapter;
 mod environment;
 mod error;
+mod film;
 mod quality;
 mod renderer;
 mod texture;
