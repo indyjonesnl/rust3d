@@ -286,6 +286,7 @@ pub fn add_sun(scene: &mut Scene, brightness: f32) {
     scene.add(
         DirectionalLight::new(Color::linear(color.x, color.y, color.z), strongest * brightness)
             .cast_shadow(true)
+            .angular_size(2.0 * light::SUN_RADIUS.atan().to_degrees())
             .baked(true)
             .named("sun")
             .at(at.x, at.y, at.z)

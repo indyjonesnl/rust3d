@@ -241,6 +241,9 @@ pub struct LightReport {
     pub direction: Option<Vec3Array>,
     /// Whether meshes block the light.
     pub cast_shadow: bool,
+    /// How wide a directional light looks, in degrees.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub angular_size: Option<f32>,
     /// Whether light maps contain the light already.
     pub baked: bool,
 }
@@ -365,9 +368,19 @@ impl SceneReport {
                         Light::Point(_) => ("point", None),
                     };
                     let cast_shadow = matches!(light, Light::Directional(l) if l.cast_shadow);
-                    let baked = light.is_baked();
-                    light_report =
-                        Some(LightReport { kind, color, intensity, direction, cast_shadow, baked });
+                    let angular_size = match light {
+                        Light::Directional(l) => Some(l.angular_size),
+                        _ => None,
+                    };
+                    light_report = Some(LightReport {
+                        kind,
+                        color,
+                        intensity,
+                        direction,
+                        cast_shadow,
+                        angular_size,
+                        baked: light.is_baked(),
+                    });
                     "light"
                 }
             };

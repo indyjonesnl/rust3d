@@ -219,6 +219,9 @@ A `directional` light can also have `cast_shadow` (`false`). Only one light in a
 block it; transparent and wireframe ones do not. The shadow map covers everything opaque, so a very large floor
 makes shadows coarser.
 
+Its `angular_size` (`0.53`, like the sun) is how wide the light looks from the scene, in degrees up to 90. With `--quality high`, shadows get
+blurrier with distance from what casts them, the more so the wider the light: try 10 for a lamp. Other qualities ignore it.
+
 ## The command
 
 | Command | Prints | Exit status 1 if |
@@ -237,7 +240,7 @@ has no lights, a lamp and the `studio` environment. `-` reads a scene from stand
 they determine the aspect ratio. Use the same `--time` too, if the scene moves.
 
 `render` and `view` take `--quality`: `fast`, `standard` or `high`. Quality is not part of a scene, because it depends on the
-machine that draws. `high` keeps textures sharp at shallow angles and gives shadows finer edges.
+machine that draws. `high` keeps textures sharp at shallow angles, and makes shadows finer and softer with distance.
 
 ### Reports
 

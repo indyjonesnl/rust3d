@@ -50,3 +50,6 @@ larger. `RendererBuilder::samples` is now `Quality::samples`. The default draws 
 
 Then: light maps. `StandardMaterial::light_map`, `BufferGeometry::light_uvs`, and `baked` for lights that are in them;
 all of it in JSON too. New scene: `room`. New example: `still_life`. Structs for lights have a new field, so make lights with `new`.
+
+Then: soft shadows. With `Quality::shadow_samples`, which `Quality::HIGH` sets, shadows get blurrier with distance.
+`DirectionalLight::angular_size`, also in JSON, says how wide the light is. The default draws what it did.

@@ -164,6 +164,7 @@ fn run(command: Command) -> Result<(bool, Value), Box<dyn Error>> {
                         "samples": used.samples,
                         "anisotropy": used.anisotropy,
                         "shadow_size": used.shadow_size,
+                        "shadow_samples": used.shadow_samples,
                     },
                     "warnings": warnings,
                 }),

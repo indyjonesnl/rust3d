@@ -979,3 +979,67 @@ fn shadows_stay_in_place_at_any_quality() {
         assert_eq!(image.pixel(2, SIZE * 3 / 8), lit);
     }
 }
+
+/// Decodes a grey pixel.
+fn grey(pixel: [u8; 4]) -> f32 {
+    let value = f32::from(pixel[0]) / 255.0;
+    if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+}
+
+#[test]
+fn soft_shadows_spread_with_distance() {
+    let lit = render(&wall_with_light(false));
+    // The light comes at 45 degrees, so the shadow of an edge at x = distance - 0.5 and
+    // `distance` in front of the wall is around x = -0.5.
+    for distance in [1.0, 0.1] {
+        let mut scene = wall_with_light(true);
+        let caster = Mesh::new(PlaneGeometry::new(2.0, 6.0), BasicMaterial::new());
+        scene.add(caster.at(distance + 0.5, 0.0, distance));
+        for object in scene.traverse().map(|visit| visit.id).collect::<Vec<_>>() {
+            if let ObjectKind::Light(Light::Directional(light)) = &mut scene[object].kind {
+                light.angular_size = 2.0 * 0.1_f32.atan().to_degrees();
+            }
+        }
+        let mut renderer = Renderer::builder(SIZE, SIZE).quality(Quality::HIGH).build().unwrap();
+        let image = renderer.render_image(&scene, &camera()).unwrap();
+        // Light travels sqrt(2) * distance from the edge to the wall and spreads by a tenth
+        // of that. The wall is at 45 degrees to it, which makes that sqrt(2) times wider.
+        let spread = 0.2 * distance;
+        for x in 0..SIZE / 2 - 4 {
+            let from_edge = ((x as f32 + 0.5) / 32.0 - 1.0) + 0.5;
+            // From here on, the caster hides the wall.
+            if from_edge > distance - 0.03 {
+                break;
+            }
+            // The part of a disc on one side of a line.
+            let t = (-from_edge / spread).clamp(-1.0, 1.0);
+            let visible = 0.5 + (t * (1.0 - t * t).sqrt() + t.asin()) / PI;
+            // Pixels differ a little on purpose, but not on average.
+            let rows = SIZE as f32;
+            let actual = (0..SIZE).map(|y| grey(image.pixel(x, y).unwrap())).sum::<f32>() / rows;
+            let (dark, light) = (0.5 / PI, grey(lit.pixel(x, SIZE / 2).unwrap()));
+            let expected = dark + (light - dark) * visible;
+            // A pixel is wider than half of the narrow shadow's edge.
+            let tolerance = if from_edge.abs() < 0.04 && distance < 1.0 { 0.15 } else { 0.01 };
+            assert!(
+                (actual - expected).abs() < tolerance,
+                "{actual} instead of {expected} at column {x}, distance {distance}"
+            );
+        }
+    }
+}
+
+#[test]
+fn wide_lights_do_not_make_surfaces_shadow_themselves() {
+    for angle in [0.0, 30.0, 60.0, 80.0, 85.0] {
+        let lit = |cast_shadow| {
+            let mut scene = Scene::new();
+            scene.add(Mesh::new(PlaneGeometry::new(2.0, 2.0), StandardMaterial::new()));
+            let light = DirectionalLight::new(0xffffff, 3.0).cast_shadow(cast_shadow);
+            scene.add(light.angular_size(20.0).rotated(angle, angle / 2.0, 0.0));
+            let renderer = Renderer::builder(SIZE, SIZE).quality(Quality::HIGH).build();
+            renderer.unwrap().render_image(&scene, &camera()).unwrap()
+        };
+        assert_eq!(lit(true), lit(false), "at {angle} degrees");
+    }
+}

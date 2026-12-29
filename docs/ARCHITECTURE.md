@@ -64,7 +64,7 @@ sRGB and stored linear. Light intensities have three.js's meaning.
    new combinations of topology, blending, culling and winding.
 3. **Shadows**, if a light casts them: draw the distance from the light to opaque meshes into a
    shadow map, whose size `Quality` sets, fitted to their bounds. Meshes with an alpha cutoff also look at their colour map there. There is nothing else to configure, unlike in three.js. Lookups are moved a
-   little along the surface normal, and depths are biased by slope, so that surfaces do not shadow themselves.
+   little along the surface normal, and depths are biased by slope, so that surfaces do not shadow themselves. Soft shadows are a variant of the pipeline ([ADR 17](decisions/0017-soft-shadows.md)).
 4. **Draw** in one render pass with 4x multisampling and a depth buffer. There is one
    shader for all materials; without a texture it samples a white pixel. Materials with more than a colour map use a
    variant of the pipeline that also samples the other maps, so simple ones do not pay for them. Those with a light map have their own entry points and one more vertex buffer ([ADR 16](decisions/0016-light-maps.md)). Normal maps need no

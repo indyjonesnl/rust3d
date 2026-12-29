@@ -1,8 +1,8 @@
 //! How light travels through the room, worked out on the CPU once.
 //!
-//! rust3d draws hard-edged shadows from one light and nothing that bounces, so this
-//! follows light the slow way and keeps the result in textures. Games do the same
-//! and call them light maps.
+//! rust3d draws the shadow of one light and nothing that bounces, so this follows light
+//! the slow way and keeps the result in textures. Games do the same and call them light
+//! maps.
 
 use std::{
     f32::consts::{PI, TAU},
@@ -21,7 +21,7 @@ pub const SUN: Vec3 = Vec3::new(-1.0, 0.36, 0.70);
 /// Sunlight on a surface that faces it.
 pub const SUNLIGHT: Vec3 = Vec3::new(13.0, 9.6, 6.2);
 /// How blurry shadows become with distance: half the sun's width, a bit exaggerated.
-const SUN_RADIUS: f32 = 0.0075;
+pub const SUN_RADIUS: f32 = 0.0075;
 
 // The room: a box with a window in the wall at the left.
 pub const ROOM_MIN: Vec3 = Vec3::new(-1.6, -0.8, -0.44);

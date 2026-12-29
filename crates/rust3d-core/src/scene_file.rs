@@ -408,6 +408,8 @@ pub enum LightSpec {
         intensity: f32,
         #[serde(default)]
         cast_shadow: bool,
+        #[serde(default = "defaults::sun_size")]
+        angular_size: f32,
         #[serde(default)]
         baked: bool,
     },
@@ -424,6 +426,9 @@ pub enum LightSpec {
 mod defaults {
     use crate::Color;
 
+    pub fn sun_size() -> f32 {
+        crate::light::SUN_SIZE
+    }
     pub fn fov() -> f32 {
         50.0
     }
@@ -664,6 +669,15 @@ impl Checker<'_> {
             | LightSpec::Directional { intensity, .. }
             | LightSpec::Point { intensity, .. }) = *light;
             self.not_negative(&format!("{path}.light"), "intensity", intensity);
+            if let LightSpec::Directional { angular_size, .. } = *light {
+                self.require(
+                    (0.0..=90.0).contains(&angular_size),
+                    &format!("{path}.light"),
+                    "angular_size",
+                    "from 0 to 90 degrees",
+                    angular_size,
+                );
+            }
         }
         if let Some(model) = &object.model {
             self.require(
@@ -1150,8 +1164,8 @@ impl LightSpec {
     fn build(&self) -> Light {
         match *self {
             Self::Ambient { color, intensity } => AmbientLight { color, intensity }.into(),
-            Self::Directional { color, intensity, cast_shadow, baked } => {
-                DirectionalLight { color, intensity, cast_shadow, baked }.into()
+            Self::Directional { color, intensity, cast_shadow, angular_size, baked } => {
+                DirectionalLight { color, intensity, cast_shadow, angular_size, baked }.into()
             }
             Self::Point { color, intensity, baked } => {
                 PointLight { color, intensity, baked }.into()
@@ -1425,6 +1439,28 @@ mod tests {
         assert!(matches!(&mesh.material, Material::Standard(m) if m.light_map_intensity == 9.0));
         assert!(scene[*point].light().unwrap().is_baked());
         assert!(!scene[*sun].light().unwrap().is_baked());
+    }
+
+    #[test]
+    fn lights_have_a_size() {
+        let size = |size: &str| {
+            with_objects(&format!(
+                r#"[{{"light": {{"type": "directional", "intensity": 1{size}}}}}]"#
+            ))
+        };
+        let read = |file: SceneFile| {
+            let (scene, _) = file.build().unwrap();
+            let Some(Light::Directional(light)) = scene[scene.roots()[0]].light().copied() else {
+                panic!("not a directional light")
+            };
+            light.angular_size
+        };
+        assert_eq!(read(size("")), 0.53);
+        assert_eq!(read(size(r#", "angular_size": 12"#)), 12.0);
+        for wrong in ["-1", "91"] {
+            let problems = size(&format!(r#", "angular_size": {wrong}"#)).problems();
+            assert_eq!(problems[0].path, "objects[0].light.angular_size");
+        }
     }
 
     #[test]

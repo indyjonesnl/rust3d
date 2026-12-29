@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: 2026-12-27. Milestone 0.1 of the [roadmap](ROADMAP.md) is complete, 0.2 is in
+Last updated: 2026-12-29. Milestone 0.1 of the [roadmap](ROADMAP.md) is complete, 0.2 is in
 progress. Public on GitHub; no crates published.
 
 ## Implemented
@@ -13,12 +13,12 @@ progress. Public on GitHub; no crates published.
 - **glTF**: hierarchy, meshes, materials, lights; from Rust, in JSON scenes, and directly in every command. Limits are in
   [scene-format.md](scene-format.md#models)
 - **Lights**: ambient, directional, point; at most 16 directional and point lights together
-- **Shadows**: from one directional light, fitted to the scene
+- **Shadows**: from one directional light, fitted to the scene; with `Quality::HIGH` softer with distance, as wide as the light
 - **Environments**: reflections and soft light from a studio, a sky, or a function; prepared on the CPU, so all drivers
   show the same
 - **Tone mapping**: none, or Khronos' PBR Neutral
 - **Light maps**: light worked out beforehand, with its own texture coordinates, for soft shadows and bounced light at hardly any cost
-- **Quality**: `Quality::FAST`, `STANDARD` and `HIGH`, or your own mix: samples, sharpness of textures at an angle, size of the shadow map
+- **Quality**: `Quality::FAST`, `STANDARD` and `HIGH`, or your own mix: samples, sharpness of textures at an angle, size of the shadow map, soft shadows
 - **Rendering**: offscreen and in windows, 4x multisampling, choice of driver, PNG, image comparison
 - **For agents**: JSON scenes, validation, reports, the `rust3d` command
 - **Snapshots**: `rust3d::snapshot` gives Rust programs what `render` and `inspect` give scene files; see [agents.md](agents.md)
@@ -40,6 +40,7 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 | Animation | Curves against polynomials and hand-computed positions. Khronos' InterpolationTest, BoxAnimated and CesiumMilkTruck looked at by eye at several times |
 | Skeletons | Rays against a picture of 150 bent tubes, light and shadow of a bent one; Khronos' Fox, CesiumMan and BrainStem looked at by eye at several times |
 | Many objects | 256 squares with their own colours, some out of view; a shadow from out of view; the asteroids before and after: 11 of 921,600 pixels differ |
+| Soft shadows | The width and shape of an edge at two distances against geometry; surfaces up to 85 degrees from a wide light do not shadow themselves; `table`, `castle` and `still_life` looked at by eye. The shader translates to WebGL 2's language, but has not run in a browser |
 | Light maps and quality | Hand-computed colours; on an M1 Pro, all nine older scenes are bit for bit the same as before. The shader translates to WebGL 2's language, but has not run in a browser since |
 | Pictures looked at by eye | All scenes in `examples/scenes`; `lighting`, `procedural_geometry`, `headless`, `still_life` |
 | glTF | 35 of Khronos' sample models, looked at by eye; all of their test cards pass for what is supported. They are not in this repository. 60,000 randomly damaged ones, some animated or with a skeleton, caused no panic |
@@ -51,10 +52,11 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 | That CI notices mistakes | Mirroring shadow lookups in the shader made `scripts/ci.sh` fail on all five scenes |
 | Minimum Rust version | `cargo +1.98 check` |
 
-**Not tested**: Windows, windows on macOS beyond one that opened and stayed open, browsers other than Chrome and Firefox, Linux on aarch64, resizing a window by hand.
+**Not tested**: Windows, windows on macOS beyond opening and drawing a few frames, browsers other than Chrome and Firefox, Linux on aarch64, resizing a window by hand.
 
 ## Known issues
 
+- Soft shadows of thin objects under very wide lights show grain, and highlights ignore how wide a light is.
 - Bright areas clip to white unless a scene sets `tone_mapping`, and metals look dark unless it has an `environment`.
 - Environments cannot be loaded from files yet, are not visible as a background, and reflect no objects.
 - Preparing a new environment takes a moment, so do not make one for every frame. Changing `intensity` is free.
@@ -88,7 +90,7 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 
 ## Next tasks
 
-Towards pictures that look real, each as a choice in `Quality`: soft shadows; drawing in HDR, then bloom and a film look; darkening where
+Towards pictures that look real, each as a choice in `Quality`: drawing in HDR, then bloom and a film look; darkening where
 objects touch; depth of field; reflections of nearby objects. `still_life` shows what they should replace.
 
 1. **Vertex colours, spotlights and morph targets**, the most common things that glTF import still leaves out.

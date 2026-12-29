@@ -7,6 +7,8 @@ const MAX_INSTANCES = 64u;
 
 // Whether there are textures other than of colour. Skipping those saves time.
 override DETAILED = false;
+// How often to look for a soft shadow, or 0 for shadows with the same edge everywhere.
+override SHADOW_SAMPLES = 0u;
 
 struct Light {
     // xyz: towards the light (w = 0) or its position (w = 1).
@@ -21,7 +23,8 @@ struct Frame {
     eye: vec4f,
     ambient: vec4f,
     // x: number of lights, y: which of them casts shadows (or -1),
-    // z: how far to move along the normal before looking up a shadow.
+    // z: how far to move along the normal before looking up a shadow,
+    // w: how far soft shadows spread, in widths of the shadow map for all of its depth.
     counts: vec4f,
     // To the shadow map's clip space.
     shadow_from_world: mat4x4f,
@@ -67,6 +70,8 @@ struct Object {
 // What mirrors show, in levels of increasing roughness.
 @group(2) @binding(2) var reflections: texture_cube<f32>;
 @group(2) @binding(3) var reflection_sampler: sampler;
+// The same as `shadow_map`, to read distances from.
+@group(2) @binding(4) var shadow_distances: texture_2d<f32>;
 
 // In the order of MapSlot::ALL. White if there is no texture.
 @group(3) @binding(0) var color_map: texture_2d<f32>;
@@ -310,6 +315,72 @@ fn shadow(world: vec3f, n: vec3f) -> f32 {
     return light / 9.0;
 }
 
+// As `shadow`, but blurrier the farther away the caster is (Fernando, 2005). Looks around
+// for casters first, then averages as wide as the light would spread over their distance.
+// `n` is the normal without bumps.
+fn soft_shadow(world: vec3f, n: vec3f, pixel: vec2f) -> f32 {
+    let p = frame.shadow_from_world * vec4f(world + n * frame.counts.z, 1.0);
+    let size = vec2f(textureDimensions(shadow_map));
+    // As wide as `shadow` at least, to hide the texels.
+    let narrowest = 1.5 / size.x;
+    let widest = max(p.z * frame.counts.w, narrowest);
+    let uv = p.xy * vec2f(0.5, -0.5) + 0.5;
+    // Nothing is in front, or the map is out of reach.
+    if p.z <= 0.0 || any(abs(uv - 0.5) > vec2f(0.5 + widest)) {
+        return 1.0;
+    }
+
+    // How the distance to the light changes along the surface, or slopes would shadow
+    // themselves. The rows of the matrix are the map's axes.
+    let axes = transpose(mat3x3f(
+        frame.shadow_from_world[0].xyz,
+        frame.shadow_from_world[1].xyz,
+        frame.shadow_from_world[2].xyz,
+    ));
+    let along = vec2f(dot(axes[0], n), dot(axes[1], n)) / vec2f(dot(axes[0], axes[0]), dot(axes[1], axes[1]));
+    let depth_scale = length(axes[2]);
+    let facing = min(dot(axes[2], n) / depth_scale, -0.05);
+    let slope = -along * depth_scale / facing * vec2f(2.0, -2.0);
+
+    // Spreads samples evenly over a disc, turned differently for each pixel: grain is
+    // less visible than steps (Jimenez, 2014).
+    let turn = 2.0 * PI * fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715))));
+    let start = vec2f(cos(turn), sin(turn));
+    // The golden angle.
+    let golden = mat2x2f(-0.7373688, 0.6754903, -0.6754903, -0.7373688);
+    let count = f32(SHADOW_SAMPLES);
+
+    var direction = start;
+    var distances = 0.0;
+    var casters = 0.0;
+    for (var i = 0u; i < SHADOW_SAMPLES; i++) {
+        let offset = direction * sqrt((f32(i) + 0.5) / count) * widest;
+        direction = golden * direction;
+        // The outermost texels are empty.
+        let texel = clamp((uv + offset) * size, vec2f(0.0), size - 1.0);
+        let depth = textureLoad(shadow_distances, vec2i(texel), 0).r;
+        let distance = p.z + dot(slope, offset) - depth;
+        if depth < 1.0 && distance > 0.0 {
+            distances += distance;
+            casters += 1.0;
+        }
+    }
+    if casters == 0.0 {
+        return 1.0;
+    }
+
+    let radius = max(distances / casters * frame.counts.w, narrowest);
+    direction = start;
+    var light = 0.0;
+    for (var i = 0u; i < SHADOW_SAMPLES; i++) {
+        let offset = direction * sqrt((f32(i) + 0.5) / count) * radius;
+        direction = golden * direction;
+        let depth = saturate(p.z + dot(slope, offset));
+        light += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + offset, depth);
+    }
+    return light / count;
+}
+
 fn direct_light(n: vec3f, v: vec3f, l: vec3f, albedo: vec3f, f0: vec3f, alpha: f32) -> vec3f {
     let n_l = saturate(dot(n, l));
     let n_v = saturate(dot(n, v));
@@ -447,7 +518,12 @@ fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f) -> vec4f 
         let l = to_light / sqrt(max(distance_squared, 1e-12));
         var visible = 1.0;
         if i32(i) == i32(frame.counts.y) {
-            visible = shadow(in.world, n);
+            if SHADOW_SAMPLES == 0u {
+                visible = shadow(in.world, n);
+            } else if dot(n, l) > 0.0 {
+                let smooth_n = normalize(in.normal);
+                visible = soft_shadow(in.world, select(-smooth_n, smooth_n, front), in.clip.xy);
+            }
         }
         let matte = select(albedo, shine, light.color.w > 0.5);
         radiance += light.color.rgb * falloff * visible * direct_light(n, v, l, matte, f0, highlight * highlight);

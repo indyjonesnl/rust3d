@@ -36,6 +36,8 @@ pub struct DirectionalLight {
     pub intensity: f32,
     /// Whether opaque meshes block this light. One light per scene can do this.
     pub cast_shadow: bool,
+    /// How wide the light looks from the scene, in degrees. See [`Self::angular_size`].
+    pub angular_size: f32,
     /// Whether light maps contain this light already. See [`Self::baked`].
     pub baked: bool,
 }
@@ -50,6 +52,9 @@ pub struct PointLight {
     /// Whether light maps contain this light already. See [`Self::baked`].
     pub baked: bool,
 }
+
+/// How wide the sun looks from the earth, in degrees.
+pub(crate) const SUN_SIZE: f32 = 0.53;
 
 macro_rules! light {
     ($type:ident, $variant:ident $(, $field:ident: $default:expr)*) => {
@@ -69,7 +74,7 @@ macro_rules! light {
 }
 
 light!(AmbientLight, Ambient);
-light!(DirectionalLight, Directional, cast_shadow: false, baked: false);
+light!(DirectionalLight, Directional, cast_shadow: false, angular_size: SUN_SIZE, baked: false);
 light!(PointLight, Point, baked: false);
 
 macro_rules! baked {
@@ -99,6 +104,18 @@ impl DirectionalLight {
     #[must_use]
     pub fn cast_shadow(mut self, cast_shadow: bool) -> Self {
         self.cast_shadow = cast_shadow;
+        self
+    }
+
+    /// Sets how wide the light looks from the scene, in degrees: from 0 to 90. The default
+    /// is that of the sun, 0.53. Shadows get blurrier with distance from what casts them,
+    /// and more so if the light is wider: use 5 to 20 for a lamp with a shade or a window.
+    ///
+    /// Only renderers that draw soft shadows look at this. With `rust3d-render`, set
+    /// `Quality::shadow_samples`, or use `Quality::HIGH`.
+    #[must_use]
+    pub fn angular_size(mut self, degrees: f32) -> Self {
+        self.angular_size = degrees;
         self
     }
 }

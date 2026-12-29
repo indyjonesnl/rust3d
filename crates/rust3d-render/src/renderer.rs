@@ -160,8 +160,7 @@ impl RendererBuilder {
         };
 
         let textures = Textures::new(&device, &queue, quality.anisotropy);
-        let pipelines =
-            Pipelines::new(&device, &textures.layout, output.view_format(), quality.samples);
+        let pipelines = Pipelines::new(&device, &textures.layout, output.view_format(), quality);
         let frame_uniforms =
             Uniforms::new(&device, &pipelines.frame_layout, FRAME_FLOATS, FRAME_FLOATS);
         let joints = joint_texture(&device, 1);
@@ -735,6 +734,7 @@ impl Surroundings {
             wgpu::BindingResource::Sampler(&shadow_sampler),
             wgpu::BindingResource::TextureView(reflections),
             wgpu::BindingResource::Sampler(&reflection_sampler),
+            wgpu::BindingResource::TextureView(shadow_map),
         ];
         let entries: Vec<_> = (0..)
             .zip(resources)
@@ -810,9 +810,18 @@ fn joint_texture(device: &wgpu::Device, rows: u32) -> wgpu::Texture {
     })
 }
 
-/// Fits the shadow map around everything that casts shadows. Returns the matrix
-/// to its clip space and the size in the world of one of its `texels`.
-fn fit_shadow(towards_light: Vec3, casters: &[Aabb], texels: u32) -> Option<(Mat4, f32)> {
+/// How a shadow map lies in the world.
+struct ShadowFit {
+    /// To its clip space.
+    clip_from_world: Mat4,
+    /// Its width.
+    extent: f32,
+    /// From its nearest to its farthest distance.
+    depth: f32,
+}
+
+/// Fits the shadow map around everything that casts shadows.
+fn fit_shadow(towards_light: Vec3, casters: &[Aabb]) -> Option<ShadowFit> {
     let forward = -towards_light.try_normalize()?;
     let (right, up) = forward.any_orthonormal_pair();
     let axes = Mat4::from_cols(right.extend(0.0), up.extend(0.0), forward.extend(0.0), Vec4::W);
@@ -829,7 +838,8 @@ fn fit_shadow(towards_light: Vec3, casters: &[Aabb], texels: u32) -> Option<(Mat
     let centre = (bounds.min + bounds.max) * 0.5;
     let offset = Vec3::new(0.0, 0.0, 0.5) - centre * scale;
     let clip_from_light = Mat4::from_translation(offset) * Mat4::from_scale(scale);
-    Some((clip_from_light * light_from_world, extent / texels as f32))
+    let clip_from_world = clip_from_light * light_from_world;
+    Some(ShadowFit { clip_from_world, extent, depth: size.z })
 }
 
 /// A uniform buffer bound at a dynamic offset.
@@ -1041,7 +1051,7 @@ struct Pipelines {
     shadows: HashMap<ShadowKey, wgpu::RenderPipeline>,
     layout: wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
-    samples: u32,
+    quality: Quality,
     cache: HashMap<PipelineKey, wgpu::RenderPipeline>,
 }
 
@@ -1050,7 +1060,7 @@ impl Pipelines {
         device: &wgpu::Device,
         texture_layout: &wgpu::BindGroupLayout,
         format: wgpu::TextureFormat,
-        samples: u32,
+        quality: Quality,
     ) -> Self {
         let bind_group_layout = |floats: usize, texture: Option<wgpu::BindGroupLayoutEntry>| {
             let mut entries = vec![wgpu::BindGroupLayoutEntry {
@@ -1117,6 +1127,18 @@ impl Pipelines {
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                         count: None,
                     },
+                    // The shadow map again. In WebGL, a texture that is compared with
+                    // cannot also be read.
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 4,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
                 ],
             });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1149,7 +1171,7 @@ impl Pipelines {
             shadows: HashMap::new(),
             layout,
             format,
-            samples,
+            quality,
             cache: HashMap::new(),
         }
     }
@@ -1161,7 +1183,7 @@ impl Pipelines {
     }
 
     fn prepare(&mut self, device: &wgpu::Device, key: PipelineKey) {
-        let Self { shader, layout, format, samples, cache, .. } = self;
+        let Self { shader, layout, format, quality, cache, .. } = self;
         cache.entry(key).or_insert_with(|| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("rust3d mesh"),
@@ -1199,7 +1221,10 @@ impl Pipelines {
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
-                multisample: wgpu::MultisampleState { count: *samples, ..Default::default() },
+                multisample: wgpu::MultisampleState {
+                    count: quality.samples,
+                    ..Default::default()
+                },
                 fragment: Some(wgpu::FragmentState {
                     module: shader,
                     entry_point: Some(if key.light_map {
@@ -1208,7 +1233,10 @@ impl Pipelines {
                         "fragment"
                     }),
                     compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &[("DETAILED", f64::from(u8::from(key.detailed)))],
+                        constants: &[
+                            ("DETAILED", f64::from(u8::from(key.detailed))),
+                            ("SHADOW_SAMPLES", f64::from(quality.shadow_samples)),
+                        ],
                         ..Default::default()
                     },
                     targets: &[Some(wgpu::ColorTargetState {
@@ -1337,8 +1365,8 @@ impl<'a> FrameData<'a> {
         let mut groups: HashMap<Group, usize> = HashMap::new();
         let mut joints: Vec<f32> = Vec::new();
         let mut items = Vec::new();
-        // Index of, and direction towards, lights that cast shadows.
-        let mut shadow_lights: Vec<(usize, Vec3)> = Vec::new();
+        // Index of, direction towards, and angular size of lights that cast shadows.
+        let mut shadow_lights: Vec<(usize, Vec3, f32)> = Vec::new();
         let mut casters = Vec::new();
         for visit in scene.traverse().filter(|visit| visit.visible) {
             if !visit.world.is_finite() {
@@ -1357,8 +1385,10 @@ impl<'a> FrameData<'a> {
                         // The light travels along -Z, so +Z leads back to it.
                         _ => visit.world.transform_vector3(Vec3::Z).normalize_or_zero().extend(0.0),
                     };
-                    if matches!(light, Light::Directional(l) if l.cast_shadow) {
-                        shadow_lights.push((lights.len(), position.truncate()));
+                    if let Light::Directional(l) = light
+                        && l.cast_shadow
+                    {
+                        shadow_lights.push((lights.len(), position.truncate(), l.angular_size));
                     }
                     let mut packed = [0.0; 8];
                     packed[..4].copy_from_slice(&position.to_array());
@@ -1441,8 +1471,8 @@ impl<'a> FrameData<'a> {
         if shadow_lights.len() > 1 {
             return Err(RenderError::TooManyShadows { count: shadow_lights.len() });
         }
-        let shadow = shadow_lights.first().and_then(|&(light, towards)| {
-            Some((light, fit_shadow(towards, &casters, shadow_size)?))
+        let shadow = shadow_lights.first().and_then(|&(light, towards, angular_size)| {
+            Some((light, fit_shadow(towards, &casters)?, angular_size))
         });
         items.retain(|i| i.visible || (shadow.is_some() && i.pipeline.casts_shadow()));
         // Opaque meshes by group, then transparent ones from back to front.
@@ -1479,9 +1509,16 @@ impl<'a> FrameData<'a> {
         uniforms.extend(clip_from_world.to_cols_array());
         uniforms.extend(eye.to_array());
         uniforms.extend(ambient.extend(0.0).to_array());
-        let (shadow_light, (shadow_from_world, texel)) =
-            shadow.map_or((-1.0, (Mat4::IDENTITY, 0.0)), |(light, fit)| (light as f32, fit));
-        uniforms.extend([lights.len() as f32, shadow_light, texel * 2.0, 0.0]);
+        let (mut shadow_counts, mut shadow_from_world) = ([-1.0, 0.0, 0.0], Mat4::IDENTITY);
+        if let Some((light, fit, angular_size)) = &shadow {
+            let texel = fit.extent / shadow_size as f32;
+            // How far a shadow's edge spreads for each unit between it and its caster.
+            let spread = (angular_size.clamp(0.0, 90.0).to_radians() / 2.0).tan();
+            shadow_counts = [*light as f32, texel * 2.0, spread * fit.depth / fit.extent];
+            shadow_from_world = fit.clip_from_world;
+        }
+        uniforms.push(lights.len() as f32);
+        uniforms.extend(shadow_counts);
         uniforms.extend(shadow_from_world.to_cols_array());
         let compress = f32::from(u8::from(scene.tone_mapping == ToneMapping::Neutral));
         debug_assert_eq!(uniforms.len(), Self::ENVIRONMENT);
