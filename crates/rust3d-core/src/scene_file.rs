@@ -262,6 +262,9 @@ pub struct MeshSpec {
     /// The surface; matte white if omitted.
     #[serde(default)]
     pub material: MaterialSpec,
+    /// Whether it blocks light. See [`Mesh::cast_shadow`].
+    #[serde(default = "defaults::yes")]
+    pub cast_shadow: bool,
 }
 
 /// A shape.
@@ -432,6 +435,10 @@ pub enum LightSpec {
         color: Color,
         intensity: f32,
         #[serde(default)]
+        cast_shadow: bool,
+        #[serde(default = "defaults::bulb_radius")]
+        radius: f32,
+        #[serde(default)]
         baked: bool,
     },
 }
@@ -447,6 +454,9 @@ mod defaults {
     }
     pub fn sun_size() -> f32 {
         crate::light::SUN_SIZE
+    }
+    pub fn bulb_radius() -> f32 {
+        crate::light::BULB_RADIUS
     }
     pub fn fov() -> f32 {
         50.0
@@ -699,6 +709,9 @@ impl Checker<'_> {
                     "from 0 to 90 degrees",
                     angular_size,
                 );
+            }
+            if let LightSpec::Point { radius, .. } = *light {
+                self.not_negative(&format!("{path}.light"), "radius", radius);
             }
         }
         if let Some(model) = &object.model {
@@ -1041,7 +1054,8 @@ impl ObjectSpec {
                         geometry
                     }
                 };
-                ObjectKind::Mesh(Mesh::new(geometry, mesh.material.build(files)))
+                let built = Mesh::new(geometry, mesh.material.build(files));
+                ObjectKind::Mesh(built.cast_shadow(mesh.cast_shadow))
             }
             (None, Some(light)) => ObjectKind::Light(light.build()),
             (None, None) => ObjectKind::Group,
@@ -1211,8 +1225,8 @@ impl LightSpec {
             Self::Directional { color, intensity, cast_shadow, angular_size, baked } => {
                 DirectionalLight { color, intensity, cast_shadow, angular_size, baked }.into()
             }
-            Self::Point { color, intensity, baked } => {
-                PointLight { color, intensity, baked }.into()
+            Self::Point { color, intensity, cast_shadow, radius, baked } => {
+                PointLight { color, intensity, cast_shadow, radius, baked }.into()
             }
         }
     }
@@ -1546,6 +1560,27 @@ mod tests {
             let problems = size(&format!(r#", "angular_size": {wrong}"#)).problems();
             assert_eq!(problems[0].path, "objects[0].light.angular_size");
         }
+    }
+
+    #[test]
+    fn lamps_and_what_blocks_them_are_read() {
+        let lamp = r#""light": {"type": "point", "intensity": 1"#;
+        let file = with_objects(&format!(
+            r#"[{{{lamp}, "cast_shadow": true, "radius": 0.2}}}}, {{{lamp}}}}},
+                {{"mesh": {{"geometry": {{"type": "box", "size": [1, 1, 1]}}, "cast_shadow": false}}}},
+                {{"mesh": {{"geometry": {{"type": "box", "size": [1, 1, 1]}}}}}}]"#
+        ));
+        let (scene, _) = file.build().unwrap();
+        let [first, second, glass, wall] = scene.roots() else { panic!("not four") };
+        let read = |id| match scene[id].light() {
+            Some(Light::Point(light)) => (light.cast_shadow, light.radius),
+            _ => panic!("not a lamp"),
+        };
+        assert_eq!((read(*first), read(*second)), ((true, 0.2), (false, 0.05)));
+        assert!(!scene[*glass].mesh().unwrap().cast_shadow);
+        assert!(scene[*wall].mesh().unwrap().cast_shadow);
+        let problems = with_objects(&format!(r#"[{{{lamp}, "radius": -1}}}}]"#)).problems();
+        assert_eq!(problems[0].path, "objects[0].light.radius");
     }
 
     #[test]

@@ -66,11 +66,23 @@ pub enum RenderError {
         /// Most supported.
         max: usize,
     },
-    /// More shadow-casting lights than supported.
-    #[error("{count} lights cast shadows, but only one can: turn off `cast_shadow` on the others")]
+    /// More shadow-casting directional lights than supported.
+    #[error(
+        "{count} directional lights cast shadows, but only one can: turn off `cast_shadow` on the others"
+    )]
     TooManyShadows {
         /// Lights that cast shadows.
         count: usize,
+    },
+    /// More shadow-casting point lights than supported.
+    #[error(
+        "{count} point lights cast shadows, but at most {max} can: turn off `cast_shadow` on the others"
+    )]
+    TooManyLampShadows {
+        /// Point lights that cast shadows.
+        count: usize,
+        /// The limit.
+        max: usize,
     },
     /// A texture is larger than the adapter supports.
     #[error("object {name:?} has a {width}x{height} texture, but each side can be at most {max}")]

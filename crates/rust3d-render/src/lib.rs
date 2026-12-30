@@ -18,6 +18,6 @@ pub use adapter::list_adapters;
 pub use adapter::{AdapterInfo, AdapterPreference};
 pub use error::RenderError;
 pub use quality::{ParseQualityError, Quality};
-pub use renderer::{MAX_LIGHTS, Renderer, RendererBuilder};
+pub use renderer::{MAX_LAMP_SHADOWS, MAX_LIGHTS, Renderer, RendererBuilder};
 pub use rust3d_assets::{Image, ImageDiff, ImageError};
 pub use wgpu;

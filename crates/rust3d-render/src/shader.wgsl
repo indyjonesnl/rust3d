@@ -3,6 +3,7 @@
 
 const PI = 3.14159265358979;
 const MAX_LIGHTS = 16u;
+const MAX_LAMP_SHADOWS = 4u;
 const MAX_INSTANCES = 64u;
 
 // Whether there are textures other than of colour. Skipping those saves time.
@@ -14,13 +15,16 @@ override RELIEF = false;
 override RELIEF_SAMPLES = 0u;
 // Whether `openness` has been worked out.
 override OCCLUSION = false;
+// Whether point lights cast shadows.
+override LAMP_SHADOWS = false;
 // Whether to draw what the camera sees instead of the shadow map.
 override SEEN = false;
 
 struct Light {
     // xyz: towards the light (w = 0) or its position (w = 1).
     position: vec4f,
-    // rgb, 1 if light maps contain its light on matte surfaces.
+    // rgb, and two things in one number: 1 if light maps contain its light on matte surfaces,
+    // plus twice the row of its shadows in `lamp_shadows`, from 1, if it has any.
     color: vec4f,
 }
 
@@ -44,6 +48,9 @@ struct Frame {
     lights: array<Light, MAX_LIGHTS>,
     // Turns depth into distance; see `distance_of`.
     distance: vec4f,
+    // For each row of `lamp_shadows`: between which distances from the light it sees things,
+    // and the radius of the light.
+    lamps: array<vec4f, MAX_LAMP_SHADOWS>,
 }
 
 struct Object {
@@ -87,6 +94,10 @@ struct Object {
 // How much light from all around reaches each pixel, and the depth of what is there.
 @group(2) @binding(5) var openness: texture_2d<f32>;
 @group(2) @binding(6) var depths: texture_2d<f32>;
+// The shadow maps of point lights: a row for each, with six squares for the directions
+// x, -x, y, -y, z and -z. The second is the same, to read distances from.
+@group(2) @binding(7) var lamp_shadows: texture_depth_2d;
+@group(2) @binding(8) var lamp_distances: texture_2d<f32>;
 
 // In the order of MapSlot::ALL. White if there is no texture.
 @group(3) @binding(0) var color_map: texture_2d<f32>;
@@ -455,6 +466,16 @@ fn shadow(world: vec3f, n: vec3f) -> f32 {
     return light / 9.0;
 }
 
+// Turning by the golden angle spreads samples evenly over a disc.
+const GOLDEN_TURN = mat2x2f(-0.7373688, 0.6754903, -0.6754903, -0.7373688);
+
+// Where that starts. Different for each pixel, because grain is less visible than steps
+// (Jimenez, 2014).
+fn first_direction(pixel: vec2f) -> vec2f {
+    let turn = 2.0 * PI * fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715))));
+    return vec2f(cos(turn), sin(turn));
+}
+
 // As `shadow`, but blurrier the farther away the caster is (Fernando, 2005). Looks around
 // for casters first, then averages as wide as the light would spread over their distance.
 // `n` is the normal without bumps.
@@ -482,12 +503,8 @@ fn soft_shadow(world: vec3f, n: vec3f, pixel: vec2f) -> f32 {
     let facing = min(dot(axes[2], n) / depth_scale, -0.05);
     let slope = -along * depth_scale / facing * vec2f(2.0, -2.0);
 
-    // Spreads samples evenly over a disc, turned differently for each pixel: grain is
-    // less visible than steps (Jimenez, 2014).
-    let turn = 2.0 * PI * fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715))));
-    let start = vec2f(cos(turn), sin(turn));
-    // The golden angle.
-    let golden = mat2x2f(-0.7373688, 0.6754903, -0.6754903, -0.7373688);
+    let start = first_direction(pixel);
+    let golden = GOLDEN_TURN;
     let count = f32(SHADOW_SAMPLES);
 
     var direction = start;
@@ -517,6 +534,121 @@ fn soft_shadow(world: vec3f, n: vec3f, pixel: vec2f) -> f32 {
         direction = golden * direction;
         let depth = saturate(p.z + dot(slope, offset));
         light += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + offset, depth);
+    }
+    return light / count;
+}
+
+// Where in `lamp_shadows` to look for something at `v` from the light, and how far that is
+// along the nearest axis. Must match `fit_lamp` in the renderer.
+fn lamp_place(row: u32, v: vec3f) -> vec3f {
+    let size = vec2f(textureDimensions(lamp_shadows));
+    let side = size.x / 6.0;
+    let a = abs(v);
+    var along = v.z;
+    var across = v.xy;
+    var face = 4.0;
+    if a.x >= a.y && a.x >= a.z {
+        along = v.x;
+        across = v.yz;
+        face = 0.0;
+    } else if a.y >= a.z {
+        along = v.y;
+        across = v.zx;
+        face = 2.0;
+    }
+    if along < 0.0 {
+        face += 1.0;
+    }
+    let distance = max(abs(along), 1e-9);
+    // From -1 to 1 within the square, less its border.
+    let place = across / distance * (side - 4.0) / side;
+    let texel = (vec2f(face, f32(row)) + place * vec2f(0.5, -0.5) + 0.5) * side;
+    return vec3f(texel / size, distance);
+}
+
+// What the map has for a distance along an axis.
+fn lamp_depth(lamp: vec4f, distance: f32) -> f32 {
+    return saturate((1.0 - lamp.x / distance) * lamp.y / (lamp.y - lamp.x));
+}
+
+// How far along the way from the light to `v` the surface at `p` is, as a part of that way.
+// Without this, surfaces at a slant would shadow themselves. `above` is `dot(n, p)`.
+fn lamp_plane(n: vec3f, above: f32, v: vec3f) -> f32 {
+    return min(above / min(dot(n, v), -1e-9), 2.0);
+}
+
+fn lamp_light(row: u32, n: vec3f, above: f32, v: vec3f) -> f32 {
+    let place = lamp_place(row, v);
+    let depth = lamp_depth(frame.lamps[row], place.z * lamp_plane(n, above, v));
+    return textureSampleCompareLevel(lamp_shadows, shadow_sampler, place.xy, depth);
+}
+
+// The fraction of a point light that arrives. As `shadow` and `soft_shadow`, but samples
+// are directions from the light, so that they can be anywhere around it. `n` is the normal
+// without bumps.
+fn lamp_shadow(row: u32, lamp_at: vec3f, world: vec3f, n: vec3f, pixel: vec2f) -> f32 {
+    let lamp = frame.lamps[row];
+    let side = f32(textureDimensions(lamp_shadows).x) / 6.0;
+    var p = world - lamp_at;
+    // The size of a texel at this distance.
+    let texel = 2.0 * max(abs(p.x), max(abs(p.y), abs(p.z))) / (side - 4.0);
+    p += n * texel * 2.0;
+    let above = dot(n, p);
+    let distance = length(p);
+    if above >= 0.0 || distance <= lamp.x {
+        return 1.0;
+    }
+    let forward = p / distance;
+    let right = normalize(select(vec3f(-forward.y, forward.x, 0.0), vec3f(0.0, -forward.z, forward.y), abs(forward.x) < 0.6));
+    let up = cross(forward, right);
+
+    if SHADOW_SAMPLES == 0u {
+        var light = 0.0;
+        for (var y = -1; y <= 1; y++) {
+            for (var x = -1; x <= 1; x++) {
+                light += lamp_light(row, n, above, p + (right * f32(x) + up * f32(y)) * texel);
+            }
+        }
+        return light / 9.0;
+    }
+
+    let count = f32(SHADOW_SAMPLES);
+    let start = first_direction(pixel);
+    let narrowest = 1.5 * texel;
+    // How far the light spreads for something right in front of it, within reason.
+    let widest = clamp(lamp.z * (distance / lamp.x - 1.0), narrowest, 0.4 * distance);
+    var direction = start;
+    var parts = 0.0;
+    var casters = 0.0;
+    for (var i = 0u; i < SHADOW_SAMPLES; i++) {
+        // Denser near the middle, because little of the light spreads far: only what passes
+        // things right in front of it.
+        let part = (f32(i) + 0.5) / count;
+        let away = part * part * widest;
+        let v = p + (right * direction.x + up * direction.y) * away;
+        direction = GOLDEN_TURN * direction;
+        let place = lamp_place(row, v);
+        let depth = textureLoad(lamp_distances, vec2i(place.xy * vec2f(textureDimensions(lamp_distances))), 0).r;
+        // How far along the way from the light the caster is.
+        let found = lamp.x / (1.0 - depth * (lamp.y - lamp.x) / lamp.y) / place.z;
+        // Only what is between the surface and some of the light counts.
+        if depth < 1.0 && found < lamp_plane(n, above, v)
+            && away <= max(lamp.z * (1.0 / found - 1.0), narrowest) {
+            parts += found;
+            casters += 1.0;
+        }
+    }
+    if casters == 0.0 {
+        return 1.0;
+    }
+
+    let radius = clamp(lamp.z * (casters / parts - 1.0), narrowest, widest);
+    direction = start;
+    var light = 0.0;
+    for (var i = 0u; i < SHADOW_SAMPLES; i++) {
+        let offset = direction * sqrt((f32(i) + 0.5) / count) * radius;
+        direction = GOLDEN_TURN * direction;
+        light += lamp_light(row, n, above, p + right * offset.x + up * offset.y);
     }
     return light / count;
 }
@@ -646,7 +778,6 @@ fn fragment_light_map_with_light(
     return shade(rest, front, true, baked);
 }
 
-// `baked` is the light from a light map, if there is one.
 fn distance_of(depth: f32) -> f32 {
     let d = frame.distance;
     return -(d.x * depth + d.y) / (d.z * depth + d.w);
@@ -675,6 +806,7 @@ fn open_at(clip: vec4f) -> f32 {
     return open;
 }
 
+// `baked` is the light from a light map, if there is one.
 fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f) -> Shaded {
     instance = in.instance;
     let object = &objects[instance];
@@ -753,18 +885,29 @@ fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f) -> Shaded
         let falloff = select(1.0, 1.0 / max(distance_squared, 0.01), light.position.w > 0.5);
         let l = to_light / sqrt(max(distance_squared, 1e-12));
         var visible = 1.0;
+        let flags = u32(light.color.w);
+        // The geometry without bumps.
+        let smooth_n = select(-1.0, 1.0, front) * normalize(in.normal);
+        // Shadow maps do not know relief. Where light on its way there passes the geometry, it
+        // is just as bright.
+        var entry = in.world;
+        if RELIEF && RELIEF_SAMPLES > 0u {
+            entry = world + l * hit.z / max(dot(l, relief.n), 0.08);
+        }
         if i32(i) == i32(frame.counts.y) {
             if SHADOW_SAMPLES == 0u {
-                visible = shadow(in.world, n);
+                visible = shadow(entry, n);
             } else if dot(n, l) > 0.0 {
-                let smooth_n = normalize(in.normal);
-                visible = soft_shadow(in.world, select(-smooth_n, smooth_n, front), in.clip.xy);
+                visible = soft_shadow(entry, smooth_n, in.clip.xy);
             }
+        }
+        if LAMP_SHADOWS && flags >= 2u && dot(n, l) > 0.0 {
+            visible = lamp_shadow(flags / 2u - 1u, light.position.xyz, entry, smooth_n, in.clip.xy);
         }
         if RELIEF && RELIEF_SAMPLES > 0u && dot(n, l) > 0.0 {
             visible *= relief_shadow(relief, place, hit, l);
         }
-        let matte = select(albedo, shine, light.color.w > 0.5);
+        let matte = select(albedo, shine, flags % 2u == 1u);
         radiance += light.color.rgb * falloff * visible * direct_light(n, v, l, matte, f0, highlight * highlight);
     }
     if frame.environment.x > 0.0 {

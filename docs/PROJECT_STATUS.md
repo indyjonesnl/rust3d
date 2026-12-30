@@ -13,7 +13,7 @@ progress. Public on GitHub; no crates published.
 - **glTF**: hierarchy, meshes, materials, lights; from Rust, in JSON scenes, and directly in every command. Limits are in
   [scene-format.md](scene-format.md#models)
 - **Lights**: ambient, directional, point; at most 16 directional and point lights together
-- **Shadows**: from one directional light, fitted to the scene; with `Quality::HIGH` softer with distance, as wide as the light
+- **Shadows**: from one directional light, fitted to the scene, and up to four point lights; with `Quality::HIGH` softer with distance, as wide as the light
 - **Environments**: reflections and soft light from a studio, a sky, or a function; prepared on the CPU, so all drivers
   show the same
 - **Tone mapping**: none, Khronos' PBR Neutral, or film (ACES)
@@ -46,6 +46,7 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 | Relief | Where a step shades what is below it, for a directional and a point light; how far depth moves what is seen at an angle; the light on a slope; all against geometry. `streetlamp` looked at by eye. The shader translates to WebGL 2's language, but has not run in a browser |
 | Occlusion | Half of the light in a corner, all of it away from it, none taken from lights and light maps; `table`, `castle` and `streetlamp` looked at by eye. Not run in a browser |
 | Looks | Exposure, film curve, bloom, vignette and grain against hand-computed values; glow of lamps 20 times as strong, half transparent, and with a light map; `neon` and `still_life` looked at by eye. The shaders translate to WebGL 2's language, but have not run in a browser |
+| Shadows of lamps | Five boxes around a lamp: every pixel of the wall against rays, in five of the six directions; no surface shadows itself at three qualities, four heights and three angles; the width of an edge against geometry. `streetlamp` looked at by eye. The shader translates to WebGL 2's language, but has not run in a browser |
 | Soft shadows | The width and shape of an edge at two distances against geometry; surfaces up to 85 degrees from a wide light do not shadow themselves; `table`, `castle` and `still_life` looked at by eye. The shader translates to WebGL 2's language, but has not run in a browser |
 | Light maps and quality | Hand-computed colours; on an M1 Pro, all nine older scenes are bit for bit the same as before. The shader translates to WebGL 2's language, but has not run in a browser since |
 | Pictures looked at by eye | All scenes in `examples/scenes`; `lighting`, `procedural_geometry`, `headless`, `still_life` |
@@ -62,7 +63,8 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 
 ## Known issues
 
-- Relief does not change outlines, and shadows of other objects fall on it as if it were flat. Point lights cast no other shadows.
+- Relief does not change outlines, and its shadows fall only on itself.
+- Soft shadows of several lamps are slow, about 8 ms each on an M1 Pro ([ADR 21](decisions/0021-lamp-shadows.md)). Shadow maps of lamps are drawn again in every frame, also when nothing moves.
 - Occlusion knows only what is in the picture, so it can change at the borders when the camera moves.
 - Grain stands still when things move.
 - Soft shadows of thin objects under very wide lights show grain, and highlights ignore how wide a light is.

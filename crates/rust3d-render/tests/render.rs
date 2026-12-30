@@ -8,7 +8,7 @@
 use std::f32::consts::PI;
 
 use rust3d_core::{math::Vec3, *};
-use rust3d_render::{Image, MAX_LIGHTS, Quality, RenderError, Renderer};
+use rust3d_render::{Image, MAX_LAMP_SHADOWS, MAX_LIGHTS, Quality, RenderError, Renderer};
 
 const SIZE: u32 = 64;
 
@@ -1354,4 +1354,209 @@ fn mirrors_lose_less_light_in_corners_than_matte_surfaces() {
     let (matte, mirror) = (corner_with(1.0), corner_with(0.0));
     assert!((0.48..0.61).contains(&matte), "{matte}");
     assert!((0.58..0.74).contains(&mirror), "{mirror}");
+}
+
+/// A wall with a lamp in front of it, and something that blocks its light.
+fn wall_with_lamp(lamp: PointLight, at: Vec3) -> Scene {
+    let mut scene = Scene::new();
+    scene.add(Mesh::new(PlaneGeometry::new(2.0, 2.0), StandardMaterial::new()));
+    scene.add(AmbientLight::new(0xffffff, 0.5));
+    scene.add(lamp.at(at.x, at.y, at.z));
+    scene
+}
+
+fn render_with(quality: Quality, scene: &Scene) -> Image {
+    // Ambient light would be dimmed near things.
+    let quality = Quality { occlusion_samples: 0, ..quality };
+    let renderer = Renderer::builder(SIZE, SIZE).quality(quality).build();
+    renderer.unwrap().render_image(scene, &camera()).unwrap()
+}
+
+/// Whether a box is on the way between two points.
+fn blocks(centre: Vec3, half: f32, from: Vec3, to: Vec3) -> bool {
+    let (way, a) = (to - from, centre - from);
+    let (one, other) = ((a - half) / way, (a + half) / way);
+    let (enter, leave) = (one.min(other).max_element(), one.max(other).min_element());
+    enter < leave && leave > 0.0 && enter < 1.0
+}
+
+#[test]
+fn lamps_cast_shadows_in_all_directions() {
+    // Low above the wall, so that most of the wall is to its sides. No two boxes are placed
+    // alike, so that a turned or mirrored part would be noticed.
+    let lamp_at = Vec3::new(0.02, 0.01, 0.25);
+    let boxes = [
+        Vec3::new(0.3, 0.08, 0.14),
+        Vec3::new(-0.35, 0.12, 0.13),
+        Vec3::new(-0.1, 0.3, 0.13),
+        Vec3::new(0.07, -0.4, 0.14),
+        Vec3::new(0.09, -0.05, 0.1),
+    ];
+    let half = 0.03;
+    let lamp = PointLight::new(0xffffff, 0.3).radius(0.0);
+    let lit = render(&wall_with_lamp(lamp, lamp_at));
+    let mut scene = wall_with_lamp(lamp.cast_shadow(true), lamp_at);
+    for at in boxes {
+        let block = Mesh::new(BoxGeometry::new(0.06, 0.06, 0.06), BasicMaterial::new());
+        scene.add(block.at(at.x, at.y, at.z));
+    }
+    let quality = Quality { lamp_shadow_size: 1024, ..Quality::STANDARD };
+    let image = render_with(quality, &scene);
+    let ambient_only = Color::linear(0.5 / PI, 0.5 / PI, 0.5 / PI);
+    let (mut dark, mut bright) = ([0; 5], 0);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let world = |i: u32| (i as f32 + 0.5) / 32.0 - 1.0;
+            let wall = Vec3::new(world(x), -world(y), 0.0);
+            let hides = |at: &Vec3| {
+                ((wall - *at) * Vec3::new(1.0, 1.0, 0.0)).abs().max_element() < half + 0.04
+            };
+            if boxes.iter().any(hides) {
+                continue;
+            }
+            let blocked =
+                |margin: f32| boxes.iter().any(|at| blocks(*at, half + margin, lamp_at, wall));
+            let pixel = image.pixel(x, y).unwrap();
+            if blocked(-0.008) {
+                assert_close(pixel, ambient_only);
+                for (dark, at) in dark.iter_mut().zip(&boxes) {
+                    *dark += u32::from(blocks(*at, half, lamp_at, wall));
+                }
+            } else if !blocked(0.008) {
+                assert_eq!(Some(pixel), lit.pixel(x, y), "at {wall}");
+                bright += 1;
+            }
+        }
+    }
+    assert!(
+        dark.iter().all(|&count| count >= 5) && bright > 2000,
+        "{dark:?} dark, {bright} bright"
+    );
+}
+
+#[test]
+fn lamps_do_not_make_surfaces_shadow_themselves() {
+    for quality in [Quality::FAST, Quality::STANDARD, Quality::HIGH] {
+        for height in [0.02, 0.1, 0.4, 2.0] {
+            for angle in [0.0, 25.0, 70.0] {
+                let lit = |cast_shadow| {
+                    let lamp = PointLight::new(0xffffff, height).cast_shadow(cast_shadow);
+                    let mut scene = Scene::new();
+                    let group = scene.add(Object3D::group().rotated(angle, angle / 3.0, 0.0));
+                    let wall = Mesh::new(PlaneGeometry::new(2.0, 2.0), StandardMaterial::new());
+                    scene.add_child(group, wall).unwrap();
+                    scene.add_child(group, lamp.at(0.1, 0.2, height)).unwrap();
+                    render_with(quality, &scene)
+                };
+                assert_eq!(lit(true), lit(false), "{height} above a wall at {angle} degrees");
+            }
+        }
+    }
+}
+
+#[test]
+fn shadows_of_lamps_spread_with_distance() {
+    // The lamp is 2 in front of the wall and 0.2 in radius. Half way, and nearer to the wall,
+    // is a caster whose edge has its shadow at x = -0.5. Light passes it on both sides of the
+    // lamp, so that the shadow's edge is as wide as the lamp, times what is behind the
+    // caster, divided by what is in front.
+    let lamp = PointLight::new(0xffffff, 6.0).radius(0.2);
+    let lamp_at = Vec3::new(0.0, 0.0, 2.0);
+    let lit = render_with(Quality::HIGH, &wall_with_lamp(lamp, lamp_at));
+    for part in [0.5, 0.8] {
+        let mut scene = wall_with_lamp(lamp.cast_shadow(true), lamp_at);
+        let caster = Mesh::new(PlaneGeometry::new(2.0, 6.0), BasicMaterial::new());
+        let edge = -0.5 * part;
+        scene.add(caster.at(edge + 1.0, 0.0, 2.0 * (1.0 - part)));
+        let image = render_with(Quality::HIGH, &scene);
+        let spread = 0.2 * (1.0 - part) / part;
+        for x in 0..SIZE / 2 {
+            let at = (x as f32 + 0.5) / 32.0 - 1.0;
+            // From here on, the caster hides the wall.
+            if at > edge - 0.03 {
+                break;
+            }
+            // The part of a disc on one side of a line.
+            let t = (-(at + 0.5) / spread).clamp(-1.0, 1.0);
+            let visible = 0.5 + (t * (1.0 - t * t).sqrt() + t.asin()) / PI;
+            // Pixels differ a little on purpose, but not on average.
+            let average = |image: &Image| {
+                (0..SIZE).map(|y| grey(image.pixel(x, y).unwrap())).sum::<f32>() / SIZE as f32
+            };
+            let dark = 0.5 / PI;
+            let actual = (average(&image) - dark) / (average(&lit) - dark);
+            assert!(
+                (actual - visible).abs() < 0.03,
+                "{actual} instead of {visible} at {at}, {part} of the way"
+            );
+        }
+    }
+}
+
+#[test]
+fn light_gets_out_of_glass_that_casts_no_shadow() {
+    let lamp = PointLight::new(0xffffff, 1.0);
+    let at = Vec3::new(0.0, 0.0, 0.5);
+    let with_glass = |lamp: PointLight, blocks: bool| {
+        let mut scene = wall_with_lamp(lamp, at);
+        let glass = Mesh::new(SphereGeometry::new(0.2), StandardMaterial::new());
+        scene.add(glass.cast_shadow(blocks).at(at.x, at.y, at.z));
+        render(&scene).pixel(4, 4).unwrap()
+    };
+    let lit = with_glass(lamp, true);
+    assert_eq!(with_glass(lamp.cast_shadow(true), false), lit);
+    let dark = with_glass(lamp.cast_shadow(true), true);
+    assert_close(dark, Color::linear(0.5 / PI, 0.5 / PI, 0.5 / PI));
+    assert_ne!(dark, lit);
+}
+
+#[test]
+fn a_few_lamps_can_cast_shadows() {
+    let mut scene = Scene::new();
+    scene.add(square(StandardMaterial::new()));
+    // Each lights a white wall 1 away, seen from the front: intensity / PI, and reflections.
+    // The first three are blocked.
+    for i in 0..MAX_LAMP_SHADOWS {
+        let x = i as f32 * 10.0;
+        scene.add(PointLight::new(0xffffff, 1.0).cast_shadow(true).at(x, 0.0, 1.0));
+        if x > 0.0 {
+            scene.add(square(StandardMaterial::new()).rotated(0.0, 90.0, 0.0).at(
+                x - 1.0,
+                0.0,
+                0.5,
+            ));
+        }
+    }
+    let mut alone = Scene::new();
+    alone.add(square(StandardMaterial::new()));
+    alone.add(PointLight::new(0xffffff, 1.0).at(0.0, 0.0, 1.0));
+    assert_eq!(centre(&render(&scene)), centre(&render(&alone)));
+
+    scene.add(PointLight::new(0xffffff, 1.0).cast_shadow(true));
+    let error = Renderer::new(SIZE, SIZE).unwrap().render(&scene, &camera());
+    assert!(matches!(error, Err(RenderError::TooManyLampShadows { count: 5, max: 4 })));
+}
+
+#[test]
+fn shadows_follow_relief() {
+    // As in `shadows_fall_where_geometry_says`, but the surface is 0.25 below the geometry. The
+    // light comes at 45 degrees, so the shadow is that much further to the left: x from -1
+    // to -0.5 instead of -0.75 to -0.25.
+    let low = Texture::new(1, 1, vec![[0, 0, 0, 255]]).unwrap();
+    let mut scene = wall_with_light(true);
+    let wall = scene.roots()[0];
+    scene[wall].mesh_mut().unwrap().material =
+        StandardMaterial::new().height_map(low).relief(0.25).into();
+    let lit = render(&scene);
+    let caster = Mesh::new(PlaneGeometry::new(0.5, 0.5), BasicMaterial::new());
+    scene.add(caster.at(0.5, 0.0, 1.0));
+    let image = render(&scene);
+    let at = |x: f32| ((x + 1.0) * 32.0) as u32;
+    let ambient_only = Color::linear(0.5 / PI, 0.5 / PI, 0.5 / PI);
+    for x in [-0.9, -0.6] {
+        assert_close(image.pixel(at(x), 32).unwrap(), ambient_only);
+    }
+    for x in [-0.4, 0.0] {
+        assert_eq!(image.pixel(at(x), 32), lit.pixel(at(x), 32));
+    }
 }

@@ -61,3 +61,7 @@ Then: relief and occlusion. `StandardMaterial::height_map` and `relief` (also in
 from every light; `Quality::relief_samples`. With `Quality::HIGH`, corners and places where objects touch get less light from all around;
 `Quality::occlusion_samples`, and `Scene::occlusion_radius` (`occlusion_radius` in JSON). `SceneFile` and `SceneReport` have a new field for it.
 New example scene: `streetlamp`.
+
+Then: shadows from point lights, up to four. `PointLight::cast_shadow` and `radius`, `Quality::lamp_shadow_size`, and `Mesh::cast_shadow` for what should
+not block light, such as the glass of a lamp; all but the quality in JSON too. Shadows of other objects now follow relief. `PointLight` and `Mesh` have new fields,
+so make them with `new`. Scenes that do not ask for it draw what they did.

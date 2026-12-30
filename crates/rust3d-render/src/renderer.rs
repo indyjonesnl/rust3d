@@ -22,11 +22,17 @@ use crate::{
 /// Most directional and point lights a scene can have. Must match the shader.
 pub const MAX_LIGHTS: usize = 16;
 
+/// Most point lights that can cast shadows. Must match the shader.
+pub const MAX_LAMP_SHADOWS: usize = 4;
+
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// `Frame` in the shader, in floats.
-const FRAME_FLOATS: usize = 16 + 4 + 4 + 4 + 16 + 4 + 9 * 4 + MAX_LIGHTS * 8 + 4;
+const FRAME_FLOATS: usize =
+    16 + 4 + 4 + 4 + 16 + 4 + 9 * 4 + MAX_LIGHTS * 8 + 4 + MAX_LAMP_SHADOWS * 4;
+/// Room for one `Frame`, in floats: a multiple of 256 bytes, as `OBJECT_STRIDE`.
+const FRAME_STRIDE: usize = FRAME_FLOATS.next_multiple_of(64);
 /// `Object` in the shader, in floats: 256 bytes, the largest alignment any adapter may
 /// require of dynamic offsets, so that a draw can start at any object.
 const OBJECT_STRIDE: usize = 64;
@@ -170,7 +176,8 @@ impl RendererBuilder {
         let textures = Textures::new(&device, &queue, quality.anisotropy);
         let pipelines = Pipelines::new(&device, &textures.layout, output.view_format(), quality);
         let frame_uniforms =
-            Uniforms::new(&device, &pipelines.frame_layout, FRAME_FLOATS, FRAME_FLOATS);
+            // One for the picture, and one for each direction around each lamp.
+            Uniforms::new(&device, &pipelines.frame_layout, FRAME_STRIDE * (1 + 6 * MAX_LAMP_SHADOWS), FRAME_FLOATS);
         let joints = joint_texture(&device, 1);
         let object_uniforms = Uniforms::with_texture(
             &device,
@@ -458,6 +465,13 @@ impl Renderer {
             0,
             bytemuck::cast_slice(&frame.uniforms),
         );
+        for (i, face) in frame.lamp_faces.iter().enumerate() {
+            let mut uniforms = frame.uniforms.clone();
+            uniforms[SHADOW_FROM_WORLD..][..16].copy_from_slice(&face.to_cols_array());
+            let offset = ((1 + i) * FRAME_STRIDE * size_of::<f32>()) as u64;
+            let buffer = &self.frame_uniforms.buffer;
+            self.queue.write_buffer(buffer, offset, bytemuck::cast_slice(&uniforms));
+        }
         self.reserve_objects(frame);
         self.write_joints(&frame.joints);
         self.queue.write_buffer(
@@ -468,11 +482,11 @@ impl Renderer {
         for draw in &frame.draws {
             if draw.visible > 0 {
                 self.pipelines.prepare(&self.device, draw.pipeline);
-                if frame.occlusion && draw.pipeline.casts_shadow() {
+                if frame.occlusion && draw.pipeline.is_solid() {
                     self.pipelines.prepare_shadow(&self.device, draw.depth_pipeline());
                 }
             }
-            if frame.casts_shadows && draw.pipeline.casts_shadow() {
+            if frame.casts_shadows() && draw.casts_shadow {
                 self.pipelines.prepare_shadow(&self.device, draw.shadow_pipeline());
             }
             self.geometries
@@ -483,8 +497,11 @@ impl Renderer {
         }
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        if frame.casts_shadows {
+        if frame.sun_shadow {
             self.draw_shadows(frame, &mut encoder);
+        }
+        if !frame.lamp_faces.is_empty() {
+            self.draw_lamp_shadows(frame, &mut encoder);
         }
         if let Some((occlusion, (projection, radius))) = self.occlusion.as_ref().zip(occlusion) {
             self.draw_depth(frame, &mut encoder, &occlusion.depth);
@@ -611,13 +628,50 @@ impl Renderer {
             ..Default::default()
         });
         pass.set_bind_group(0, &self.frame_uniforms.bind_group, &[0]);
-        for draw in frame.draws.iter().filter(|draw| draw.pipeline.casts_shadow()) {
-            if matches!(draw.mesh.material.alpha_mode(), AlphaMode::Cutoff(_)) {
-                pass.set_bind_group(3, self.textures.bind_group(&draw.textures), &[]);
-            }
-            pass.set_pipeline(&self.pipelines.shadows[&draw.shadow_pipeline()]);
-            self.draw_meshes(&mut pass, draw, draw.count);
+        for draw in frame.draws.iter().filter(|draw| draw.casts_shadow) {
+            self.draw_shadow(&mut pass, draw);
         }
+    }
+
+    /// Fills the shadow map of the point lights: a row for each, with what is in each of the
+    /// six directions around it.
+    fn draw_lamp_shadows(&mut self, frame: &FrameData<'_>, encoder: &mut wgpu::CommandEncoder) {
+        let layout = &self.pipelines.surroundings_layout;
+        let size = self.quality.lamp_shadow_size;
+        let rows = (frame.lamp_faces.len() / 6) as u32;
+        self.surroundings.enlarge_lamp_shadows(&self.device, layout, size, rows);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("rust3d lamp shadows"),
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.surroundings.lamp_shadows,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        for (i, &face) in (0..).zip(&frame.lamp_faces) {
+            let (x, y) = (i % 6 * size, i / 6 * size);
+            pass.set_viewport(x as f32, y as f32, size as f32, size as f32, 0.0, 1.0);
+            pass.set_scissor_rect(x, y, size, size);
+            let offset = (1 + i as usize) * FRAME_STRIDE * size_of::<f32>();
+            pass.set_bind_group(0, &self.frame_uniforms.bind_group, &[offset as u32]);
+            let reached =
+                |draw: &&Draw<'_>| draw.casts_shadow && may_be_in_view(face, &draw.bounds);
+            for draw in frame.draws.iter().filter(reached) {
+                self.draw_shadow(&mut pass, draw);
+            }
+        }
+    }
+
+    fn draw_shadow(&self, pass: &mut wgpu::RenderPass<'_>, draw: &Draw<'_>) {
+        if matches!(draw.mesh.material.alpha_mode(), AlphaMode::Cutoff(_)) {
+            pass.set_bind_group(3, self.textures.bind_group(&draw.textures), &[]);
+        }
+        pass.set_pipeline(&self.pipelines.shadows[&draw.shadow_pipeline()]);
+        self.draw_meshes(pass, draw, draw.count);
     }
 
     /// Fills a texture with the depth of whatever the camera sees first.
@@ -640,7 +694,7 @@ impl Renderer {
             ..Default::default()
         });
         pass.set_bind_group(0, &self.frame_uniforms.bind_group, &[0]);
-        let solid = |draw: &&Draw<'_>| draw.visible > 0 && draw.pipeline.casts_shadow();
+        let solid = |draw: &&Draw<'_>| draw.visible > 0 && draw.pipeline.is_solid();
         for draw in frame.draws.iter().filter(solid) {
             if matches!(draw.mesh.material.alpha_mode(), AlphaMode::Cutoff(_)) {
                 pass.set_bind_group(3, self.textures.bind_group(&draw.textures), &[]);
@@ -750,6 +804,10 @@ impl Attachments {
 struct Surroundings {
     shadow_map: wgpu::TextureView,
     shadow_size: u32,
+    /// Those of point lights; see `Renderer::draw_lamp_shadows`.
+    lamp_shadows: wgpu::TextureView,
+    /// How many it has room for.
+    lamp_rows: u32,
     reflections: wgpu::TextureView,
     soft_light: SoftLight,
     /// The environment in `reflections`. The `Weak` keeps its address from being
@@ -762,14 +820,26 @@ struct Surroundings {
 
 impl Surroundings {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::BindGroupLayout) -> Self {
-        let shadow_map = shadow_map(device, 1);
+        let shadow_map = shadow_map(device, 1, 1);
+        let lamp_shadows = self::shadow_map(device, 1, 1);
         let reflections = reflection_map(device, queue, 1, 1, &[[0; 4]; 6]);
         // Not looked at until there is something to see.
-        let occlusion = [self::shadow_map(device, 1), self::shadow_map(device, 1)];
-        let bind_group = Self::bind(device, layout, &shadow_map, &reflections, &occlusion);
+        let occlusion = [self::shadow_map(device, 1, 1), self::shadow_map(device, 1, 1)];
+        let bind_group =
+            Self::bind(device, layout, &shadow_map, &lamp_shadows, &reflections, &occlusion);
         let source = Weak::<[Color; 0]>::new();
         let soft_light = SoftLight::default();
-        Self { shadow_map, shadow_size: 1, reflections, soft_light, source, occlusion, bind_group }
+        Self {
+            shadow_map,
+            shadow_size: 1,
+            lamp_shadows,
+            lamp_rows: 0,
+            reflections,
+            soft_light,
+            source,
+            occlusion,
+            bind_group,
+        }
     }
 
     fn set_occlusion(
@@ -783,8 +853,29 @@ impl Surroundings {
     }
 
     fn rebind(&mut self, device: &wgpu::Device, layout: &wgpu::BindGroupLayout) {
-        self.bind_group =
-            Self::bind(device, layout, &self.shadow_map, &self.reflections, &self.occlusion);
+        self.bind_group = Self::bind(
+            device,
+            layout,
+            &self.shadow_map,
+            &self.lamp_shadows,
+            &self.reflections,
+            &self.occlusion,
+        );
+    }
+
+    /// `size` must be the same each time.
+    fn enlarge_lamp_shadows(
+        &mut self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        size: u32,
+        rows: u32,
+    ) {
+        if self.lamp_rows < rows {
+            self.lamp_shadows = shadow_map(device, 6 * size, rows * size);
+            self.lamp_rows = rows;
+            self.rebind(device, layout);
+        }
     }
 
     fn enlarge_shadow_map(
@@ -794,7 +885,7 @@ impl Surroundings {
         size: u32,
     ) {
         if self.shadow_size != size {
-            self.shadow_map = shadow_map(device, size);
+            self.shadow_map = shadow_map(device, size, size);
             self.shadow_size = size;
             self.rebind(device, layout);
         }
@@ -823,6 +914,7 @@ impl Surroundings {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         shadow_map: &wgpu::TextureView,
+        lamp_shadows: &wgpu::TextureView,
         reflections: &wgpu::TextureView,
         [open, depth]: &[wgpu::TextureView; 2],
     ) -> wgpu::BindGroup {
@@ -847,6 +939,8 @@ impl Surroundings {
             wgpu::BindingResource::TextureView(shadow_map),
             wgpu::BindingResource::TextureView(open),
             wgpu::BindingResource::TextureView(depth),
+            wgpu::BindingResource::TextureView(lamp_shadows),
+            wgpu::BindingResource::TextureView(lamp_shadows),
         ];
         let entries: Vec<_> = (0..)
             .zip(resources)
@@ -860,11 +954,11 @@ impl Surroundings {
     }
 }
 
-fn shadow_map(device: &wgpu::Device, size: u32) -> wgpu::TextureView {
+fn shadow_map(device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
     device
         .create_texture(&wgpu::TextureDescriptor {
             label: Some("rust3d shadow map"),
-            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -952,6 +1046,47 @@ fn fit_shadow(towards_light: Vec3, casters: &[Aabb]) -> Option<ShadowFit> {
     let clip_from_light = Mat4::from_translation(offset) * Mat4::from_scale(scale);
     let clip_from_world = clip_from_light * light_from_world;
     Some(ShadowFit { clip_from_world, extent, depth: size.z })
+}
+
+/// The shadow map of a point light.
+struct LampFit {
+    /// To the clip space of each part: along x, -x, y, -y, z and -z.
+    faces: [Mat4; 6],
+    /// Between which distances it sees things.
+    near: f32,
+    far: f32,
+}
+
+/// Fits the shadow map of a point light around everything that casts shadows. Must match
+/// `lamp_place` and `lamp_depth` in the shader.
+fn fit_lamp(position: Vec3, radius: f32, casters: &[Aabb], size: u32) -> Option<LampFit> {
+    let farthest =
+        |bounds: &Aabb| (bounds.max - position).abs().max((bounds.min - position).abs()).length();
+    let far = casters.iter().map(farthest).reduce(f32::max)? * 1.01 + 1e-3;
+    // Not 0, or all depths would be the same.
+    let near = radius.max(far * 1e-3);
+    if near >= far {
+        return None;
+    }
+    // Neighbours get mixed, so the outermost texels belong to the next direction.
+    let scale = (size as f32 - 4.0) / size as f32;
+    let range = far / (far - near);
+    let faces = [0, 1, 2, 3, 4, 5].map(|face| {
+        let axis = face / 2;
+        let mut forward = Vec3::ZERO;
+        forward[axis] = if face % 2 == 0 { 1.0 } else { -1.0 };
+        let (mut right, mut up) = (Vec3::ZERO, Vec3::ZERO);
+        right[(axis + 1) % 3] = scale;
+        up[(axis + 2) % 3] = scale;
+        let rows = Mat4::from_cols(
+            right.extend(0.0),
+            up.extend(0.0),
+            (forward * range).extend(-range * near),
+            forward.extend(0.0),
+        );
+        rows.transpose() * Mat4::from_translation(-position)
+    });
+    Some(LampFit { faces, near, far })
 }
 
 /// A uniform buffer bound at a dynamic offset.
@@ -1114,6 +1249,8 @@ struct PipelineKey {
     bloom: bool,
     /// Light from all around is dimmed by [`Occlusion`].
     occlusion: bool,
+    /// Point lights cast shadows.
+    lamp_shadows: bool,
 }
 
 /// What varies between the pipelines that draw only depth.
@@ -1128,7 +1265,7 @@ struct ShadowKey {
 }
 
 impl PipelineKey {
-    fn casts_shadow(self) -> bool {
+    fn is_solid(self) -> bool {
         !self.lines && !self.transparent
     }
 }
@@ -1264,6 +1401,18 @@ impl Pipelines {
                     // Occlusion, and the depth that belongs to it.
                     numbers(5),
                     numbers(6),
+                    // The shadow map of point lights, in the same two ways.
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 7,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Depth,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    numbers(8),
                 ],
             });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1359,6 +1508,7 @@ impl Pipelines {
                             ("RELIEF", f64::from(u8::from(key.relief))),
                             ("RELIEF_SAMPLES", f64::from(quality.relief_samples)),
                             ("OCCLUSION", f64::from(u8::from(key.occlusion))),
+                            ("LAMP_SHADOWS", f64::from(u8::from(key.lamp_shadows))),
                         ],
                         ..Default::default()
                     },
@@ -1377,7 +1527,6 @@ impl Pipelines {
     }
 }
 
-/// Draws distances only.
 /// Which sides of triangles are drawn.
 fn faces(both: bool, mirrored: bool) -> wgpu::PrimitiveState {
     wgpu::PrimitiveState {
@@ -1387,6 +1536,7 @@ fn faces(both: bool, mirrored: bool) -> wgpu::PrimitiveState {
     }
 }
 
+/// Draws distances only.
 fn shadow_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
@@ -1437,8 +1587,8 @@ fn shadow_pipeline(
 }
 
 /// What meshes must have in common to be drawn together: pipeline, whether there are
-/// holes, address of the geometry, and textures.
-type Group = (PipelineKey, bool, usize, MaterialKey);
+/// holes and whether it casts shadows, address of the geometry, and textures.
+type Group = (PipelineKey, [bool; 2], usize, MaterialKey);
 
 /// One mesh in the scene.
 struct Item<'a> {
@@ -1449,6 +1599,8 @@ struct Item<'a> {
     textures: MaterialKey,
     /// Number of its `Group`, in order of appearance.
     group: usize,
+    casts_shadow: bool,
+    bounds: Aabb,
     /// It may be in view. If not, its shadow still may.
     visible: bool,
     /// Distance in front of the camera.
@@ -1461,6 +1613,9 @@ struct Draw<'a> {
     mesh: &'a Mesh,
     pipeline: PipelineKey,
     textures: MaterialKey,
+    casts_shadow: bool,
+    /// Where all of them are.
+    bounds: Aabb,
     /// Index of the first into `FrameData::objects`, in strides.
     first: usize,
     /// All of them, for shadows.
@@ -1489,7 +1644,10 @@ struct FrameData<'a> {
     /// The matrices of all joints.
     joints: Vec<f32>,
     draws: Vec<Draw<'a>>,
-    casts_shadows: bool,
+    /// Whether a directional light casts shadows.
+    sun_shadow: bool,
+    /// To the clip space of each part of the point lights' shadow map: six for each light.
+    lamp_faces: Vec<Mat4>,
     /// Whether light from all around is dimmed by [`Occlusion`].
     occlusion: bool,
 }
@@ -1516,6 +1674,8 @@ impl<'a> FrameData<'a> {
         let mut items = Vec::new();
         // Index of, direction towards, and angular size of lights that cast shadows.
         let mut shadow_lights: Vec<(usize, Vec3, f32)> = Vec::new();
+        // Index, position, and radius of point lights that do.
+        let mut lamps: Vec<(usize, Vec3, f32)> = Vec::new();
         let mut casters = Vec::new();
         for visit in scene.traverse().filter(|visit| visit.visible) {
             if !visit.world.is_finite() {
@@ -1538,6 +1698,11 @@ impl<'a> FrameData<'a> {
                         && l.cast_shadow
                     {
                         shadow_lights.push((lights.len(), position.truncate(), l.angular_size));
+                    }
+                    if let Light::Point(l) = light
+                        && l.cast_shadow
+                    {
+                        lamps.push((lights.len(), position.truncate(), l.radius));
                     }
                     let mut packed = [0.0; 8];
                     packed[..4].copy_from_slice(&position.to_array());
@@ -1590,13 +1755,16 @@ impl<'a> FrameData<'a> {
                         posed: pose.is_some(),
                         bloom,
                         occlusion: false,
+                        lamp_shadows: false,
                     };
-                    if pipeline.casts_shadow() {
+                    let casts_shadow = pipeline.is_solid() && mesh.cast_shadow;
+                    if casts_shadow {
                         casters.push(bounds);
                     }
                     let cutout = matches!(mesh.material.alpha_mode(), AlphaMode::Cutoff(_));
                     let textures = material_key(&mesh.material);
-                    let group = (pipeline, cutout, address(&mesh.geometry), textures);
+                    let group =
+                        (pipeline, [cutout, casts_shadow], address(&mesh.geometry), textures);
                     let next = groups.len();
                     items.push(Item {
                         mesh,
@@ -1605,6 +1773,8 @@ impl<'a> FrameData<'a> {
                         pipeline,
                         textures,
                         group: *groups.entry(group).or_insert(next),
+                        casts_shadow,
+                        bounds,
                         visible: may_be_in_view(clip_from_world, &bounds),
                         depth: -view.transform_point3(centre).z,
                     });
@@ -1626,14 +1796,31 @@ impl<'a> FrameData<'a> {
         let shadow = shadow_lights.first().and_then(|&(light, towards, angular_size)| {
             Some((light, fit_shadow(towards, &casters)?, angular_size))
         });
-        items.retain(|i| i.visible || (shadow.is_some() && i.pipeline.casts_shadow()));
+        if lamps.len() > MAX_LAMP_SHADOWS {
+            let (count, max) = (lamps.len(), MAX_LAMP_SHADOWS);
+            return Err(RenderError::TooManyLampShadows { count, max });
+        }
+        let mut lamp_faces = Vec::new();
+        let mut lamp_uniforms: Vec<[f32; 4]> = Vec::new();
+        for (light, position, radius) in lamps {
+            let radius = radius.max(0.0);
+            if let Some(fit) = fit_lamp(position, radius, &casters, quality.lamp_shadow_size) {
+                lamp_uniforms.push([fit.near, fit.far, radius, 0.0]);
+                lamp_faces.extend(fit.faces);
+                // Which row of the shadow map is this light's, from 1.
+                lights[light][7] += 2.0 * lamp_uniforms.len() as f32;
+            }
+        }
+        let casts_shadows = shadow.is_some() || !lamp_faces.is_empty();
+        items.retain(|i| i.visible || (casts_shadows && i.casts_shadow));
         // Dimming light from all around makes sense only if there is any.
         let occlusion = quality.occlusion_samples > 0
             && scene.occlusion_radius > 0.0
             && (ambient != Vec3::ZERO || scene.environment.is_some());
         for item in &mut items {
             let lit = matches!(item.mesh.material, Material::Standard(_));
-            item.pipeline.occlusion = occlusion && lit && item.pipeline.casts_shadow();
+            item.pipeline.occlusion = occlusion && lit && item.pipeline.is_solid();
+            item.pipeline.lamp_shadows = lit && !lamp_faces.is_empty();
         }
         // Opaque meshes by group, then transparent ones from back to front.
         items.sort_by(|a, b| match (a.pipeline.transparent, b.pipeline.transparent) {
@@ -1649,6 +1836,8 @@ impl<'a> FrameData<'a> {
                 mesh: items[0].mesh,
                 pipeline: items[0].pipeline,
                 textures: items[0].textures,
+                casts_shadow: items[0].casts_shadow,
+                bounds: items[1..].iter().fold(items[0].bounds, |all, i| all.union(&i.bounds)),
                 first: objects.len() / OBJECT_STRIDE,
                 count: items.len() as u32,
                 visible: items.iter().filter(|item| item.visible).count() as u32,
@@ -1679,6 +1868,7 @@ impl<'a> FrameData<'a> {
         }
         uniforms.push(lights.len() as f32);
         uniforms.extend(shadow_counts);
+        debug_assert_eq!(uniforms.len(), SHADOW_FROM_WORLD);
         uniforms.extend(shadow_from_world.to_cols_array());
         let tone_mapping = match scene.tone_mapping {
             ToneMapping::Neutral => 1.0,
@@ -1690,11 +1880,18 @@ impl<'a> FrameData<'a> {
         uniforms.extend([0.0, (environment::LEVELS - 1) as f32, tone_mapping, exposure]);
         uniforms.extend([0.0; 9 * 4]);
         uniforms.extend(lights.as_flattened());
-        uniforms.resize(FRAME_FLOATS - 4, 0.0);
+        uniforms.resize(FRAME_FLOATS - 4 - MAX_LAMP_SHADOWS * 4, 0.0);
         let inverse = projection.inverse();
         let (z, w) = (inverse.z_axis, inverse.w_axis);
         uniforms.extend([z.z, w.z, z.w, w.w]);
-        Ok(Self { uniforms, objects, joints, draws, casts_shadows: shadow.is_some(), occlusion })
+        uniforms.extend(lamp_uniforms.as_flattened());
+        uniforms.resize(FRAME_FLOATS, 0.0);
+        let sun_shadow = shadow.is_some();
+        Ok(Self { uniforms, objects, joints, draws, sun_shadow, lamp_faces, occlusion })
+    }
+
+    fn casts_shadows(&self) -> bool {
+        self.sun_shadow || !self.lamp_faces.is_empty()
     }
 
     /// Where `environment` starts in `uniforms`.
@@ -1708,6 +1905,9 @@ impl<'a> FrameData<'a> {
         }
     }
 }
+
+/// Where `shadow_from_world` starts in `FrameData::uniforms`.
+const SHADOW_FROM_WORLD: usize = 16 + 4 + 4 + 4;
 
 /// Whether any of a box can be in the picture. When in doubt, yes.
 fn may_be_in_view(clip_from_world: Mat4, bounds: &Aabb) -> bool {
@@ -1911,6 +2111,8 @@ mod tests {
     #[test]
     fn shader_and_renderer_agree_on_limits() {
         let declaration = format!("const MAX_LIGHTS = {MAX_LIGHTS}u;");
+        assert!(include_str!("shader.wgsl").contains(&declaration));
+        let declaration = format!("const MAX_LAMP_SHADOWS = {MAX_LAMP_SHADOWS}u;");
         assert!(include_str!("shader.wgsl").contains(&declaration));
         let declaration = format!("const MAX_INSTANCES = {MAX_INSTANCES}u;");
         assert!(include_str!("shader.wgsl").contains(&declaration));

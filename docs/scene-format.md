@@ -84,7 +84,7 @@ An object with `mesh` is a mesh, with `light` a light, with `model` a glTF model
 | `scale` | `[1, 1, 1]` | |
 | `look_at` | none | Aims local -Z at a point in the parent's space; replaces `rotation` |
 | `visible` | `true` | Also hides children |
-| `mesh` | none | `geometry` (**required**) and `material` |
+| `mesh` | none | `geometry` (**required**), `material`, and `cast_shadow` (`true`): whether it blocks light that casts shadows |
 | `light` | none | |
 | `model` | none | Path of a `.glb` or `.gltf` file; see [Models](#models). Not together with `mesh` or `light` |
 | `play` | the first | Name of the model's animation to play; see [Models](#models) |
@@ -240,12 +240,15 @@ shows surfaces in their own colour.
 
 `directional` and `point` lights can have `baked` (`false`): their light is in the [light maps](#light-maps) already.
 
-A `directional` light can also have `cast_shadow` (`false`). Only one light in a scene can. Opaque meshes then
+A `directional` light can also have `cast_shadow` (`false`). Only one of these in a scene can. Opaque meshes then
 block it; transparent and wireframe ones do not. The shadow map covers everything opaque, so a very large floor
-makes shadows coarser.
+makes shadows coarser; give it `"cast_shadow": false` in its `mesh`.
 
 Its `angular_size` (`0.53`, like the sun) is how wide the light looks from the scene, in degrees up to 90. With `--quality high`, shadows get
 blurrier with distance from what casts them, the more so the wider the light: try 10 for a lamp. Other qualities ignore it.
+
+A `point` light can have `cast_shadow` (`false`) too, and up to four in a scene can. Give the glass or shade around it `"cast_shadow": false` in its `mesh`, or no light
+gets out. Its `radius` (`0.05`) is the size of the bulb in metres: with `--quality high`, a larger one makes blurrier shadows. What is nearer to the light than that casts none.
 
 ## The command
 

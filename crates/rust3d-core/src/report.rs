@@ -170,6 +170,8 @@ pub struct MeshReport {
     pub maps: Vec<TextureReport>,
     /// Opacity.
     pub opacity: f32,
+    /// Whether it may block light. Transparent and wireframe meshes do not, whatever this says.
+    pub cast_shadow: bool,
     /// World-space bounds.
     pub world_bounds: BoundsReport,
     /// Where the bounds land on screen, or `null` if entirely out of view.
@@ -248,6 +250,9 @@ pub struct LightReport {
     /// How wide a directional light looks, in degrees.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub angular_size: Option<f32>,
+    /// How large the bulb of a point light is, in metres from its centre.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f32>,
     /// Whether light maps contain the light already.
     pub baked: bool,
 }
@@ -356,6 +361,7 @@ impl SceneReport {
                         color: mesh.material.color(),
                         maps: mesh.material.maps().map(TextureReport::new).collect(),
                         opacity: mesh.material.opacity(),
+                        cast_shadow: mesh.cast_shadow,
                         world_bounds: bounds.into(),
                         screen,
                     });
@@ -373,7 +379,10 @@ impl SceneReport {
                         }
                         Light::Point(_) => ("point", None),
                     };
-                    let cast_shadow = matches!(light, Light::Directional(l) if l.cast_shadow);
+                    let radius = match light {
+                        Light::Point(l) => Some(l.radius),
+                        _ => None,
+                    };
                     let angular_size = match light {
                         Light::Directional(l) => Some(l.angular_size),
                         _ => None,
@@ -383,8 +392,9 @@ impl SceneReport {
                         color,
                         intensity,
                         direction,
-                        cast_shadow,
+                        cast_shadow: light.casts_shadow(),
                         angular_size,
+                        radius,
                         baked: light.is_baked(),
                     });
                     "light"

@@ -20,6 +20,8 @@ pub struct Mesh {
     /// [`influences`](crate::BufferGeometry::influences). Such a mesh is wherever its
     /// joints are; its own transform does not matter, as in glTF.
     pub joints: Vec<Joint>,
+    /// Whether the mesh blocks light. See [`Self::cast_shadow`].
+    pub cast_shadow: bool,
 }
 
 /// Part of a skeleton: an object that vertices of a [`Mesh`] follow.
@@ -35,7 +37,21 @@ pub struct Joint {
 impl Mesh {
     /// Combines a geometry and a material.
     pub fn new(geometry: impl Into<Geometry>, material: impl Into<Material>) -> Self {
-        Self { geometry: geometry.into(), material: material.into(), joints: Vec::new() }
+        Self {
+            geometry: geometry.into(),
+            material: material.into(),
+            joints: Vec::new(),
+            cast_shadow: true,
+        }
+    }
+
+    /// Sets whether the mesh blocks light that casts shadows, which is the default. Transparent
+    /// and wireframe ones never do. Turn it off for the glass of a lamp with a light inside, or for
+    /// a very large floor, which would make shadows of directional lights coarser.
+    #[must_use]
+    pub fn cast_shadow(mut self, cast_shadow: bool) -> Self {
+        self.cast_shadow = cast_shadow;
+        self
     }
 }
 

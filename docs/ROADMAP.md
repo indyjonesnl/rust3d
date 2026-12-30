@@ -8,7 +8,7 @@ See [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
 ## 0.2: scenes worth looking at (in progress)
 
-Done: shadows for one directional light; a gallery with approved pictures; textures for all properties of a standard
+Done: shadows for one directional light and four point lights; a gallery with approved pictures; textures for all properties of a standard
 material, from PNG and JPEG; alpha cutoff; glTF import (meshes, materials, hierarchy, lights); reflections and soft light from environments; tone mapping, as a choice.
 
 - Environments from `.hdr` files, and as a visible background
@@ -28,7 +28,7 @@ Done: animation of transforms with blending, from Rust, JSON and glTF; skeletons
 
 ## Later
 
-Spotlights and other shadows, vertex colours, compressed glTF, physical material extensions, custom shaders, post-processing, particles,
+Spotlights, vertex colours, compressed glTF, physical material extensions, custom shaders, post-processing, particles,
 transform controls. Physics as an example of integration rather than a feature.
 
 ## Not planned

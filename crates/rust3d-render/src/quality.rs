@@ -28,8 +28,12 @@ pub struct Quality {
     /// Makes shadows blurrier with distance from what casts them, as real ones are: how
     /// often to look for each pixel, up to 64. More is smoother; 16 shows some grain.
     /// With 0, all shadows have the same narrow edge. How blurry they get is up to
-    /// [`DirectionalLight::angular_size`](rust3d_core::DirectionalLight::angular_size).
+    /// [`DirectionalLight::angular_size`](rust3d_core::DirectionalLight::angular_size) and
+    /// [`PointLight::radius`](rust3d_core::PointLight::radius()).
     pub shadow_samples: u32,
+    /// Width and height in pixels of the shadow map for each of the six directions around a
+    /// [point light](rust3d_core::PointLight::cast_shadow()). Costs nothing if none casts shadows.
+    pub lamp_shadow_size: u32,
     /// How often to look for each pixel of a surface with a
     /// [`height_map`](rust3d_core::StandardMaterial::height_map()), up to 128, and again for
     /// each light on it. Few leave steps where relief is deep and seen at a shallow angle.
@@ -53,6 +57,7 @@ impl Quality {
         anisotropy: 1,
         shadow_size: 1024,
         shadow_samples: 0,
+        lamp_shadow_size: 256,
         relief_samples: 0,
         occlusion_samples: 0,
         film: false,
@@ -63,6 +68,7 @@ impl Quality {
         anisotropy: 1,
         shadow_size: 2048,
         shadow_samples: 0,
+        lamp_shadow_size: 512,
         relief_samples: 32,
         occlusion_samples: 0,
         film: true,
@@ -73,6 +79,7 @@ impl Quality {
         anisotropy: 16,
         shadow_size: 4096,
         shadow_samples: 32,
+        lamp_shadow_size: 1024,
         relief_samples: 64,
         occlusion_samples: 16,
         film: true,
@@ -85,6 +92,8 @@ impl Quality {
             anisotropy: if can_anisotropy { self.anisotropy.clamp(1, 16) } else { 1 },
             shadow_size: self.shadow_size.clamp(1, max_size),
             shadow_samples: self.shadow_samples.min(64),
+            // Six are next to each other. Smaller ones have no room for soft edges.
+            lamp_shadow_size: self.lamp_shadow_size.clamp(16, max_size / 6),
             relief_samples: self.relief_samples.min(128),
             occlusion_samples: self.occlusion_samples.min(64).next_multiple_of(8),
             film: self.film && can_film,
@@ -123,13 +132,19 @@ mod tests {
 
     #[test]
     fn devices_limit_quality() {
-        let wanted =
-            Quality { anisotropy: 99, shadow_size: 9000, shadow_samples: 99, ..Quality::HIGH };
+        let wanted = Quality {
+            anisotropy: 99,
+            shadow_size: 9000,
+            shadow_samples: 99,
+            lamp_shadow_size: 2048,
+            ..Quality::HIGH
+        };
         let expected = Quality {
             samples: 4,
             anisotropy: 16,
             shadow_size: 8192,
             shadow_samples: 64,
+            lamp_shadow_size: 1365,
             relief_samples: 64,
             occlusion_samples: 16,
             film: true,

@@ -49,12 +49,18 @@ pub struct PointLight {
     pub color: Color,
     /// Luminous intensity: the brightness at a distance of one metre.
     pub intensity: f32,
+    /// Whether opaque meshes block this light. See [`Self::cast_shadow`].
+    pub cast_shadow: bool,
+    /// How large the bulb is, in metres from its centre. See [`Self::radius`].
+    pub radius: f32,
     /// Whether light maps contain this light already. See [`Self::baked`].
     pub baked: bool,
 }
 
 /// How wide the sun looks from the earth, in degrees.
 pub(crate) const SUN_SIZE: f32 = 0.53;
+/// How large a bulb is, in metres from its centre.
+pub(crate) const BULB_RADIUS: f32 = 0.05;
 
 macro_rules! light {
     ($type:ident, $variant:ident $(, $field:ident: $default:expr)*) => {
@@ -75,7 +81,7 @@ macro_rules! light {
 
 light!(AmbientLight, Ambient);
 light!(DirectionalLight, Directional, cast_shadow: false, angular_size: SUN_SIZE, baked: false);
-light!(PointLight, Point, baked: false);
+light!(PointLight, Point, cast_shadow: false, radius: BULB_RADIUS, baked: false);
 
 macro_rules! baked {
     ($type:ident) => {
@@ -120,7 +126,41 @@ impl DirectionalLight {
     }
 }
 
+impl PointLight {
+    /// Sets whether opaque meshes block this light, in all directions. Each such light draws
+    /// the scene around it up to six times, so `rust3d-render` allows four in a scene.
+    ///
+    /// Give what surrounds the light, such as the glass of a lamp,
+    /// [`Mesh::cast_shadow(false)`](crate::Mesh::cast_shadow()), or no light gets out.
+    #[must_use]
+    pub fn cast_shadow(mut self, cast_shadow: bool) -> Self {
+        self.cast_shadow = cast_shadow;
+        self
+    }
+
+    /// Sets how large the bulb is, in metres from its centre. The default is 0.05. Shadows get
+    /// blurrier with distance from what casts them, and more so if the bulb is larger. What is
+    /// nearer to the light than this casts no shadow.
+    ///
+    /// Only renderers that draw soft shadows make them blurrier. With `rust3d-render`, set
+    /// `Quality::shadow_samples`, or use `Quality::HIGH`.
+    #[must_use]
+    pub fn radius(mut self, radius: f32) -> Self {
+        self.radius = radius;
+        self
+    }
+}
+
 impl Light {
+    /// Whether opaque meshes block this light.
+    pub fn casts_shadow(&self) -> bool {
+        match self {
+            Self::Ambient(_) => false,
+            Self::Directional(l) => l.cast_shadow,
+            Self::Point(l) => l.cast_shadow,
+        }
+    }
+
     /// The light's colour and intensity.
     pub fn color_and_intensity(&self) -> (Color, f32) {
         match self {
