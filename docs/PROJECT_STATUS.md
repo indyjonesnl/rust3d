@@ -43,17 +43,17 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 | Animation | Curves against polynomials and hand-computed positions. Khronos' InterpolationTest, BoxAnimated and CesiumMilkTruck looked at by eye at several times |
 | Skeletons | Rays against a picture of 150 bent tubes, light and shadow of a bent one; Khronos' Fox, CesiumMan and BrainStem looked at by eye at several times |
 | Many objects | 256 squares with their own colours, some out of view; a shadow from out of view; the asteroids before and after: 11 of 921,600 pixels differ |
-| Relief | Where a step shades what is below it, for a directional and a point light; how far depth moves what is seen at an angle; the light on a slope; all against geometry. `streetlamp` looked at by eye. The shader translates to WebGL 2's language, but has not run in a browser |
+| Relief | Where a step shades what is below it, for a directional and a point light; how far depth moves what is seen at an angle; the light on a slope; all against geometry. `streetlamp` looked at by eye. CI draws `streetlamp` in Chrome |
 | Occlusion | Half of the light in a corner, all of it away from it, none taken from lights and light maps; `table`, `castle` and `streetlamp` looked at by eye. Not run in a browser |
-| Looks | Exposure, film curve, bloom, vignette and grain against hand-computed values; glow of lamps 20 times as strong, half transparent, and with a light map; `neon` and `still_life` looked at by eye. The shaders translate to WebGL 2's language, but have not run in a browser |
-| Shadows of lamps | Five boxes around a lamp: every pixel of the wall against rays, in five of the six directions; no surface shadows itself at three qualities, four heights and three angles; the width of an edge against geometry. `streetlamp` looked at by eye. The shader translates to WebGL 2's language, but has not run in a browser |
+| Looks | Exposure, film curve, bloom, vignette and grain against hand-computed values; glow of lamps 20 times as strong, half transparent, and with a light map; `neon` and `still_life` looked at by eye. CI draws `neon` in Chrome |
+| Shadows of lamps | Five boxes around a lamp: every pixel of the wall against rays, in five of the six directions; no surface shadows itself at three qualities, four heights and three angles; the width of an edge against geometry. `streetlamp` looked at by eye. CI draws `streetlamp` in Chrome. Not the soft ones |
 | Soft shadows | The width and shape of an edge at two distances against geometry; surfaces up to 85 degrees from a wide light do not shadow themselves; `table`, `castle` and `still_life` looked at by eye. The shader translates to WebGL 2's language, but has not run in a browser |
 | Light maps and quality | Hand-computed colours; on an M1 Pro, all nine older scenes are bit for bit the same as before. The shader translates to WebGL 2's language, but has not run in a browser since |
 | Pictures looked at by eye | All scenes in `examples/scenes`; `lighting`, `procedural_geometry`, `headless`, `still_life` |
 | glTF | 35 of Khronos' sample models, looked at by eye; all of their test cards pass for what is supported. They are not in this repository. 60,000 randomly damaged ones, some animated or with a skeleton, caused no panic |
 | `rotating_cube` | X11 (through Xwayland): two screenshots show it turning. Wayland: ran without errors, picture not captured |
 | `rust3d view` | Virtual X11 display with a simulated mouse: turning, zooming, reloading, and surviving a broken file. CI opens a window for 5 frames |
-| GitHub Actions | Passes; the pictures drawn there match the approved ones exactly |
+| GitHub Actions | The pictures drawn there match the approved ones, but for 2 pixels of `room` |
 | Browsers | Firefox (page screenshots) and Chrome (texture drawn to), with a simulated mouse; see [browsers.md](browsers.md#tested). CI compares all scenes in Chrome with WebGL |
 | No GPU at all | `scripts/ci.sh` in a clean Ubuntu 24.04 container without `/dev/dri` |
 | That CI notices mistakes | Mirroring shadow lookups in the shader made `scripts/ci.sh` fail on all five scenes |

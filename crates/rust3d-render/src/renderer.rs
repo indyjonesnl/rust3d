@@ -1068,6 +1068,10 @@ fn fit_lamp(position: Vec3, radius: f32, casters: &[Aabb], size: u32) -> Option<
     if near >= far {
         return None;
     }
+    // Lamps often hang exactly below or above a corner of something, which then is at infinity
+    // for the directions to the sides. SwiftShader, which Chrome uses without a GPU, leaves out
+    // such triangles. So look from very slightly beside the light.
+    let position = position + Vec3::new(1.0, 0.7, 0.4) * far * 1e-5;
     // Neighbours get mixed, so the outermost texels belong to the next direction.
     let scale = (size as f32 - 4.0) / size as f32;
     let range = far / (far - near);

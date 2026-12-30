@@ -26,6 +26,9 @@ directions, which one ordinary shadow map cannot cover.
 - `PointLight::cast_shadow` is off by default, so scenes look and cost what they did. `PointLight::radius` is the size of the bulb in metres,
   unlike `DirectionalLight::angular_size`: a lamp looks smaller from afar. What is nearer than that casts no shadow.
 - `Mesh::cast_shadow(false)` lets light out of the glass around a bulb. It also helps with very large floors.
+- The map is drawn from very slightly beside the lamp (a hundred-thousandth of its reach). A corner exactly level with the lamp is at infinity
+  for four of the directions, and SwiftShader, which Chrome uses without a GPU, leaves out such triangles. The centre of a roof above a
+  bulb is such a corner.
 - At most four lamps. A fifth is an error, not a lamp without shadows. `Quality::lamp_shadow_size` is 256, 512 or 1024.
 - Shadows of other objects now follow relief: the lookup is where light on its way to the hit passes the geometry. This holds for
   directional lights too.

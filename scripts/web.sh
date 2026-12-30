@@ -8,7 +8,7 @@ example=${1:?usage: scripts/web.sh EXAMPLE [OUTPUT_DIRECTORY]}
 out=${2:-out/web/$example}
 
 # The program that writes the JavaScript must match the library exactly.
-version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/version = "\(.*\)"/\1/p}' Cargo.lock)
+version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/version = "\(.*\)"/\1/p;}' Cargo.lock)
 tools=target/web-tools
 if [[ "$("$tools/bin/wasm-bindgen" --version 2>/dev/null)" != "wasm-bindgen $version" ]]; then
     cargo install --locked wasm-bindgen-cli --version "$version" --root "$tools"

@@ -428,7 +428,9 @@ fn relief_shadow(relief: Relief, place: Place, hit: vec3f, l: vec3f) -> f32 {
     for (var i = 1.0; i <= steps; i += 1.0) {
         let up = hit.z * i / steps;
         let depth = hit.z - up;
-        let over = depth - depth_at(relief, place, hit.xy - way * up);
+        // Heights are not more exact than this. Without it, errors in `hit` cast shadows.
+        let error = relief.depth / 255.0;
+        let over = depth - error - depth_at(relief, place, hit.xy - way * up);
         highest = max(highest, over * facing / max(up, 1e-9));
     }
     // Lights are not points, so edges are a little soft. A flat surface is at -facing.

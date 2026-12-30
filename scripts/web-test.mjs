@@ -69,6 +69,15 @@ const evaluate = async (expression) =>
 const size = (width, height) =>
   call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
 
+/** Waits until the page has its links, which decide how high the header is. */
+async function loaded() {
+  for (let i = 0; i < 300; i++) {
+    if (await evaluate('document.querySelectorAll("nav a").length > 0')) return;
+    await sleep(100);
+  }
+  throw new Error("the page did not load");
+}
+
 /** Waits until the canvas shows something, and the same thing twice. */
 async function picture(file) {
   const box = await evaluate(`(({ x, y, width, height }) => ({ x, y, width, height }))(document.querySelector("canvas").getBoundingClientRect())`);
@@ -103,12 +112,13 @@ try {
     await size(width, height);
     await call("Page.navigate", { url: "about:blank" });
     await call("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/#${path.parse(scene).name}&time=0` });
-    await sleep(500);
+    await loaded();
     await size(width, height + (await evaluate('document.querySelector("header").offsetHeight')));
     const actual = path.join(out, scene);
     const before = await picture(actual);
-    // Edges come out differently than in Vulkan: up to 0.2% of pixels in these scenes.
-    const tolerance = ["--threshold", "8", "--max-fraction", "0.003"];
+    // Edges come out differently than in Vulkan: up to 0.2% of pixels in most scenes. Relief
+    // has edges everywhere.
+    const tolerance = ["--threshold", "8", "--max-fraction", scene === "streetlamp.png" ? "0.01" : "0.003"];
     const diff = spawnSync(rust3d, ["diff", ...tolerance, expected, actual], { encoding: "utf8" });
     check(scene, diff.status === 0, diff.stdout.replace(/\s+/g, " ") + diff.stderr);
 

@@ -14,8 +14,10 @@ step cargo clippy --workspace --all-targets --all-features --locked -- -D warnin
 
 # Before the tests, so that there are pictures to look at if they fail.
 gallery=0
+# GPUs round differently, which shows along the many edges of relief.
+[[ $RUST3D_ADAPTER == software ]] && differ=0.002 || differ=0.006
 step cargo run --locked -p rust3d-cli -- gallery examples/scenes \
-    --expected examples/expected --output out/gallery || gallery=$?
+    --expected examples/expected --output out/gallery --max-fraction "$differ" || gallery=$?
 
 step cargo test --workspace --all-features --locked
 

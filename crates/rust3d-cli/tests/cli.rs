@@ -34,6 +34,9 @@ fn the_example_scenes_look_as_they_should() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
     let (scenes, expected) = (root.join("scenes"), root.join("expected"));
     let output = temporary("gallery");
+    // The pictures were drawn on the CPU. GPUs round differently, which shows along the many
+    // edges of relief.
+    let software = std::env::var("RUST3D_ADAPTER").is_ok_and(|adapter| adapter == "software");
     let result = rust3d(&[
         "gallery",
         scenes.to_str().unwrap(),
@@ -41,6 +44,8 @@ fn the_example_scenes_look_as_they_should() {
         expected.to_str().unwrap(),
         "--output",
         output.to_str().unwrap(),
+        "--max-fraction",
+        if software { "0.002" } else { "0.006" },
     ]);
     let summary = json(&result);
     assert!(result.status.success(), "{summary:#}\nsee {}", output.join("index.html").display());

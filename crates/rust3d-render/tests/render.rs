@@ -1209,6 +1209,28 @@ fn relief_shades_itself_from_every_light() {
 }
 
 #[test]
+fn the_top_of_relief_is_fully_lit() {
+    // Nothing is higher than the geometry, so where the relief reaches it, it is as bright as
+    // without relief.
+    let sun = DirectionalLight::new(0xffffff, 2.0);
+    let sun = sun.at(-1.0, 0.5, 1.0).looking_at(0.0, 0.0, 0.0);
+    let lamp = PointLight::new(0xffffff, 2.0).at(-0.5, 0.3, 0.5);
+    for light in [sun, lamp] {
+        let top = StandardMaterial::new().height_map(heights(|_| 255)).relief(0.2);
+        let [actual, expected] = [top, StandardMaterial::new()].map(|material| {
+            let mut scene = Scene::new();
+            scene.add(Mesh::new(PlaneGeometry::new(2.0, 2.0), material));
+            scene.add(light.clone());
+            render(&scene)
+        });
+        for (x, y) in [(8, 8), (20, 40), (32, 32), (50, 21)] {
+            let [a, b] = [&actual, &expected].map(|image| image.pixel(x, y).unwrap());
+            assert!(a[0].abs_diff(b[0]) <= 2, "{a:?} instead of {b:?} at {x}, {y}");
+        }
+    }
+}
+
+#[test]
 fn relief_lies_as_deep_as_it_says() {
     // Everything is 0.2 below the geometry. Seen from the right at 45 degrees, that moves
     // the border between two colours by 0.2 * sin 45 = 0.1414 to the right.
