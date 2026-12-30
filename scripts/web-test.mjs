@@ -118,7 +118,7 @@ try {
     const before = await picture(actual);
     // Edges come out differently than in Vulkan: up to 0.2% of pixels in most scenes. Relief
     // has edges everywhere.
-    const tolerance = ["--threshold", "8", "--max-fraction", scene === "streetlamp.png" ? "0.01" : "0.003"];
+    const tolerance = ["--threshold", "8", "--max-fraction", scene === "streetlamp.png" ? "0.006" : "0.003"];
     const diff = spawnSync(rust3d, ["diff", ...tolerance, expected, actual], { encoding: "utf8" });
     check(scene, diff.status === 0, diff.stdout.replace(/\s+/g, " ") + diff.stderr);
 

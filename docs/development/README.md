@@ -31,7 +31,7 @@ since silently skipped tests prove nothing.
 Each scene in `examples/scenes` has an approved picture in `examples/expected`, drawn with lavapipe. Tests tolerate
 0.2% of pixels differing by more than 8/255; lavapipe, VROOOM, NVIDIA and Intel all pass. Most differences are in
 wireframes, because drivers may choose different pixels for lines, and along the edges of relief. The latter is why tests
-tolerate 0.6% unless `RUST3D_ADAPTER` is `software`: an Apple M1 Pro differs in 0.5% of `streetlamp`.
+tolerate 0.6% unless `RUST3D_ADAPTER` is `software`: an Apple M1 Pro differs in 0.3% of `streetlamp`.
 
 If a picture changes, look at `out/gallery/index.html`, which shows both pictures and marks the differences. To accept:
 
@@ -40,8 +40,9 @@ cargo run -p rust3d-cli -- gallery examples/scenes -o out/gallery \
     --expected examples/expected --adapter software --update
 ```
 
-Do not approve pictures from a GPU, or CI fails. macOS has no lavapipe, so draw them there in an Ubuntu 24.04 container with
-`mesa-vulkan-drivers`. On an M1 Pro that gave the same pictures as GitHub's runners.
+Do not approve pictures from a GPU, or CI fails. What lavapipe draws also depends on the processor: without AVX, so on ARM and in
+emulated containers, 0.6% of `streetlamp` differs from GitHub's runners. The other scenes come out the same. Without an x86 computer,
+take the picture from the `gallery` artifact of the failed run, after looking at it.
 
 To add a scene, put it in `examples/scenes` and do the same. The models are written by
 `scripts/make-rocket.py` and `scripts/make-walker.py`.
