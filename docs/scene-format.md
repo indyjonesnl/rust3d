@@ -234,9 +234,12 @@ extensions. Cameras are skipped silently. Files compressed with Draco, meshopt o
 
 ### Light
 
-`type` is `ambient`, `directional` (shines along local -Z; aim it with `look_at`) or `point`. All have
+`type` is `ambient`, `hemisphere` (from the sky and the ground), `directional` (shines along local -Z; aim it with `look_at`) or `point`. All have
 `intensity` (**required**) and `color` (`"#ffffff"`). As in three.js, an ambient intensity of about 3.14
 shows surfaces in their own colour.
+
+A `hemisphere` light has `color` for the light from above and `ground_color` (`"#ffffff"`) for the light from below; surfaces get a mix of
+these that follows from which way they face. Above is the object's own +Y. Like ambient light, it casts no shadows and does not reach surfaces with a light map.
 
 `directional` and `point` lights can have `baked` (`false`): their light is in the [light maps](#light-maps) already.
 

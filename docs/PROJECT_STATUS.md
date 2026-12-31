@@ -13,7 +13,7 @@ progress. Public on GitHub; no crates published.
   repeated, clamped or mirrored; blended, cut out or opaque
 - **glTF**: hierarchy, meshes, materials, lights; from Rust, in JSON scenes, and directly in every command. Limits are in
   [scene-format.md](scene-format.md#models)
-- **Lights**: ambient, directional, point; at most 16 directional and point lights together
+- **Lights**: ambient, hemisphere, directional, point; at most 16 directional and point lights together
 - **Shadows**: from one directional light, fitted to the scene, and up to four point lights; with `Quality::HIGH` softer with distance, as wide as the light
 - **Environments**: reflections and soft light from a studio, a sky, or a function; prepared on the CPU, so all drivers
   show the same
@@ -51,6 +51,7 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 | Soft shadows | The width and shape of an edge at two distances against geometry; surfaces up to 85 degrees from a wide light do not shadow themselves; `table`, `castle` and `still_life` looked at by eye. The shader translates to WebGL 2's language, but has not run in a browser |
 | Light maps and quality | Hand-computed colours; on an M1 Pro, all nine older scenes are bit for bit the same as before. The shader translates to WebGL 2's language, but has not run in a browser since |
 | Vertex colours | Hand-computed colours, lit and unlit; white ones change nothing with textures, light maps, relief, bloom, joints and shadows. Tints per object, in one draw |
+| Hemisphere light | Hand-computed colours at five angles, turned, and several together |
 | WebGL 2 | `tests/webgl.rs` translates every shader to its language, with all options off and on. Not run in a browser since |
 | Pictures looked at by eye | All scenes in `examples/scenes`; `lighting`, `procedural_geometry`, `headless`, `still_life` |
 | glTF | 35 of Khronos' sample models, looked at by eye; all of their test cards pass for what is supported. They are not in this repository. 60,000 randomly damaged ones, some animated or with a skeleton, caused no panic |

@@ -246,11 +246,14 @@ pub struct ScreenRect {
 /// A light.
 #[derive(Clone, Debug, Serialize)]
 pub struct LightReport {
-    /// `ambient`, `directional` or `point`.
+    /// `ambient`, `hemisphere`, `directional` or `point`.
     #[serde(rename = "type")]
     pub kind: &'static str,
     /// Colour.
     pub color: Color,
+    /// Colour from below, of a hemisphere light.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ground_color: Option<Color>,
     /// Intensity.
     pub intensity: f32,
     /// World-space unit vector the light travels along, if directional.
@@ -390,9 +393,15 @@ impl SceneReport {
                 ObjectKind::Light(light) => {
                     report.totals.lights += 1;
                     let (color, intensity) = light.color_and_intensity();
-                    any_light |= visit.visible && intensity > 0.0 && color != Color::BLACK;
+                    let ground_color = match light {
+                        Light::Hemisphere(l) => Some(l.ground_color),
+                        _ => None,
+                    };
+                    let dark = color == Color::BLACK && ground_color.unwrap_or(color) == color;
+                    any_light |= visit.visible && intensity > 0.0 && !dark;
                     let (kind, direction) = match light {
                         Light::Ambient(_) => ("ambient", None),
+                        Light::Hemisphere(_) => ("hemisphere", None),
                         Light::Directional(_) => {
                             let direction = visit.world.transform_vector3(Vec3::NEG_Z);
                             ("directional", Some(direction.normalize_or_zero().to_array()))
@@ -410,6 +419,7 @@ impl SceneReport {
                     light_report = Some(LightReport {
                         kind,
                         color,
+                        ground_color,
                         intensity,
                         direction,
                         cast_shadow: light.casts_shadow(),

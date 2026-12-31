@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AlphaMode, AmbientLight, Animation, BasicMaterial, BoxGeometry, BufferGeometry, Camera,
     Channel, Color, ConeGeometry, Curve, CurveError, CylinderGeometry, DirectionalLight,
-    Environment, Filter, Geometry, Light, Look, MapSlot, Material, Mesh, Object3D, ObjectId,
-    ObjectKind, OrthographicCamera, PerspectiveCamera, PlaneGeometry, PointLight, Scene,
+    Environment, Filter, Geometry, HemisphereLight, Light, Look, MapSlot, Material, Mesh, Object3D,
+    ObjectId, ObjectKind, OrthographicCamera, PerspectiveCamera, PlaneGeometry, PointLight, Scene,
     SphereGeometry, StandardMaterial, Texture, ToneMapping, TorusGeometry, Transform, Wrap,
 };
 
@@ -428,6 +428,14 @@ pub enum LightSpec {
         color: Color,
         intensity: f32,
     },
+    /// See [`HemisphereLight`].
+    Hemisphere {
+        #[serde(default = "defaults::white")]
+        color: Color,
+        #[serde(default = "defaults::white")]
+        ground_color: Color,
+        intensity: f32,
+    },
     /// See [`DirectionalLight`].
     Directional {
         #[serde(default = "defaults::white")]
@@ -709,6 +717,7 @@ impl Checker<'_> {
                 light,
             );
             let (LightSpec::Ambient { intensity, .. }
+            | LightSpec::Hemisphere { intensity, .. }
             | LightSpec::Directional { intensity, .. }
             | LightSpec::Point { intensity, .. }) = *light;
             self.not_negative(&format!("{path}.light"), "intensity", intensity);
@@ -1239,6 +1248,9 @@ impl LightSpec {
     fn build(&self) -> Light {
         match *self {
             Self::Ambient { color, intensity } => AmbientLight { color, intensity }.into(),
+            Self::Hemisphere { color, ground_color, intensity } => {
+                HemisphereLight { color, ground_color, intensity }.into()
+            }
             Self::Directional { color, intensity, cast_shadow, angular_size, baked } => {
                 DirectionalLight { color, intensity, cast_shadow, angular_size, baked }.into()
             }
@@ -1595,6 +1607,19 @@ mod tests {
             let problems = size(&format!(r#", "angular_size": {wrong}"#)).problems();
             assert_eq!(problems[0].path, "objects[0].light.angular_size");
         }
+    }
+
+    #[test]
+    fn hemisphere_lights_are_read() {
+        let file = with_objects(
+            r##"[{"light": {"type": "hemisphere", "color": "#f00", "ground_color": "#0f0", "intensity": 2}},
+                {"light": {"type": "hemisphere", "intensity": -1}}]"##,
+        );
+        let [sky, _] = &file.objects[..] else { panic!("not two objects") };
+        let expected = HemisphereLight::new(0xff0000, 0x00ff00, 2.0);
+        assert_eq!(sky.light.as_ref().unwrap().build(), expected.into());
+        assert_eq!(file.problems()[0].path, "objects[1].light.intensity");
+        assert_eq!(file.problems().len(), 1);
     }
 
     #[test]

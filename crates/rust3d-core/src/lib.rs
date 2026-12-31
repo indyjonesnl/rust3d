@@ -35,7 +35,7 @@ pub use geometry::{
     GeometryError, Influences, PlaneGeometry, SphereGeometry, TorusGeometry,
 };
 pub use glam as math;
-pub use light::{AmbientLight, DirectionalLight, Light, PointLight};
+pub use light::{AmbientLight, DirectionalLight, HemisphereLight, Light, PointLight};
 pub use look::Look;
 pub use material::{AlphaMode, BasicMaterial, MapSlot, Material, StandardMaterial};
 pub use orbit::OrbitControls;

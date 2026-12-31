@@ -144,3 +144,52 @@ fn a_tint_colors_only_marked_parts_and_differs_per_object() {
         }
     }
 }
+
+#[test]
+fn hemisphere_light_follows_the_normal() {
+    let (sky, ground) = (Color::linear(0.2, 0.6, 1.0), Color::linear(0.8, 0.3, 0.1));
+    let albedo = 0.7;
+    // A surface that is turned about X by this many degrees faces up by the sine of that.
+    let picture = |tilt: f32, light: Object3D| {
+        let mut scene = Scene::new();
+        let material = StandardMaterial::new().color(Color::linear(albedo, albedo, albedo));
+        scene.add(Mesh::new(PlaneGeometry::new(2.0, 2.0), material).rotated(-tilt, 0.0, 0.0));
+        scene.add(light);
+        render(&scene).pixel(32, 32).unwrap()
+    };
+    let expected = |up: f32, intensity: f32| {
+        let share = 0.5 * up + 0.5;
+        let part = |sky: f32, ground: f32| {
+            albedo * intensity / PI * (sky * share + ground * (1.0 - share))
+        };
+        Color::linear(part(sky.r, ground.r), part(sky.g, ground.g), part(sky.b, ground.b))
+    };
+    for tilt in [-80.0_f32, -30.0, 0.0, 45.0, 80.0] {
+        let light = HemisphereLight::new(sky, ground, 2.5);
+        assert_close(picture(tilt, light.into()), expected(tilt.to_radians().sin(), 2.5));
+        // Where it is does not matter, which way it is turned does.
+        assert_close(
+            picture(tilt, light.at(9.0, -5.0, 3.0).rotated(180.0, 0.0, 0.0)),
+            expected(-tilt.to_radians().sin(), 2.5),
+        );
+    }
+}
+
+#[test]
+fn hemisphere_lights_add_up_and_leave_light_maps_alone() {
+    let light = HemisphereLight::new(0xffffff, 0x000000, 1.0);
+    let map = Texture::new(1, 1, vec![[0, 0, 0, 255]]).unwrap();
+    for (material, expected) in [
+        // Half of each, on a wall, and all of the ambient light.
+        (StandardMaterial::new(), (0.5 + 0.5 + 0.25) / PI),
+        (StandardMaterial::new().light_map(map), 0.0),
+    ] {
+        let mut scene = Scene::new();
+        scene.add(Mesh::new(PlaneGeometry::new(2.0, 2.0), material));
+        scene.add(light);
+        scene.add(light.rotated(0.0, 0.0, 90.0));
+        scene.add(AmbientLight::new(0xffffff, 0.25));
+        let color = Color::linear(expected, expected, expected);
+        assert_close(render(&scene).pixel(32, 32).unwrap(), color);
+    }
+}

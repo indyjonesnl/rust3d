@@ -29,8 +29,9 @@ const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// `Frame` in the shader, in floats.
-const FRAME_FLOATS: usize =
-    16 + 4 + 4 + 4 + 16 + 4 + 9 * 4 + MAX_LIGHTS * 8 + 4 + MAX_LAMP_SHADOWS * 4;
+const FRAME_FLOATS: usize = LAMPS + MAX_LAMP_SHADOWS * 4 + 3 * 4;
+/// Where `lamps` starts in `Frame`.
+const LAMPS: usize = 16 + 4 + 4 + 4 + 16 + 4 + 9 * 4 + MAX_LIGHTS * 8 + 4;
 /// Room for one `Frame`, in floats: a multiple of 256 bytes, as `OBJECT_STRIDE`.
 const FRAME_STRIDE: usize = FRAME_FLOATS.next_multiple_of(64);
 /// `Object` in the shader, in floats: 256 bytes, the largest alignment any adapter may
@@ -1296,6 +1297,8 @@ struct PipelineKey {
     occlusion: bool,
     /// Point lights cast shadows.
     lamp_shadows: bool,
+    /// There are hemisphere lights.
+    hemisphere: bool,
 }
 
 /// What varies between the pipelines that draw only depth.
@@ -1588,6 +1591,7 @@ impl Pipelines {
                             ("RELIEF_SAMPLES", f64::from(quality.relief_samples)),
                             ("OCCLUSION", f64::from(u8::from(key.occlusion))),
                             ("LAMP_SHADOWS", f64::from(u8::from(key.lamp_shadows))),
+                            ("HEMISPHERE", f64::from(u8::from(key.hemisphere))),
                             ("LIGHT_MAP", f64::from(u8::from(key.light_map))),
                         ],
                         ..Default::default()
@@ -1748,6 +1752,8 @@ impl<'a> FrameData<'a> {
         }
 
         let mut ambient = Vec3::ZERO;
+        // How ambient light changes along x, y and z of the normal.
+        let mut hemisphere = [Vec3::ZERO; 3];
         let mut lights: Vec<[f32; 8]> = Vec::new();
         let mut groups: HashMap<Group, usize> = HashMap::new();
         let mut joints: Vec<f32> = Vec::new();
@@ -1768,6 +1774,17 @@ impl<'a> FrameData<'a> {
                     let position = match light {
                         Light::Ambient(_) => {
                             ambient += color;
+                            continue;
+                        }
+                        Light::Hemisphere(l) => {
+                            // Halfway between the colours, and half their difference up and down.
+                            let ground = l.ground_color;
+                            let ground = Vec3::new(ground.r, ground.g, ground.b) * intensity;
+                            ambient += (color + ground) * 0.5;
+                            let up = visit.world.transform_vector3(Vec3::Y).normalize_or(Vec3::Y);
+                            for (change, up) in hemisphere.iter_mut().zip(up.to_array()) {
+                                *change += (color - ground) * 0.5 * up;
+                            }
                             continue;
                         }
                         Light::Point(_) => visit.world.w_axis.truncate().extend(1.0),
@@ -1837,6 +1854,7 @@ impl<'a> FrameData<'a> {
                         bloom,
                         occlusion: false,
                         lamp_shadows: false,
+                        hemisphere: false,
                     };
                     let casts_shadow = pipeline.is_solid() && mesh.cast_shadow;
                     if casts_shadow {
@@ -1902,6 +1920,7 @@ impl<'a> FrameData<'a> {
             let lit = matches!(item.mesh.material, Material::Standard(_));
             item.pipeline.occlusion = occlusion && lit && item.pipeline.is_solid();
             item.pipeline.lamp_shadows = lit && !lamp_faces.is_empty();
+            item.pipeline.hemisphere = lit && hemisphere != [Vec3::ZERO; 3];
         }
         // Opaque meshes by group, then transparent ones from back to front.
         items.sort_by(|a, b| match (a.pipeline.transparent, b.pipeline.transparent) {
@@ -1961,12 +1980,14 @@ impl<'a> FrameData<'a> {
         uniforms.extend([0.0, (environment::LEVELS - 1) as f32, tone_mapping, exposure]);
         uniforms.extend([0.0; 9 * 4]);
         uniforms.extend(lights.as_flattened());
-        uniforms.resize(FRAME_FLOATS - 4 - MAX_LAMP_SHADOWS * 4, 0.0);
+        uniforms.resize(LAMPS - 4, 0.0);
         let inverse = projection.inverse();
         let (z, w) = (inverse.z_axis, inverse.w_axis);
         uniforms.extend([z.z, w.z, z.w, w.w]);
         uniforms.extend(lamp_uniforms.as_flattened());
-        uniforms.resize(FRAME_FLOATS, 0.0);
+        uniforms.resize(LAMPS + MAX_LAMP_SHADOWS * 4, 0.0);
+        uniforms.extend(hemisphere.iter().flat_map(|change| change.extend(0.0).to_array()));
+        debug_assert_eq!(uniforms.len(), FRAME_FLOATS);
         let sun_shadow = shadow.is_some();
         Ok(Self { uniforms, objects, joints, draws, sun_shadow, lamp_faces, occlusion })
     }

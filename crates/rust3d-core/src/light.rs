@@ -9,6 +9,8 @@ use crate::Color;
 pub enum Light {
     /// Uniform light from everywhere.
     Ambient(AmbientLight),
+    /// Light from the sky above and the ground below.
+    Hemisphere(HemisphereLight),
     /// Parallel rays, like the sun.
     Directional(DirectionalLight),
     /// Light radiating from a point.
@@ -22,6 +24,35 @@ pub struct AmbientLight {
     pub color: Color,
     /// Brightness multiplier.
     pub intensity: f32,
+}
+
+/// Light from the sky above and, reflected, from the ground below: soft light outdoors that
+/// costs no more than ambient light.
+///
+/// A surface that faces up gets the colour of the sky, one that faces down that of the ground,
+/// and others a mix. Up is the object's local +Y, so rotate it to change that; unlike in
+/// three.js, its position does not matter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HemisphereLight {
+    /// Colour of the light from above.
+    pub color: Color,
+    /// Colour of the light from below.
+    pub ground_color: Color,
+    /// Brightness multiplier. As with ambient light, π shows a surface in its own colour.
+    pub intensity: f32,
+}
+
+impl HemisphereLight {
+    /// Creates the light from the colours of the sky and the ground.
+    pub fn new(sky: impl Into<Color>, ground: impl Into<Color>, intensity: f32) -> Self {
+        Self { color: sky.into(), ground_color: ground.into(), intensity }
+    }
+}
+
+impl From<HemisphereLight> for Light {
+    fn from(light: HemisphereLight) -> Self {
+        Self::Hemisphere(light)
+    }
 }
 
 /// Parallel light travelling along the object's local -Z axis.
@@ -155,16 +186,17 @@ impl Light {
     /// Whether opaque meshes block this light.
     pub fn casts_shadow(&self) -> bool {
         match self {
-            Self::Ambient(_) => false,
+            Self::Ambient(_) | Self::Hemisphere(_) => false,
             Self::Directional(l) => l.cast_shadow,
             Self::Point(l) => l.cast_shadow,
         }
     }
 
-    /// The light's colour and intensity.
+    /// The light's colour and intensity. Of a hemisphere light, the colour of the sky.
     pub fn color_and_intensity(&self) -> (Color, f32) {
         match self {
             Self::Ambient(l) => (l.color, l.intensity),
+            Self::Hemisphere(l) => (l.color, l.intensity),
             Self::Directional(l) => (l.color, l.intensity),
             Self::Point(l) => (l.color, l.intensity),
         }
@@ -174,7 +206,7 @@ impl Light {
     pub fn is_baked(&self) -> bool {
         match self {
             // Light maps replace ambient light altogether.
-            Self::Ambient(_) => false,
+            Self::Ambient(_) | Self::Hemisphere(_) => false,
             Self::Directional(l) => l.baked,
             Self::Point(l) => l.baked,
         }

@@ -17,6 +17,8 @@ override RELIEF_SAMPLES = 0u;
 override OCCLUSION = false;
 // Whether point lights cast shadows.
 override LAMP_SHADOWS = false;
+// Whether there are hemisphere lights.
+override HEMISPHERE = false;
 // Whether to draw what the camera sees instead of the shadow map.
 override SEEN = false;
 // For `vertex_extra` and `fragment_extra`: whether joints move the mesh, and whether it has a
@@ -55,6 +57,8 @@ struct Frame {
     // For each row of `lamp_shadows`: between which distances from the light it sees things,
     // and the radius of the light.
     lamps: array<vec4f, MAX_LAMP_SHADOWS>,
+    // How ambient light changes with the normal, for each of its directions: hemisphere lights.
+    hemisphere: array<vec4f, 3>,
 }
 
 struct Object {
@@ -937,7 +941,11 @@ fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f, tint: vec
     let f0 = mix(vec3f(0.04), color, metalness);
 
     // A light map knows better than ambient light how much arrives, also in corners.
-    let even = select(frame.ambient.rgb * occlusion * open, baked, has_light_map);
+    var ambient = frame.ambient.rgb;
+    if HEMISPHERE {
+        ambient += frame.hemisphere[0].rgb * n.x + frame.hemisphere[1].rgb * n.y + frame.hemisphere[2].rgb * n.z;
+    }
+    let even = select(ambient * occlusion * open, baked, has_light_map);
     // What is left for light that is in the map already: shine.
     let shine = select(albedo, vec3f(0.0), has_light_map);
     var radiance = emissive + even * albedo / PI;

@@ -71,3 +71,5 @@ Then: vertex colours. `BufferGeometry::colors` (`colors` in JSON), `Geometry::me
 
 Then: tints. `Mesh::tint` colours the parts of a mesh that `BufferGeometry::tint_mask` or `Geometry::tintable` mark, differently for each object (`tint` and
 `tint_mask` in JSON). `Mesh` has a new field.
+
+Then: hemisphere lights, soft light from the sky and the ground: `HemisphereLight`, `hemisphere` in JSON.
