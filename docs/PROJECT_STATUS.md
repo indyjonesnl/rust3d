@@ -31,7 +31,7 @@ progress. Public on GitHub; no crates published.
 - **Several views**: up to 32 cameras in one frame, each with its own part of the output, background, fog and lights; from Rust
 - **For agents**: JSON scenes, validation, reports, the `rust3d` command
 - **Snapshots**: `rust3d::snapshot` gives Rust programs what `render` and `inspect` give scene files; see [agents.md](agents.md)
-- **Gallery**: `rust3d gallery` draws all scenes, compares them with approved pictures and writes a page; twelve example scenes
+- **Gallery**: `rust3d gallery` draws all scenes, compares them with approved pictures and writes a page; thirteen example scenes
 - **Picking**: `Camera::ray` and `Scene::raycast`, clicks and taps in windows and browsers, and `rust3d pick` for a pixel
 - **Animation**: position, rotation and scale over time, blended by weight; from Rust, JSON and glTF. `--time` shows any moment
 - **Many objects**: equal meshes are drawn together, and what is out of view is skipped; `examples/asteroids` has 10,000
@@ -79,6 +79,7 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 
 ## Known issues
 
+- The approved picture of `village` was drawn on an M1 Pro, the others on a CPU. If CI finds too many differences, approve the picture that CI draws.
 - Relief does not change outlines, and its shadows fall only on itself.
 - Soft shadows of several lamps are slow, about 8 ms each on an M1 Pro ([ADR 21](decisions/0021-lamp-shadows.md)). Shadow maps of lamps are drawn again in every frame, also when nothing moves.
 - Occlusion is left out when a frame has several views.

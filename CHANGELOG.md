@@ -88,3 +88,5 @@ Then: more shapes. `CircleGeometry`, `RingGeometry`, `CapsuleGeometry`, `Octahed
 
 Then: `DirectionalLight::shadow_area` (`shadow_area` in JSON) keeps shadows sharp in large scenes. `Renderer::draw_calls` tells how well meshes were
 grouped. `DirectionalLight` has a new field.
+
+Then: an example scene, `village.json`, with most of the above.
