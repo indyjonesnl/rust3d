@@ -10,7 +10,7 @@ let font = Font::new(std::fs::read("font.ttf")?)?;
 let title = Text::new(&font, 48.0, "A village by the river").wrap(400.0).align(Align::Center).layout();
 
 let mut overlay = Overlay::new();
-let panel = Rect::new(40.0, 40.0, 440.0, title.height + 40.0);
+let panel = Rect::new(40.0, 40.0, 440.0, title.height() + 40.0);
 overlay.shape(panel, Shape::new(0xfffaf0).radius(16.0).border(2.0, 0x7a5c3a)
     .shadow(Shadow::new((0x000000, 0.4), 24.0).offset(0.0, 8.0)));
 overlay.text(&title, panel.x + 20.0, panel.y + 20.0, 0x2b1d12);
@@ -44,8 +44,8 @@ To check that text is large enough to read, or stays inside its panel, look at w
 ```rust,ignore
 for run in overlay.text_runs() {
     // From the font's highest ascender to its lowest descender, in pixels.
-    assert!(run.bounds.height >= 24.0, "too small: {}", run.text);
-    // `run.ink` is the box around what is really drawn, `run.clip` what is visible of it.
+    assert!(run.bounds().height >= 24.0, "too small: {}", run.text());
+    // `run.ink()` is the box around what is really drawn, `run.clip()` what is visible of it.
 }
 ```
 

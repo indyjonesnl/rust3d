@@ -26,7 +26,6 @@ wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 web-sys.workspace = true
 
-# To check that shaders work in WebGL 2.
 [dev-dependencies]
 naga.workspace = true
 
