@@ -498,7 +498,7 @@ impl Renderer {
         for draw in &frame.draws {
             if draw.visible > 0 {
                 self.pipelines.prepare(&self.device, draw.pipeline);
-                if frame.occlusion && draw.pipeline.is_solid() {
+                if frame.occlusion && draw.pipeline.is_seen() {
                     self.pipelines.prepare_shadow(&self.device, draw.depth_pipeline());
                 }
             }
@@ -710,7 +710,7 @@ impl Renderer {
             ..Default::default()
         });
         pass.set_bind_group(0, &self.frame_uniforms.bind_group, &[0]);
-        let solid = |draw: &&Draw<'_>| draw.visible > 0 && draw.pipeline.is_solid();
+        let solid = |draw: &&Draw<'_>| draw.visible > 0 && draw.pipeline.is_seen();
         for draw in frame.draws.iter().filter(solid) {
             if matches!(draw.mesh.material.alpha_mode(), AlphaMode::Cutoff(_)) {
                 pass.set_bind_group(3, self.textures.bind_group(&draw.textures), &[]);
@@ -1278,6 +1278,10 @@ fn edges(indices: &[u32]) -> Vec<[u32; 2]> {
 struct PipelineKey {
     lines: bool,
     transparent: bool,
+    /// Adds its colour to what is there.
+    additive: bool,
+    /// Hides what is drawn behind it later.
+    depth_write: bool,
     double_sided: bool,
     /// The transform mirrors, which reverses the winding.
     mirrored: bool,
@@ -1318,6 +1322,11 @@ impl PipelineKey {
     /// Whether it needs what `vertex_extra` in the shader does.
     fn is_extra(self) -> bool {
         self.colors
+    }
+
+    /// Whether it belongs in the depth of what the camera sees.
+    fn is_seen(self) -> bool {
+        self.is_solid() && self.depth_write
     }
 
     fn is_solid(self) -> bool {
@@ -1565,8 +1574,7 @@ impl Pipelines {
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
-                    // Transparent surfaces must not hide each other.
-                    depth_write_enabled: Some(!key.transparent),
+                    depth_write_enabled: Some(key.depth_write),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
                     stencil: Default::default(),
                     bias: Default::default(),
@@ -1595,6 +1603,7 @@ impl Pipelines {
                             ("LAMP_SHADOWS", f64::from(u8::from(key.lamp_shadows))),
                             ("HEMISPHERE", f64::from(u8::from(key.hemisphere))),
                             ("FOG", f64::from(u8::from(key.fog))),
+                            ("ADDITIVE", f64::from(u8::from(key.additive))),
                             ("LIGHT_MAP", f64::from(u8::from(key.light_map))),
                         ],
                         ..Default::default()
@@ -1602,7 +1611,12 @@ impl Pipelines {
                     targets: &[*format, film::LIGHT_FORMAT].map(|format| {
                         Some(wgpu::ColorTargetState {
                             format,
-                            blend: key.transparent.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                            blend: match key.additive {
+                                true => Some(ADDITIVE_BLENDING),
+                                false => {
+                                    key.transparent.then_some(wgpu::BlendState::ALPHA_BLENDING)
+                                }
+                            },
                             write_mask: wgpu::ColorWrites::ALL,
                         })
                     })[..if key.bloom { 2 } else { 1 }],
@@ -1613,6 +1627,20 @@ impl Pipelines {
         });
     }
 }
+
+/// Adds colour, as much as it is opaque, and leaves the opacity of the picture alone.
+const ADDITIVE_BLENDING: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::SrcAlpha,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Zero,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    },
+};
 
 /// Which sides of triangles are drawn.
 fn faces(both: bool, mirrored: bool) -> wgpu::PrimitiveState {
@@ -1844,6 +1872,8 @@ impl<'a> FrameData<'a> {
                     let pipeline = PipelineKey {
                         lines: mesh.material.is_wireframe(),
                         transparent: mesh.material.is_transparent(),
+                        additive: mesh.material.alpha_mode() == AlphaMode::Add,
+                        depth_write: mesh.material.writes_depth(),
                         double_sided: mesh.material.is_double_sided(),
                         mirrored,
                         detailed: mesh
@@ -1922,7 +1952,7 @@ impl<'a> FrameData<'a> {
             && (ambient != Vec3::ZERO || scene.environment.is_some());
         for item in &mut items {
             let lit = matches!(item.mesh.material, Material::Standard(_));
-            item.pipeline.occlusion = occlusion && lit && item.pipeline.is_solid();
+            item.pipeline.occlusion = occlusion && lit && item.pipeline.is_seen();
             item.pipeline.lamp_shadows = lit && !lamp_faces.is_empty();
             item.pipeline.hemisphere = lit && hemisphere != [Vec3::ZERO; 3];
         }

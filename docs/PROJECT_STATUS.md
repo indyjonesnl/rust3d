@@ -15,6 +15,7 @@ progress. Public on GitHub; no crates published.
   [scene-format.md](scene-format.md#models)
 - **Lights**: ambient, hemisphere, directional, point; at most 16 directional and point lights together
 - **Shadows**: from one directional light, fitted to the scene, and up to four point lights; with `Quality::HIGH` softer with distance, as wide as the light
+- **Glows**: materials that add their colour to what is behind them, and a choice of what hides what
 - **Fog**: by distance along the view, as in three.js; materials can opt out
 - **Environments**: reflections and soft light from a studio, a sky, or a function; prepared on the CPU, so all drivers
   show the same
@@ -54,6 +55,7 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 | Vertex colours | Hand-computed colours, lit and unlit; white ones change nothing with textures, light maps, relief, bloom, joints and shadows. Tints per object, in one draw |
 | Hemisphere light | Hand-computed colours at five angles, turned, and several together |
 | Fog | Hand-computed colours at four distances seen at an angle, lit with tone mapping and unlit |
+| Additive materials | Hand-computed sums in any order, with bloom, behind opaque things and in fog; what depth hides, opaque and transparent |
 | WebGL 2 | `tests/webgl.rs` translates every shader to its language, with all options off and on. Not run in a browser since |
 | Pictures looked at by eye | All scenes in `examples/scenes`; `lighting`, `procedural_geometry`, `headless`, `still_life` |
 | glTF | 35 of Khronos' sample models, looked at by eye; all of their test cards pass for what is supported. They are not in this repository. 60,000 randomly damaged ones, some animated or with a skeleton, caused no panic |

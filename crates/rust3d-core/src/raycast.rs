@@ -162,7 +162,7 @@ fn shows(material: &Material, uv: Vec2) -> bool {
     let texel = material.map(MapSlot::Color).map_or(1.0, |texture| alpha(texture, uv));
     let alpha = texel * material.opacity();
     match material.alpha_mode() {
-        AlphaMode::Blend => alpha > 0.0,
+        AlphaMode::Blend | AlphaMode::Add => alpha > 0.0,
         AlphaMode::Cutoff(cutoff) => alpha >= cutoff,
         AlphaMode::Opaque => true,
     }

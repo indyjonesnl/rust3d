@@ -263,3 +263,76 @@ fn materials_can_stay_out_of_the_fog() {
     // The background has no distance.
     assert_close(image.pixel(2, 2).unwrap(), Color::linear(0.0, 0.0, 1.0));
 }
+
+/// A square of 1 x 1.
+fn square(material: impl Into<Material>) -> Mesh {
+    Mesh::new(PlaneGeometry::new(1.0, 1.0), material)
+}
+
+fn centre(scene: &Scene) -> [u8; 4] {
+    render(scene).pixel(32, 32).unwrap()
+}
+
+#[test]
+fn additive_surfaces_add_light_in_any_order() {
+    let glow = |color: Color, opacity: f32| {
+        square(BasicMaterial::new().color(color).opacity(opacity).alpha_mode(AlphaMode::Add))
+    };
+    for bloom in [0.0, 1e-6] {
+        for swap in [1.0, -1.0] {
+            let mut scene = Scene::new();
+            scene.look.bloom = bloom;
+            scene.background = Color::linear(0.1, 0.1, 0.1);
+            scene.add(square(BasicMaterial::new().color(Color::linear(0.0, 0.2, 0.4))));
+            scene.add(glow(Color::linear(0.3, 0.1, 0.0), 1.0).at(0.0, 0.0, 1.0));
+            scene.add(glow(Color::linear(0.4, 0.4, 0.8), 0.5).at(0.0, 0.0, 1.0 + 0.5 * swap));
+            assert_close(centre(&scene), Color::linear(0.5, 0.5, 0.8));
+            // Behind something opaque, it does not show.
+            scene.add(square(BasicMaterial::new().color(0x336699)).at(0.0, 0.0, 2.0));
+            assert_close(centre(&scene), Color::hex(0x336699));
+        }
+    }
+}
+
+#[test]
+fn additive_surfaces_fade_away_in_fog() {
+    let mut scene = Scene::new();
+    // Halfway through the fog at 5 from the camera, and the background is not in it.
+    scene.background = Color::linear(0.2, 0.2, 0.2);
+    scene.fog = Some(Fog::new(Color::WHITE, 4.0, 6.0));
+    let color = Color::linear(0.4, 0.0, 0.0);
+    scene.add(square(BasicMaterial::new().color(color).alpha_mode(AlphaMode::Add)));
+    assert_close(centre(&scene), Color::linear(0.4, 0.2, 0.2));
+}
+
+#[test]
+fn depth_write_decides_what_is_hidden_later() {
+    // Opaque meshes are drawn in the order in which they were added.
+    let scene = |front: BasicMaterial, back: BasicMaterial| {
+        let mut scene = Scene::new();
+        scene.add(square(front).at(0.0, 0.0, 1.0));
+        scene.add(square(back));
+        scene
+    };
+    let (red, blue) = (BasicMaterial::new().color(0xff0000), BasicMaterial::new().color(0x0000ff));
+    assert_eq!(centre(&scene(red.clone(), blue.clone())), [255, 0, 0, 255]);
+    assert_eq!(centre(&scene(red.depth_write(false), blue.clone())), [0, 0, 255, 255]);
+
+    // Two sides of one transparent mesh, the nearer one first. Only without depth does the
+    // farther one show through it.
+    let sides = BufferGeometry::new(vec![
+        [-1.0, -1.0, 1.0],
+        [1.0, -1.0, 1.0],
+        [0.0, 1.0, 1.0],
+        [-1.0, -1.0, 0.0],
+        [1.0, -1.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ]);
+    let sides = sides.build().unwrap();
+    for (depth_write, expected) in [(false, 0.75), (true, 0.5)] {
+        let glass = BasicMaterial::new().opacity(0.5).depth_write(depth_write);
+        let mut scene = Scene::new();
+        scene.add(Mesh::new(sides.clone(), glass));
+        assert_close(centre(&scene), Color::linear(expected, expected, expected));
+    }
+}

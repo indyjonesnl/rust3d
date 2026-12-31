@@ -10,8 +10,8 @@ use glam::{Mat4, Vec3, Vec4};
 use serde::Serialize;
 
 use crate::{
-    Aabb, Animation, Camera, Color, Filter, Fog, Light, Look, MapSlot, Material, ObjectKind, Scene,
-    Texture, ToneMapping, Wrap,
+    Aabb, AlphaMode, Animation, Camera, Color, Filter, Fog, Light, Look, MapSlot, Material,
+    ObjectKind, Scene, Texture, ToneMapping, Wrap,
 };
 
 /// A scene as seen by one camera. Serialises to JSON.
@@ -179,6 +179,9 @@ pub struct MeshReport {
     pub maps: Vec<TextureReport>,
     /// Opacity.
     pub opacity: f32,
+    /// Whether its colour is added to what is behind it.
+    #[serde(skip_serializing_if = "is_false")]
+    pub additive: bool,
     /// Whether it may block light. Transparent and wireframe meshes do not, whatever this says.
     pub cast_shadow: bool,
     /// World-space bounds.
@@ -395,6 +398,7 @@ impl SceneReport {
                         color: mesh.material.color(),
                         maps: mesh.material.maps().map(TextureReport::new).collect(),
                         opacity: mesh.material.opacity(),
+                        additive: mesh.material.alpha_mode() == AlphaMode::Add,
                         cast_shadow: mesh.cast_shadow,
                         world_bounds: bounds.into(),
                         screen,

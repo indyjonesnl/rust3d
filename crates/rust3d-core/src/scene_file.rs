@@ -355,6 +355,8 @@ pub enum MaterialSpec {
         double_sided: bool,
         #[serde(default = "defaults::yes")]
         fog: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        depth_write: Option<bool>,
     },
     /// See [`StandardMaterial`].
     Standard {
@@ -401,6 +403,8 @@ pub enum MaterialSpec {
         double_sided: bool,
         #[serde(default = "defaults::yes")]
         fog: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        depth_write: Option<bool>,
     },
 }
 
@@ -546,6 +550,7 @@ impl Default for MaterialSpec {
             wireframe: false,
             double_sided: false,
             fog: true,
+            depth_write: None,
         }
     }
 }
@@ -1173,18 +1178,26 @@ impl MaterialSpec {
     fn build(&self, files: &Files) -> Material {
         let map = |slot| self.map(slot).map(|map| map.build(files));
         match *self {
-            Self::Basic { color, opacity, alpha_mode, wireframe, double_sided, fog, .. } => {
-                BasicMaterial {
-                    color,
-                    color_map: map(MapSlot::Color),
-                    opacity,
-                    alpha_mode,
-                    wireframe,
-                    double_sided,
-                    fog,
-                }
-                .into()
+            Self::Basic {
+                color,
+                opacity,
+                alpha_mode,
+                wireframe,
+                double_sided,
+                fog,
+                depth_write,
+                ..
+            } => BasicMaterial {
+                color,
+                color_map: map(MapSlot::Color),
+                opacity,
+                alpha_mode,
+                wireframe,
+                double_sided,
+                fog,
+                depth_write,
             }
+            .into(),
             Self::Standard {
                 color,
                 roughness,
@@ -1199,6 +1212,7 @@ impl MaterialSpec {
                 wireframe,
                 double_sided,
                 fog,
+                depth_write,
                 ..
             } => {
                 let metallic_roughness_map = map(MapSlot::MetallicRoughness);
@@ -1230,6 +1244,7 @@ impl MaterialSpec {
                     wireframe,
                     double_sided,
                     fog,
+                    depth_write,
                 }
                 .into()
             }
@@ -1583,6 +1598,21 @@ mod tests {
         let file = SceneFile::parse(&radius("2")).unwrap();
         assert_eq!(file.build().unwrap().0.occlusion_radius, 2.0);
         assert_eq!(SceneFile::parse(&radius("-1")).unwrap().problems().len(), 1);
+    }
+
+    #[test]
+    fn additive_materials_and_depth_are_read() {
+        let file = with_objects(
+            r##"[{"mesh": {"geometry": {"type": "plane", "size": [1, 1]},
+                "material": {"type": "basic", "alpha_mode": "add"}}},
+                {"mesh": {"geometry": {"type": "plane", "size": [1, 1]},
+                "material": {"type": "standard", "opacity": 0.5, "depth_write": true}}}]"##,
+        );
+        let (scene, _) = file.build().unwrap();
+        let material = |i: usize| &scene[scene.roots()[i]].mesh().unwrap().material;
+        assert_eq!(material(0).alpha_mode(), AlphaMode::Add);
+        assert_eq!([material(0), material(1)].map(Material::is_transparent), [true, true]);
+        assert_eq!([material(0), material(1)].map(Material::writes_depth), [false, true]);
     }
 
     #[test]

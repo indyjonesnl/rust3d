@@ -21,6 +21,8 @@ override LAMP_SHADOWS = false;
 override HEMISPHERE = false;
 // Whether there is fog.
 override FOG = false;
+// Whether the colour is added to what is there.
+override ADDITIVE = false;
 // Whether to draw what the camera sees instead of the shadow map.
 override SEEN = false;
 // For `vertex_extra` and `fragment_extra`: whether joints move the mesh, and whether it has a
@@ -884,7 +886,8 @@ fn fogged(clear: Shaded, world: vec3f) -> Shaded {
         return clear;
     }
     let amount = smoothstep(0.0, 1.0, dot(frame.fog_depth, vec4f(world, 1.0)));
-    let fog = frame.fog.rgb;
+    // What is behind an additive surface has its fog already.
+    let fog = select(frame.fog.rgb, vec3f(0.0), ADDITIVE);
     return Shaded(
         vec4f(mix(clear.color.rgb, fog, amount), clear.color.a),
         vec4f(mix(clear.light.rgb, fog, amount), clear.light.a),

@@ -75,3 +75,5 @@ Then: tints. `Mesh::tint` colours the parts of a mesh that `BufferGeometry::tint
 Then: hemisphere lights, soft light from the sky and the ground: `HemisphereLight`, `hemisphere` in JSON.
 
 Then: fog. `Scene::fog` (`fog` in JSON), and `fog(false)` for materials that stay clear. `Scene`, both materials, `SceneFile` and `SceneReport` have a new field.
+
+Then: `AlphaMode::Add` (`"add"` in JSON) for glows, and `depth_write` for materials. `AlphaMode` has a new variant, and both materials have a new field.

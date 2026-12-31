@@ -146,6 +146,7 @@ All fields are **required** except `segments` and those marked optional. Shapes 
 | `wireframe` | `false` | yes | yes |
 | `double_sided` | `false` | yes | yes |
 | `fog` | `true` | yes | yes |
+| `depth_write` | `true` if opaque | yes | yes | Whether it hides what is drawn behind it later |
 | `roughness` | 1 | yes | |
 | `metalness` | 0, or 1 with `metallic_roughness_map` | yes | |
 | `metallic_roughness_map` | none | yes | |
@@ -163,7 +164,8 @@ All fields are **required** except `segments` and those marked optional. Shapes 
 `type` (**required**) is `standard` or `basic`; `basic` ignores lights. Without a material, a mesh is matte white.
 
 `alpha_mode` tells what transparent pixels and `opacity` mean: `"blend"` shows what is behind, `{ "cutoff": 0.5 }`
-leaves out pixels that are less opaque than that, and `"opaque"` ignores transparency. Use a cutoff for leaves and
+leaves out pixels that are less opaque than that, `"opaque"` ignores transparency, and `"add"` adds the colour to what is behind it, for
+glows and beams of light. Use a cutoff for leaves and
 fences: unlike blended ones they cast shadows and never overlap wrongly.
 
 #### Textures
