@@ -29,6 +29,8 @@ gltf = { version = "1.4", default-features = false, features = [
     "KHR_materials_unlit",
 ] }
 log = "0.4"
+# Only in tests: what wgpu translates shaders for WebGL with. The same version as wgpu's.
+naga = { version = "31.0", features = ["glsl-out", "wgsl-in"] }
 png = "0.18"
 pollster = "1.0"
 serde = { version = "1.0", features = ["derive"] }

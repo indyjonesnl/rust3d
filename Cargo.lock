@@ -1691,6 +1691,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "log",
+ "naga",
  "pollster",
  "rust3d-assets",
  "rust3d-core",

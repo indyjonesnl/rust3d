@@ -43,6 +43,9 @@ const MAX_INSTANCES: usize = 64;
 const OBJECTS_FLOATS: usize = MAX_INSTANCES * OBJECT_STRIDE;
 /// Matrices in each row of the texture with joints.
 const JOINTS_PER_ROW: usize = 256;
+/// Bytes per instance of the buffer that stands in for what a mesh lacks: enough for any of
+/// the layouts below.
+const STAND_IN_BYTES: usize = 24;
 /// Floats per joint: three texels, the upper rows of a matrix.
 const JOINT_FLOATS: usize = 12;
 
@@ -186,6 +189,15 @@ impl RendererBuilder {
             OBJECTS_FLOATS,
             Some(&joints.create_view(&Default::default())),
         );
+        // White, for as many instances as one draw can have.
+        let stand_in: Vec<f32> = (0..MAX_INSTANCES * STAND_IN_BYTES / size_of::<f32>())
+            .map(|i| if i % 4 == 3 { 0.0 } else { 1.0 })
+            .collect();
+        let stand_in = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("rust3d stand-in"),
+            contents: bytemuck::cast_slice(&stand_in),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
         let renderer = Renderer {
             attachments: Attachments::new(
                 &device,
@@ -207,6 +219,7 @@ impl RendererBuilder {
             frame_uniforms,
             object_uniforms,
             joints,
+            stand_in,
             output,
             error,
             queue,
@@ -250,6 +263,8 @@ pub struct Renderer {
     object_uniforms: Uniforms,
     /// The matrices of all joints in the frame, bound with `object_uniforms`.
     joints: wgpu::Texture,
+    /// Vertex data for what a mesh lacks; see `extra_vertex_buffers`.
+    stand_in: wgpu::Buffer,
     surroundings: Surroundings,
     /// Uploaded geometries by address. The `Weak` inside keeps the address from
     /// being reused while the entry exists.
@@ -712,11 +727,16 @@ impl Renderer {
         let offset = draw.first * OBJECT_STRIDE * size_of::<f32>();
         pass.set_bind_group(1, &self.object_uniforms.bind_group, &[offset as u32]);
         pass.set_vertex_buffer(0, geometry.vertices.slice(..));
-        if let (true, Some(influences)) = (draw.pipeline.posed, &geometry.influences) {
-            pass.set_vertex_buffer(1, influences.slice(..));
-        }
-        if let (true, Some(uvs)) = (draw.pipeline.light_map, &geometry.light_uvs) {
-            pass.set_vertex_buffer(1 + u32::from(draw.pipeline.posed), uvs.slice(..));
+        let influences = geometry.influences.as_ref().filter(|_| draw.pipeline.posed);
+        let light_uvs = geometry.light_uvs.as_ref().filter(|_| draw.pipeline.light_map);
+        if draw.pipeline.is_extra() {
+            for (slot, buffer) in (1..).zip([influences, light_uvs, geometry.colors.as_ref()]) {
+                pass.set_vertex_buffer(slot, buffer.unwrap_or(&self.stand_in).slice(..));
+            }
+        } else {
+            for (slot, buffer) in (1..).zip([influences, light_uvs].into_iter().flatten()) {
+                pass.set_vertex_buffer(slot, buffer.slice(..));
+            }
         }
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..*length, 0, 0..count);
@@ -1156,6 +1176,7 @@ struct GpuGeometry {
     source: Weak<rust3d_core::GeometryData>,
     vertices: wgpu::Buffer,
     influences: Option<wgpu::Buffer>,
+    colors: Option<wgpu::Buffer>,
     light_uvs: Option<wgpu::Buffer>,
     triangles: Option<(wgpu::Buffer, u32)>,
     lines: Option<(wgpu::Buffer, u32)>,
@@ -1184,8 +1205,17 @@ impl GpuGeometry {
                 usage: wgpu::BufferUsages::VERTEX,
             })
         });
+        let colors: Vec<[f32; 4]> =
+            geometry.colors().iter().map(|c| [c.r, c.g, c.b, 0.0]).collect();
+        let colors = (!colors.is_empty()).then(|| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("rust3d vertex colours"),
+                contents: bytemuck::cast_slice(&colors),
+                usage: wgpu::BufferUsages::VERTEX,
+            })
+        });
         let source = Arc::downgrade(geometry.as_arc());
-        Self { source, vertices, influences, light_uvs: None, triangles: None, lines: None }
+        Self { source, vertices, influences, colors, light_uvs: None, triangles: None, lines: None }
     }
 
     fn prepare(&mut self, device: &wgpu::Device, geometry: &Geometry, pipeline: PipelineKey) {
@@ -1249,6 +1279,8 @@ struct PipelineKey {
     relief: bool,
     /// Joints move the vertices.
     posed: bool,
+    /// Vertices have colours.
+    colors: bool,
     /// Also draws light, for bloom.
     bloom: bool,
     /// Light from all around is dimmed by [`Occlusion`].
@@ -1269,6 +1301,11 @@ struct ShadowKey {
 }
 
 impl PipelineKey {
+    /// Whether it needs what `vertex_extra` in the shader does.
+    fn is_extra(self) -> bool {
+        self.colors
+    }
+
     fn is_solid(self) -> bool {
         !self.lines && !self.transparent
     }
@@ -1299,6 +1336,26 @@ fn vertex_buffers(posed: bool, light_map: bool) -> Vec<Option<wgpu::VertexBuffer
     let mut buffers = vec![Some(VERTEX_LAYOUT)];
     buffers.extend(posed.then_some(Some(INFLUENCE_LAYOUT)));
     buffers.extend(light_map.then_some(Some(LIGHT_LAYOUT)));
+    buffers
+}
+
+/// Colours of vertices.
+const COLOR_LAYOUT: wgpu::VertexBufferLayout<'_> = wgpu::VertexBufferLayout {
+    array_stride: 16,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![6 => Float32x4],
+};
+
+/// For `vertex_extra`, which always has all buffers. What a mesh lacks is the same for all of
+/// its vertices.
+fn extra_vertex_buffers(key: PipelineKey) -> Vec<Option<wgpu::VertexBufferLayout<'static>>> {
+    let others =
+        [(key.posed, INFLUENCE_LAYOUT), (key.light_map, LIGHT_LAYOUT), (key.colors, COLOR_LAYOUT)];
+    let mut buffers = vec![Some(VERTEX_LAYOUT)];
+    buffers.extend(others.into_iter().map(|(has, layout)| {
+        let step_mode = wgpu::VertexStepMode::Instance;
+        Some(if has { layout } else { wgpu::VertexBufferLayout { step_mode, ..layout } })
+    }));
     buffers
 }
 
@@ -1469,13 +1526,20 @@ impl Pipelines {
                 vertex: wgpu::VertexState {
                     module: shader,
                     entry_point: Some(match (key.posed, key.light_map) {
+                        _ if key.is_extra() => "vertex_extra",
                         (false, false) => "vertex",
                         (true, false) => "vertex_posed",
                         (false, true) => "vertex_light_map",
                         (true, true) => "vertex_posed_light_map",
                     }),
-                    compilation_options: Default::default(),
-                    buffers: &vertex_buffers(key.posed, key.light_map),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &[("POSED", f64::from(u8::from(key.posed)))],
+                        ..Default::default()
+                    },
+                    buffers: &match key.is_extra() {
+                        true => extra_vertex_buffers(key),
+                        false => vertex_buffers(key.posed, key.light_map),
+                    },
                 },
                 primitive: wgpu::PrimitiveState {
                     topology: if key.lines {
@@ -1500,6 +1564,8 @@ impl Pipelines {
                 fragment: Some(wgpu::FragmentState {
                     module: shader,
                     entry_point: Some(match (key.light_map, key.bloom) {
+                        (_, false) if key.is_extra() => "fragment_extra",
+                        (_, true) if key.is_extra() => "fragment_extra_with_light",
                         (false, false) => "fragment",
                         (true, false) => "fragment_light_map",
                         (false, true) => "fragment_with_light",
@@ -1513,6 +1579,7 @@ impl Pipelines {
                             ("RELIEF_SAMPLES", f64::from(quality.relief_samples)),
                             ("OCCLUSION", f64::from(u8::from(key.occlusion))),
                             ("LAMP_SHADOWS", f64::from(u8::from(key.lamp_shadows))),
+                            ("LIGHT_MAP", f64::from(u8::from(key.light_map))),
                         ],
                         ..Default::default()
                     },
@@ -1757,6 +1824,7 @@ impl<'a> FrameData<'a> {
                         light_map: mesh.material.map(MapSlot::Light).is_some(),
                         relief: mesh.material.map(MapSlot::Height).is_some(),
                         posed: pose.is_some(),
+                        colors: !mesh.geometry.colors().is_empty(),
                         bloom,
                         occlusion: false,
                         lamp_shadows: false,

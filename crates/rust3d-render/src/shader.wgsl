@@ -19,6 +19,10 @@ override OCCLUSION = false;
 override LAMP_SHADOWS = false;
 // Whether to draw what the camera sees instead of the shadow map.
 override SEEN = false;
+// For `vertex_extra` and `fragment_extra`: whether joints move the mesh, and whether it has a
+// light map.
+override POSED = false;
+override LIGHT_MAP = false;
 
 struct Light {
     // xyz: towards the light (w = 0) or its position (w = 1).
@@ -180,6 +184,39 @@ fn vertex_posed_light_map(
     @location(5) light_uv: vec2f,
 ) -> LightMapVaryings {
     return with_light_uv(place_posed(index, position, normal, uv, joints, weights), light_uv);
+}
+
+// What is drawn with things that few meshes have, such as colours of vertices. Again, others
+// do not pay for them. What a mesh lacks comes from a buffer that is the same for each vertex.
+struct ExtraVaryings {
+    @builtin(position) clip: vec4f,
+    @location(0) world: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
+    @location(3) @interpolate(flat, either) instance: u32,
+    @location(4) light_uv: vec2f,
+    // What the colour of the surface is multiplied with.
+    @location(5) tint: vec3f,
+}
+
+@vertex
+fn vertex_extra(
+    @builtin(instance_index) index: u32,
+    @location(0) position: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
+    @location(3) joints: vec4u,
+    @location(4) weights: vec4f,
+    @location(5) light_uv: vec2f,
+    @location(6) color: vec4f,
+) -> ExtraVaryings {
+    var v: Varyings;
+    if POSED {
+        v = place_posed(index, position, normal, uv, joints, weights);
+    } else {
+        v = place(index, position, normal, uv);
+    }
+    return ExtraVaryings(v.clip, v.world, v.normal, v.uv, v.instance, light_uv, color.rgb);
 }
 
 // The average of the matrices of a vertex's joints.
@@ -748,12 +785,12 @@ struct Shaded {
 
 @fragment
 fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-    return shade(in, front, false, vec3f(0.0)).color;
+    return shade(in, front, false, vec3f(0.0), vec3f(1.0)).color;
 }
 
 @fragment
 fn fragment_with_light(in: Varyings, @builtin(front_facing) front: bool) -> Shaded {
-    return shade(in, front, false, vec3f(0.0));
+    return shade(in, front, false, vec3f(0.0), vec3f(1.0));
 }
 
 @fragment
@@ -765,7 +802,7 @@ fn fragment_light_map(
     let uv = map_uv(in.light_uv, object.light_map.xy);
     let baked = textureSample(light_map, light_sampler, uv).rgb * object.light_map.z;
     let rest = Varyings(in.clip, in.world, in.normal, in.uv, in.instance);
-    return shade(rest, front, true, baked).color;
+    return shade(rest, front, true, baked, vec3f(1.0)).color;
 }
 
 @fragment
@@ -777,7 +814,28 @@ fn fragment_light_map_with_light(
     let uv = map_uv(in.light_uv, object.light_map.xy);
     let baked = textureSample(light_map, light_sampler, uv).rgb * object.light_map.z;
     let rest = Varyings(in.clip, in.world, in.normal, in.uv, in.instance);
-    return shade(rest, front, true, baked);
+    return shade(rest, front, true, baked, vec3f(1.0));
+}
+
+fn shade_extra(in: ExtraVaryings, front: bool) -> Shaded {
+    let object = &objects[in.instance];
+    var baked = vec3f(0.0);
+    if LIGHT_MAP {
+        let uv = map_uv(in.light_uv, object.light_map.xy);
+        baked = textureSample(light_map, light_sampler, uv).rgb * object.light_map.z;
+    }
+    let rest = Varyings(in.clip, in.world, in.normal, in.uv, in.instance);
+    return shade(rest, front, LIGHT_MAP, baked, in.tint);
+}
+
+@fragment
+fn fragment_extra(in: ExtraVaryings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    return shade_extra(in, front).color;
+}
+
+@fragment
+fn fragment_extra_with_light(in: ExtraVaryings, @builtin(front_facing) front: bool) -> Shaded {
+    return shade_extra(in, front);
 }
 
 fn distance_of(depth: f32) -> f32 {
@@ -808,8 +866,9 @@ fn open_at(clip: vec4f) -> f32 {
     return open;
 }
 
-// `baked` is the light from a light map, if there is one.
-fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f) -> Shaded {
+// `baked` is the light from a light map, if there is one. The surface's colour is multiplied
+// with `tint`.
+fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f, tint: vec3f) -> Shaded {
     instance = in.instance;
     let object = &objects[instance];
     let v = normalize(frame.eye.xyz - in.world * frame.eye.w);
@@ -860,7 +919,7 @@ fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f) -> Shaded
         }
         alpha = 1.0;
     }
-    let color = surface.rgb;
+    let color = surface.rgb * tint;
     if object.emissive.w > 0.5 {
         return Shaded(vec4f(color, alpha), vec4f(color, alpha));
     }

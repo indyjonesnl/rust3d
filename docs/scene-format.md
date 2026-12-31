@@ -126,7 +126,7 @@ All fields are **required** except `segments` and those marked optional. Shapes 
 | `cylinder` | `radius_top`, `radius_bottom`, `height`, `segments` (32) |
 | `cone` | `radius`, `height`, `segments` (32) |
 | `torus` | `radius`, `tube`, `segments`: [around tube, around ring] (`[16, 48]`) |
-| `buffer` | `positions`: [[x, y, z], ...]; optional `indices`, `normals`, `uvs`, `light_uvs` |
+| `buffer` | `positions`: [[x, y, z], ...]; optional `indices`, `normals`, `uvs`, `light_uvs`, and `colors`: a colour for each vertex, multiplied with that of the material |
 
 ### Material
 

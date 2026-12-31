@@ -158,6 +158,9 @@ pub struct MeshReport {
     pub vertices: usize,
     /// Triangle count.
     pub triangles: usize,
+    /// Whether its vertices have colours, which `color` is multiplied with.
+    #[serde(skip_serializing_if = "is_false")]
+    pub vertex_colors: bool,
     /// Number of joints in its skeleton, if it has one.
     #[serde(skip_serializing_if = "is_zero")]
     pub joints: usize,
@@ -182,6 +185,11 @@ pub struct MeshReport {
 #[allow(clippy::trivially_copy_pass_by_ref, reason = "serde wants it like this")]
 fn is_zero(count: &usize) -> bool {
     *count == 0
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "serde wants it like this")]
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 /// A texture.
@@ -353,6 +361,7 @@ impl SceneReport {
                         geometry: mesh.geometry.kind(),
                         vertices: mesh.geometry.positions().len(),
                         triangles: mesh.geometry.triangle_count(),
+                        vertex_colors: !mesh.geometry.colors().is_empty(),
                         joints: mesh.joints.len(),
                         material: match mesh.material {
                             Material::Basic(_) => "basic",

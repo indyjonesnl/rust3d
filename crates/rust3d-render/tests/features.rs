@@ -1,0 +1,122 @@
+//! As `render.rs`: small scenes, checked against values worked out by hand. For colours of
+//! vertices, fog, clipping, several views and the like.
+
+#![allow(clippy::unwrap_used, reason = "tests should fail loudly")]
+
+use std::f32::consts::PI;
+
+use rust3d_core::*;
+use rust3d_render::{Image, Renderer};
+
+const SIZE: u32 = 64;
+
+/// Sees 2 x 2 world units around the origin, so a pixel is 1/32 wide.
+fn camera() -> OrthographicCamera {
+    OrthographicCamera::new(2.0, 1.0, 0.1, 10.0).at(0.0, 0.0, 5.0)
+}
+
+fn render(scene: &Scene) -> Image {
+    Renderer::new(SIZE, SIZE).unwrap().render_image(scene, &camera()).unwrap()
+}
+
+fn assert_close(actual: [u8; 4], expected: Color) {
+    let [r, g, b] = expected.to_srgb8();
+    let close = actual.iter().zip([r, g, b, 255]).all(|(a, e)| a.abs_diff(e) <= 1);
+    assert!(close, "got {actual:?}, expected {expected}");
+}
+
+/// A 2 x 2 square that fills the view, with a colour for each corner: bottom left, bottom
+/// right, top right, top left.
+fn painted_square(colors: [Color; 4]) -> BufferGeometry {
+    BufferGeometry::new(vec![
+        [-1.0, -1.0, 0.0],
+        [1.0, -1.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [-1.0, 1.0, 0.0],
+    ])
+    .indices(vec![0, 1, 2, 0, 2, 3])
+    .colors(colors.to_vec())
+}
+
+#[test]
+fn vertex_colors_blend_as_light_and_multiply_the_material() {
+    let (left, right) = (Color::linear(1.0, 0.0, 0.5), Color::linear(0.0, 1.0, 0.5));
+    let geometry = painted_square([left, right, right, left]).build().unwrap();
+    let material = Color::linear(0.8, 0.4, 0.2);
+    for lit in [false, true] {
+        let mut scene = Scene::new();
+        if lit {
+            scene.add(Mesh::new(geometry.clone(), StandardMaterial::new().color(material)));
+            scene.add(AmbientLight::new(0xffffff, PI));
+        } else {
+            scene.add(Mesh::new(geometry.clone(), BasicMaterial::new().color(material)));
+        }
+        let image = render(&scene);
+        for x in [0, 13, 32, 63] {
+            let t = (x as f32 + 0.5) / 64.0;
+            let expected = Color::linear(0.8 * (1.0 - t), 0.4 * t, 0.2 * 0.5);
+            assert_close(image.pixel(x, 20).unwrap(), expected);
+        }
+    }
+}
+
+#[test]
+fn vertex_colors_work_with_everything_else() {
+    // White vertices must change nothing, whatever else a mesh has.
+    let white = Texture::new(1, 1, vec![[200, 90, 40, 255]]).unwrap();
+    let plain = StandardMaterial::new().color(0x44aa88).roughness(0.4);
+    let materials = [
+        plain.clone().color_map(white.clone()),
+        plain.clone().normal_map(Texture::new(1, 1, vec![[160, 128, 230, 255]]).unwrap()),
+        plain.clone().light_map(white.clone()),
+        plain.clone().height_map(white),
+        plain.opacity(0.5),
+    ];
+    let shape = |colors: bool, posed: bool| {
+        let square = BufferGeometry::new(vec![
+            [-1.0, -1.0, 0.0],
+            [1.0, -1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [-1.0, 1.0, 0.0],
+        ]);
+        let mut square = square.indices(vec![0, 1, 2, 0, 2, 3]).uvs(vec![
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+        ]);
+        if colors {
+            square = square.colors(vec![Color::WHITE; 4]);
+        }
+        if posed {
+            square = square.influences(vec![[0; 4]; 4], vec![[1.0, 0.0, 0.0, 0.0]; 4]);
+        }
+        square.build().unwrap()
+    };
+    for bloom in [0.0, 0.1] {
+        for posed in [false, true] {
+            for material in &materials {
+                let picture = |colors| {
+                    let mut scene = Scene::new();
+                    scene.look.bloom = bloom;
+                    let joint = scene.add(Object3D::group().at(0.25, 0.0, 0.0));
+                    let mut mesh = Mesh::new(shape(colors, posed), material.clone());
+                    if posed {
+                        let joint_from_mesh = math::Mat4::IDENTITY;
+                        mesh.joints = vec![Joint { object: joint, joint_from_mesh }];
+                    }
+                    scene.add(mesh);
+                    scene.add(AmbientLight::new(0xffffff, 1.0));
+                    let sun = DirectionalLight::new(0xffffff, 2.0).cast_shadow(true);
+                    scene.add(sun.at(1.0, 1.0, 2.0).looking_at(0.0, 0.0, 0.0));
+                    render(&scene)
+                };
+                assert_eq!(
+                    picture(true),
+                    picture(false),
+                    "bloom {bloom}, posed {posed}: {material:?}"
+                );
+            }
+        }
+    }
+}

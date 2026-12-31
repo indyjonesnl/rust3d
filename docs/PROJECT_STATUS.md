@@ -1,12 +1,13 @@
 # Project status
 
-Last updated: 2026-12-29. Milestone 0.1 of the [roadmap](ROADMAP.md) is complete, 0.2 is in
+Last updated: 2026-12-31. Milestone 0.1 of the [roadmap](ROADMAP.md) is complete, 0.2 is in
 progress. Public on GitHub; no crates published.
 
 ## Implemented
 
 - **Scene**: graph with groups, meshes and lights; transforms; perspective and orthographic cameras
 - **Geometry**: box, sphere, plane, cylinder, cone, torus, custom buffers with computed normals
+- **Vertex colours**: blended between vertices; and shapes that are moved, coloured and merged into one
 - **Materials**: basic and standard (metallic-roughness), opacity, wireframe, double-sided
 - **Textures**: colour, roughness and metalness, normals, occlusion and emission, from PNG, JPEG or pixels, with mipmaps;
   repeated, clamped or mirrored; blended, cut out or opaque
@@ -49,6 +50,8 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 | Shadows of lamps | Five boxes around a lamp: every pixel of the wall against rays, in five of the six directions; no surface shadows itself at three qualities, four heights and three angles; the width of an edge against geometry. `streetlamp` looked at by eye. CI draws `streetlamp` in Chrome. Not the soft ones |
 | Soft shadows | The width and shape of an edge at two distances against geometry; surfaces up to 85 degrees from a wide light do not shadow themselves; `table`, `castle` and `still_life` looked at by eye. The shader translates to WebGL 2's language, but has not run in a browser |
 | Light maps and quality | Hand-computed colours; on an M1 Pro, all nine older scenes are bit for bit the same as before. The shader translates to WebGL 2's language, but has not run in a browser since |
+| Vertex colours | Hand-computed colours, lit and unlit; white ones change nothing with textures, light maps, relief, bloom, joints and shadows |
+| WebGL 2 | `tests/webgl.rs` translates every shader to its language, with all options off and on. Not run in a browser since |
 | Pictures looked at by eye | All scenes in `examples/scenes`; `lighting`, `procedural_geometry`, `headless`, `still_life` |
 | glTF | 35 of Khronos' sample models, looked at by eye; all of their test cards pass for what is supported. They are not in this repository. 60,000 randomly damaged ones, some animated or with a skeleton, caused no panic |
 | `rotating_cube` | X11 (through Xwayland): two screenshots show it turning. Wayland: ran without errors, picture not captured |

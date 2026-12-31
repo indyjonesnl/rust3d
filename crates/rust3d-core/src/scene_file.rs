@@ -313,6 +313,8 @@ pub enum GeometrySpec {
         uvs: Option<Vec<[f32; 2]>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         light_uvs: Option<Vec<[f32; 2]>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        colors: Option<Vec<Color>>,
         #[serde(default)]
         indices: Option<Vec<u32>>,
     },
@@ -1090,7 +1092,7 @@ impl GeometrySpec {
             &Self::Torus { radius, tube, segments: [r, t] } => {
                 TorusGeometry::new(radius, tube).segments(r, t).into()
             }
-            Self::Buffer { positions, normals, uvs, light_uvs, indices } => {
+            Self::Buffer { positions, normals, uvs, light_uvs, colors, indices } => {
                 let mut buffer = BufferGeometry::new(positions.clone());
                 if let Some(normals) = normals {
                     buffer = buffer.normals(normals.clone());
@@ -1100,6 +1102,9 @@ impl GeometrySpec {
                 }
                 if let Some(uvs) = light_uvs {
                     buffer = buffer.light_uvs(uvs.clone());
+                }
+                if let Some(colors) = colors {
+                    buffer = buffer.colors(colors.clone());
                 }
                 if let Some(indices) = indices {
                     buffer = buffer.indices(indices.clone());
@@ -1497,6 +1502,21 @@ mod tests {
         assert!(matches!(&mesh.material, Material::Standard(m) if m.light_map_intensity == 9.0));
         assert!(scene[*point].light().unwrap().is_baked());
         assert!(!scene[*sun].light().unwrap().is_baked());
+    }
+
+    #[test]
+    fn vertex_colors_are_read() {
+        let triangle = |colors: &str| {
+            with_objects(&format!(
+                r##"[{{"mesh": {{"geometry": {{"type": "buffer",
+                    "positions": [[0, 0, 0], [1, 0, 0], [0, 1, 0]], "colors": {colors}}}}}}}]"##
+            ))
+        };
+        let (scene, _) = triangle(r##"["#f00", "#0f0", "#00f"]"##).build().unwrap();
+        let mesh = scene[scene.roots()[0]].mesh().unwrap();
+        assert_eq!(mesh.geometry.colors()[1], Color::linear(0.0, 1.0, 0.0));
+        let problems = triangle(r##"["#f00"]"##).problems();
+        assert_eq!(problems[0].message, "colors has 1 entries, expected one per vertex (3)");
     }
 
     #[test]

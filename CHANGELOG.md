@@ -65,3 +65,6 @@ New example scene: `streetlamp`.
 Then: shadows from point lights, up to four. `PointLight::cast_shadow` and `radius`, `Quality::lamp_shadow_size`, and `Mesh::cast_shadow` for what should
 not block light, such as the glass of a lamp; all but the quality in JSON too. Shadows of other objects now follow relief. `PointLight` and `Mesh` have new fields,
 so make them with `new`. Scenes that do not ask for it draw what they did.
+
+Then: vertex colours. `BufferGeometry::colors` (`colors` in JSON), `Geometry::merge`, and copies of shapes with `translated`, `rotated`, `scaled`,
+`transformed` and `colored`.
