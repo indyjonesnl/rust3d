@@ -6,7 +6,8 @@ progress. Public on GitHub; no crates published.
 ## Implemented
 
 - **Scene**: graph with groups, meshes and lights; transforms; perspective and orthographic cameras
-- **Geometry**: box, sphere, plane, cylinder, cone, torus, custom buffers with computed normals
+- **Geometry**: box, sphere, plane, cylinder, cone, torus, disc, ring, capsule, octahedron, icosahedron, turned profiles, outlines with holes that are flat or
+  have thickness and rounded edges, custom buffers with computed normals
 - **Vertex colours**: blended between vertices; shapes that are moved, coloured and merged into one; and parts that take a colour of each object
 - **Materials**: basic and standard (metallic-roughness), opacity, wireframe, double-sided
 - **Textures**: colour, roughness and metalness, normals, occlusion and emission, from PNG, JPEG or pixels, with mipmaps;
@@ -60,6 +61,7 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 | Additive materials | Hand-computed sums in any order, with bloom, behind opaque things and in fog; what depth hides, opaque and transparent |
 | Clip planes | Every pixel of three cut squares; shadows of cut meshes, also with a skeleton and with holes; picking |
 | Several views | Every pixel of two views; an inset over something nearer; lights changed and shadows shared; one view is the same as none, bit for bit; split pictures looked at by eye |
+| Shapes | Volume or area, winding, orientation; outlines that are concave, have several holes, or cannot be filled; looked at by eye |
 | WebGL 2 | `tests/webgl.rs` translates every shader to its language, with all options off and on. Not run in a browser since |
 | Pictures looked at by eye | All scenes in `examples/scenes`; `lighting`, `procedural_geometry`, `headless`, `still_life` |
 | glTF | 35 of Khronos' sample models, looked at by eye; all of their test cards pass for what is supported. They are not in this repository. 60,000 randomly damaged ones, some animated or with a skeleton, caused no panic |

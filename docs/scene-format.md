@@ -123,7 +123,8 @@ a gondola that stays upright on a turning wheel, animate parent and child.
 
 ### Geometry
 
-All fields are **required** except `segments` and those marked optional. Shapes are centred on the origin.
+All fields are **required** except `segments` and those marked optional. Shapes are centred on the origin, except the
+last ones, whose points say where they are. Sizes, segments and orientation are as in three.js.
 
 | `type` | Fields |
 | --- | --- |
@@ -133,6 +134,13 @@ All fields are **required** except `segments` and those marked optional. Shapes 
 | `cylinder` | `radius_top`, `radius_bottom`, `height`, `segments` (32) |
 | `cone` | `radius`, `height`, `segments` (32) |
 | `torus` | `radius`, `tube`, `segments`: [around tube, around ring] (`[16, 48]`) |
+| `circle` | `radius`, `segments` (32), optional `arc`: [start, length] in degrees from +X. Flat, faces +Z |
+| `ring` | `inner_radius`, `outer_radius`, `segments`: [around, across] (`[32, 1]`), optional `arc`. Flat, faces +Z |
+| `capsule` | `radius`, `height` of the straight part, `segments`: [along each end, around] (`[4, 8]`) |
+| `octahedron`, `icosahedron` | `radius`, optional `detail` (0): extra corners along each edge, towards a sphere |
+| `lathe` | `points`: [[distance from the Y axis, height], ...] from bottom to top, `segments` (12), optional `arc` in degrees from +Z. Give a point twice for a sharp edge |
+| `shape` | `points`: [[x, y], ...], optional `holes`: a list of such lists. Flat, faces +Z |
+| `extrude` | As `shape`, and `depth` along +Z; optional `steps` (1) and `bevel`: `{ "thickness": 0.1, "size": 0.1, "segments": 3 }`, which is added around the shape |
 | `buffer` | `positions`: [[x, y, z], ...]; optional `indices`, `normals`, `uvs`, `light_uvs`, `colors`: a colour for each vertex, multiplied with that of the material, and `tint_mask`: how much of the `tint` of the `mesh` each vertex takes, from 0 to 1 |
 
 ### Clip planes

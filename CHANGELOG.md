@@ -82,3 +82,6 @@ Then: clip planes. `Mesh::clip_planes` and `ClipPlane` (`clip_planes` in JSON) c
 
 Then: several views in one frame. `Renderer::render_views` takes a list of `View`s, each with a camera, a `Viewport`, objects to hide, and its own
 background, fog, and lights. They share shadow maps.
+
+Then: more shapes. `CircleGeometry`, `RingGeometry`, `CapsuleGeometry`, `OctahedronGeometry`, `IcosahedronGeometry`, `LatheGeometry`, and from an
+`Outline` with holes `ShapeGeometry` and `ExtrudeGeometry`; all in JSON too.

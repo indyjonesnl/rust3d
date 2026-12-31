@@ -25,6 +25,7 @@ pub mod report;
 mod scene;
 #[cfg(feature = "json")]
 pub mod scene_file;
+mod shapes;
 mod texture;
 mod transform;
 
@@ -46,6 +47,10 @@ pub use orbit::OrbitControls;
 pub use raycast::{Hit, Ray};
 pub use scene::{
     IntoObject, Joint, Mesh, Object3D, ObjectId, ObjectKind, Scene, SceneError, Traverse, Visit,
+};
+pub use shapes::{
+    Bevel, CapsuleGeometry, CircleGeometry, ExtrudeGeometry, IcosahedronGeometry, LatheGeometry,
+    OctahedronGeometry, Outline, RingGeometry, ShapeGeometry,
 };
 pub use texture::{Filter, Texture, TextureData, TextureError, Wrap};
 pub use transform::Transform;
