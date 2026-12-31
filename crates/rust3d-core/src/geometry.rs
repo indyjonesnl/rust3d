@@ -71,6 +71,8 @@ pub struct GeometryData {
     light_uvs: Option<Vec<[f32; 2]>>,
     /// Empty if there are none.
     colors: Vec<Color>,
+    /// Empty if nothing is marked.
+    tint_mask: Vec<f32>,
     indices: Vec<u32>,
     bounds: Aabb,
     influences: Vec<Influences>,
@@ -117,6 +119,12 @@ impl GeometryData {
     /// Vertex colours, one per position; empty if there are none.
     pub fn colors(&self) -> &[Color] {
         &self.colors
+    }
+
+    /// For each position, how much of the mesh's [`tint`](crate::Mesh::tint) it takes; empty
+    /// if none does.
+    pub fn tint_mask(&self) -> &[f32] {
+        &self.tint_mask
     }
 
     /// Triangle list; counter-clockwise triangles face the viewer.
@@ -248,8 +256,16 @@ impl Geometry {
         self.edited(|data| data.colors = vec![color; data.positions.len()])
     }
 
+    /// A copy that takes the colour of the mesh's [`tint`](crate::Mesh::tint): all of it
+    /// with 1, none with 0. To [`merge`](Self::merge) with parts that do not.
+    #[must_use]
+    pub fn tintable(&self, amount: f32) -> Self {
+        self.edited(|data| data.tint_mask = vec![amount; data.positions.len()])
+    }
+
     /// Joins shapes into one, so that they are one object and are drawn at once. Where only
-    /// some have vertex colours, the others become white.
+    /// some have vertex colours, the others become white. Those without a tint mask take no
+    /// tint.
     ///
     /// ```
     /// use rust3d_core::{BoxGeometry, ConeGeometry, Geometry};
@@ -295,6 +311,13 @@ impl Geometry {
                 true => joined(parts, |part| match &part.colors[..] {
                     [] => vec![Color::WHITE; part.positions.len()],
                     colors => colors.to_vec(),
+                }),
+                false => Vec::new(),
+            },
+            tint_mask: match parts.iter().any(|part| !part.tint_mask.is_empty()) {
+                true => joined(parts, |part| match &part.tint_mask[..] {
+                    [] => vec![0.0; part.positions.len()],
+                    mask => mask.to_vec(),
                 }),
                 false => Vec::new(),
             },
@@ -371,6 +394,7 @@ pub struct BufferGeometry {
     uvs: Option<Vec<[f32; 2]>>,
     light_uvs: Option<Vec<[f32; 2]>>,
     colors: Option<Vec<Color>>,
+    tint_mask: Option<Vec<f32>>,
     indices: Option<Vec<u32>>,
     joints: Option<Vec<[u16; 4]>>,
     weights: Vec<[f32; 4]>,
@@ -406,6 +430,13 @@ impl BufferGeometry {
     /// between vertices.
     pub fn colors(mut self, colors: Vec<Color>) -> Self {
         self.colors = Some(colors);
+        self
+    }
+
+    /// Marks the parts that take the colour of the mesh's [`tint`](crate::Mesh::tint): 1 for
+    /// all of it, 0 for none.
+    pub fn tint_mask(mut self, amounts: Vec<f32>) -> Self {
+        self.tint_mask = Some(amounts);
         self
     }
 
@@ -465,6 +496,10 @@ impl BufferGeometry {
             let colors: Vec<_> = colors.iter().map(|c| [c.r, c.g, c.b]).collect();
             check_attribute("colors", &colors, vertices)?;
         }
+        if let Some(mask) = &self.tint_mask {
+            let mask: Vec<_> = mask.iter().map(|amount| [*amount]).collect();
+            check_attribute("tint_mask", &mask, vertices)?;
+        }
         let influences: Vec<_> = match self.joints {
             Some(joints) => {
                 if joints.len() != vertices {
@@ -485,6 +520,7 @@ impl BufferGeometry {
             uvs,
             light_uvs: self.light_uvs,
             colors: self.colors.unwrap_or_default(),
+            tint_mask: self.tint_mask.unwrap_or_default(),
             indices,
             bounds,
             influences,
@@ -572,6 +608,7 @@ fn finish(
         uvs,
         light_uvs: None,
         colors: Vec::new(),
+        tint_mask: Vec::new(),
         indices,
         bounds,
         influences,
@@ -1024,6 +1061,8 @@ mod tests {
         assert_eq!(both.positions().len(), 48);
         assert_eq!((both.colors()[23], both.colors()[24]), (Color::hex(0xff0000), Color::WHITE));
         assert!(Geometry::merge(&[plain.clone(), plain.clone()]).unwrap().colors().is_empty());
+        let marked = Geometry::merge(&[red.tintable(1.0), plain.clone()]).unwrap();
+        assert_eq!((marked.tint_mask()[23], marked.tint_mask()[24]), (1.0, 0.0));
 
         assert_eq!(Geometry::merge(&[]).unwrap_err(), GeometryError::Empty);
         let corners = vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];

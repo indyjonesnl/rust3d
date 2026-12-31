@@ -20,6 +20,8 @@ each combination of joints and light maps. One more option would double those, a
 - These entry points always have all vertex buffers. What a mesh lacks comes from a small buffer that advances per instance
   instead of per vertex. One draw has at most 64 instances, so 64 entries do.
 - Vertex colours are linear, in four floats, and are multiplied with the colour of the material and its texture.
+- The fourth float is how much of the object's `Mesh::tint` the vertex takes: colour = vertex colour x mix(white, tint, amount), worked out per
+  vertex. The tint is with the other numbers of an object, so meshes with different tints are still one draw.
 - `Geometry` stays immutable, so `translated`, `merge` and the like return new ones. They are for making shapes, not for moving objects.
 
 ## Consequences

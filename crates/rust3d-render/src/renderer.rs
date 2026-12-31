@@ -1182,6 +1182,11 @@ struct GpuGeometry {
     lines: Option<(wgpu::Buffer, u32)>,
 }
 
+/// Whether vertices have colours, of their own or of the mesh.
+fn has_colors(geometry: &Geometry) -> bool {
+    !geometry.colors().is_empty() || !geometry.tint_mask().is_empty()
+}
+
 fn address(geometry: &Geometry) -> usize {
     Arc::as_ptr(geometry.as_arc()).addr()
 }
@@ -1205,9 +1210,13 @@ impl GpuGeometry {
                 usage: wgpu::BufferUsages::VERTEX,
             })
         });
-        let colors: Vec<[f32; 4]> =
-            geometry.colors().iter().map(|c| [c.r, c.g, c.b, 0.0]).collect();
-        let colors = (!colors.is_empty()).then(|| {
+        let colors = has_colors(geometry).then(|| {
+            let color = |i| geometry.colors().get(i).copied().unwrap_or(Color::WHITE);
+            let amount = |i| geometry.tint_mask().get(i).copied().unwrap_or(0.0);
+            let colors: Vec<[f32; 4]> = (0..geometry.positions().len())
+                .map(|i| (color(i), amount(i)))
+                .map(|(c, amount)| [c.r, c.g, c.b, amount])
+                .collect();
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("rust3d vertex colours"),
                 contents: bytemuck::cast_slice(&colors),
@@ -1279,7 +1288,7 @@ struct PipelineKey {
     relief: bool,
     /// Joints move the vertices.
     posed: bool,
-    /// Vertices have colours.
+    /// See `has_colors`.
     colors: bool,
     /// Also draws light, for bloom.
     bloom: bool,
@@ -1339,7 +1348,7 @@ fn vertex_buffers(posed: bool, light_map: bool) -> Vec<Option<wgpu::VertexBuffer
     buffers
 }
 
-/// Colours of vertices.
+/// Colours of vertices, and how much of the mesh's tint they take.
 const COLOR_LAYOUT: wgpu::VertexBufferLayout<'_> = wgpu::VertexBufferLayout {
     array_stride: 16,
     step_mode: wgpu::VertexStepMode::Vertex,
@@ -1824,7 +1833,7 @@ impl<'a> FrameData<'a> {
                         light_map: mesh.material.map(MapSlot::Light).is_some(),
                         relief: mesh.material.map(MapSlot::Height).is_some(),
                         posed: pose.is_some(),
-                        colors: !mesh.geometry.colors().is_empty(),
+                        colors: has_colors(&mesh.geometry),
                         bloom,
                         occlusion: false,
                         lamp_shadows: false,
@@ -1915,7 +1924,7 @@ impl<'a> FrameData<'a> {
                 visible: items.iter().filter(|item| item.visible).count() as u32,
             });
             for item in items {
-                push_object(&mut objects, item.world, &item.mesh.material, item.first_joint);
+                push_object(&mut objects, item.world, item.mesh, item.first_joint);
             }
         }
 
@@ -1996,7 +2005,8 @@ fn may_be_in_view(clip_from_world: Mat4, bounds: &Aabb) -> bool {
 }
 
 /// Appends an `Object` for the shader, padded to the stride.
-fn push_object(objects: &mut Vec<f32>, world: Mat4, material: &Material, first_joint: usize) {
+fn push_object(objects: &mut Vec<f32>, world: Mat4, mesh: &Mesh, first_joint: usize) {
+    let material = &mesh.material;
     let end = objects.len() + OBJECT_STRIDE;
     let (roughness, metalness, emissive, unlit) = match material {
         Material::Standard(m) => (m.roughness, m.metalness, m.emissive, 0.0),
@@ -2037,7 +2047,8 @@ fn push_object(objects: &mut Vec<f32>, world: Mat4, material: &Material, first_j
         // Lying below by nothing would divide by it.
         objects.extend([m.relief.max(1e-6), f32::from(u8::from(m.normal_map.is_some()))]);
     }
-    objects.resize(end, 0.0);
+    objects.resize(end - 4, 0.0);
+    objects.extend([mesh.tint.r, mesh.tint.g, mesh.tint.b, 0.0]);
 }
 
 /// Columns of a matrix that keeps normals perpendicular to surfaces, up to
@@ -2173,6 +2184,20 @@ mod tests {
         // What is out of view still casts shadows.
         scene.add(DirectionalLight::new(Color::WHITE, 1.0).cast_shadow(true));
         assert_eq!(draws(&scene), [(64, 64), (36, 64), (0, 22), (2, 2), (1, 1), (1, 1)]);
+    }
+
+    #[test]
+    fn meshes_with_different_tints_are_drawn_together() {
+        use rust3d_core::{BasicMaterial, IntoObject, OrthographicCamera, PlaneGeometry};
+
+        let camera = OrthographicCamera::new(10.0, 1.0, 0.1, 10.0).at(0.0, 0.0, 5.0);
+        let geometry = Geometry::from(PlaneGeometry::new(1.0, 1.0)).tintable(1.0);
+        let mut scene = Scene::new();
+        for i in 0..50 {
+            scene.add(Mesh::new(geometry.clone(), BasicMaterial::new()).tint(i).at(0.0, 0.0, 0.0));
+        }
+        let frame = FrameData::collect(&scene, &camera, 1024, &Quality::STANDARD, false).unwrap();
+        assert_eq!(frame.draws.len(), 1);
     }
 
     #[test]

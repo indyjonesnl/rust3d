@@ -265,6 +265,13 @@ pub struct MeshSpec {
     /// Whether it blocks light. See [`Mesh::cast_shadow`].
     #[serde(default = "defaults::yes")]
     pub cast_shadow: bool,
+    /// The colour of its marked parts. See [`Mesh::tint`].
+    #[serde(default = "defaults::white", skip_serializing_if = "is_white")]
+    pub tint: Color,
+}
+
+fn is_white(color: &Color) -> bool {
+    *color == Color::WHITE
 }
 
 /// A shape.
@@ -315,6 +322,8 @@ pub enum GeometrySpec {
         light_uvs: Option<Vec<[f32; 2]>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         colors: Option<Vec<Color>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tint_mask: Option<Vec<f32>>,
         #[serde(default)]
         indices: Option<Vec<u32>>,
     },
@@ -1057,7 +1066,7 @@ impl ObjectSpec {
                     }
                 };
                 let built = Mesh::new(geometry, mesh.material.build(files));
-                ObjectKind::Mesh(built.cast_shadow(mesh.cast_shadow))
+                ObjectKind::Mesh(built.cast_shadow(mesh.cast_shadow).tint(mesh.tint))
             }
             (None, Some(light)) => ObjectKind::Light(light.build()),
             (None, None) => ObjectKind::Group,
@@ -1092,7 +1101,7 @@ impl GeometrySpec {
             &Self::Torus { radius, tube, segments: [r, t] } => {
                 TorusGeometry::new(radius, tube).segments(r, t).into()
             }
-            Self::Buffer { positions, normals, uvs, light_uvs, colors, indices } => {
+            Self::Buffer { positions, normals, uvs, light_uvs, colors, tint_mask, indices } => {
                 let mut buffer = BufferGeometry::new(positions.clone());
                 if let Some(normals) = normals {
                     buffer = buffer.normals(normals.clone());
@@ -1105,6 +1114,9 @@ impl GeometrySpec {
                 }
                 if let Some(colors) = colors {
                     buffer = buffer.colors(colors.clone());
+                }
+                if let Some(mask) = tint_mask {
+                    buffer = buffer.tint_mask(mask.clone());
                 }
                 if let Some(indices) = indices {
                     buffer = buffer.indices(indices.clone());
@@ -1509,12 +1521,15 @@ mod tests {
         let triangle = |colors: &str| {
             with_objects(&format!(
                 r##"[{{"mesh": {{"geometry": {{"type": "buffer",
-                    "positions": [[0, 0, 0], [1, 0, 0], [0, 1, 0]], "colors": {colors}}}}}}}]"##
+                    "positions": [[0, 0, 0], [1, 0, 0], [0, 1, 0]], "colors": {colors},
+                    "tint_mask": [0, 1, 0.5]}}, "tint": "#0f0"}}}}]"##
             ))
         };
         let (scene, _) = triangle(r##"["#f00", "#0f0", "#00f"]"##).build().unwrap();
         let mesh = scene[scene.roots()[0]].mesh().unwrap();
         assert_eq!(mesh.geometry.colors()[1], Color::linear(0.0, 1.0, 0.0));
+        assert_eq!(mesh.geometry.tint_mask(), [0.0, 1.0, 0.5]);
+        assert_eq!(mesh.tint, Color::linear(0.0, 1.0, 0.0));
         let problems = triangle(r##"["#f00"]"##).problems();
         assert_eq!(problems[0].message, "colors has 1 entries, expected one per vertex (3)");
     }

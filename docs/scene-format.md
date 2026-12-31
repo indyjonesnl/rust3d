@@ -84,7 +84,7 @@ An object with `mesh` is a mesh, with `light` a light, with `model` a glTF model
 | `scale` | `[1, 1, 1]` | |
 | `look_at` | none | Aims local -Z at a point in the parent's space; replaces `rotation` |
 | `visible` | `true` | Also hides children |
-| `mesh` | none | `geometry` (**required**), `material`, and `cast_shadow` (`true`): whether it blocks light that casts shadows |
+| `mesh` | none | `geometry` (**required**), `material`, `cast_shadow` (`true`): whether it blocks light that casts shadows, and `tint` (`"#ffffff"`): a colour for the parts that a `tint_mask` marks |
 | `light` | none | |
 | `model` | none | Path of a `.glb` or `.gltf` file; see [Models](#models). Not together with `mesh` or `light` |
 | `play` | the first | Name of the model's animation to play; see [Models](#models) |
@@ -126,7 +126,7 @@ All fields are **required** except `segments` and those marked optional. Shapes 
 | `cylinder` | `radius_top`, `radius_bottom`, `height`, `segments` (32) |
 | `cone` | `radius`, `height`, `segments` (32) |
 | `torus` | `radius`, `tube`, `segments`: [around tube, around ring] (`[16, 48]`) |
-| `buffer` | `positions`: [[x, y, z], ...]; optional `indices`, `normals`, `uvs`, `light_uvs`, and `colors`: a colour for each vertex, multiplied with that of the material |
+| `buffer` | `positions`: [[x, y, z], ...]; optional `indices`, `normals`, `uvs`, `light_uvs`, `colors`: a colour for each vertex, multiplied with that of the material, and `tint_mask`: how much of the `tint` of the `mesh` each vertex takes, from 0 to 1 |
 
 ### Material
 
@@ -285,6 +285,7 @@ If anything moves, `animations` lists each animation's `name`, `duration`, `star
 | `nothing-visible` | There are no visible meshes |
 | `out-of-view` | A mesh is entirely outside the picture |
 | `no-light` | `standard` materials without any light or environment are black |
+| `no-tint-mask` | A mesh has a `tint`, but its geometry marks no parts for it |
 | `no-uvs` | A textured mesh has no texture coordinates, so it shows a single colour |
 | `model` | A model contains something that is not shown as intended |
 | `zero-scale` | An object has no size |

@@ -120,3 +120,27 @@ fn vertex_colors_work_with_everything_else() {
         }
     }
 }
+
+#[test]
+fn a_tint_colors_only_marked_parts_and_differs_per_object() {
+    let paint = Color::linear(0.8, 0.5, 0.4);
+    // Unmarked at the left, marked at the right.
+    let geometry = painted_square([paint; 4]).tint_mask(vec![0.0, 1.0, 1.0, 0.0]).build().unwrap();
+    let material = BasicMaterial::new().color(Color::linear(1.0, 1.0, 0.5));
+    let tints = [Color::linear(0.25, 1.0, 0.0), Color::linear(1.0, 0.2, 0.6)];
+    let mut scene = Scene::new();
+    // One in the upper half and one in the lower.
+    for (tint, y) in tints.into_iter().zip([0.5, -0.5]) {
+        let mesh = Mesh::new(geometry.clone(), material.clone()).tint(tint);
+        scene.add(mesh.at(0.0, y, 0.0).scaled(1.0, 0.5, 1.0));
+    }
+    let image = render(&scene);
+    for (tint, y) in tints.into_iter().zip([16, 48]) {
+        for x in [0, 20, 63] {
+            let amount = (x as f32 + 0.5) / 64.0;
+            let part = |paint: f32, tint: f32| paint * (1.0 - amount + amount * tint);
+            let expected = Color::linear(part(0.8, tint.r), part(0.5, tint.g), part(0.2, tint.b));
+            assert_close(image.pixel(x, y).unwrap(), expected);
+        }
+    }
+}

@@ -161,6 +161,9 @@ pub struct MeshReport {
     /// Whether its vertices have colours, which `color` is multiplied with.
     #[serde(skip_serializing_if = "is_false")]
     pub vertex_colors: bool,
+    /// The colour of its marked parts, if there are any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tint: Option<Color>,
     /// Number of joints in its skeleton, if it has one.
     #[serde(skip_serializing_if = "is_zero")]
     pub joints: usize,
@@ -357,11 +360,19 @@ impl SceneReport {
                                 .to_owned(),
                         );
                     }
+                    if mesh.tint != Color::WHITE && mesh.geometry.tint_mask().is_empty() {
+                        warn(
+                            "no-tint-mask",
+                            "geometry marks no parts for the tint, so it changes nothing"
+                                .to_owned(),
+                        );
+                    }
                     mesh_report = Some(MeshReport {
                         geometry: mesh.geometry.kind(),
                         vertices: mesh.geometry.positions().len(),
                         triangles: mesh.geometry.triangle_count(),
                         vertex_colors: !mesh.geometry.colors().is_empty(),
+                        tint: (!mesh.geometry.tint_mask().is_empty()).then_some(mesh.tint),
                         joints: mesh.joints.len(),
                         material: match mesh.material {
                             Material::Basic(_) => "basic",
@@ -531,6 +542,18 @@ mod tests {
         let corners = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
         scene.add(Mesh::new(BufferGeometry::new(corners).build().unwrap(), material));
         assert_eq!(codes(&scene), ["no-uvs"]);
+    }
+
+    #[test]
+    fn a_tint_needs_marked_parts() {
+        let mut scene = Scene::new();
+        let id = scene.add(cube(BasicMaterial::new()).tint(0xff0000));
+        assert_eq!(codes(&scene), ["no-tint-mask"]);
+        let mesh = scene[id].mesh_mut().unwrap();
+        mesh.geometry = mesh.geometry.tintable(1.0);
+        assert!(codes(&scene).is_empty());
+        let report = SceneReport::new(&scene, &camera());
+        assert_eq!(report.objects[0].mesh.as_ref().unwrap().tint, Some(Color::hex(0xff0000)));
     }
 
     #[test]

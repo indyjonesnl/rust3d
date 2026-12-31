@@ -22,6 +22,8 @@ pub struct Mesh {
     pub joints: Vec<Joint>,
     /// Whether the mesh blocks light. See [`Self::cast_shadow`].
     pub cast_shadow: bool,
+    /// The colour of its marked parts. See [`Self::tint`].
+    pub tint: Color,
 }
 
 /// Part of a skeleton: an object that vertices of a [`Mesh`] follow.
@@ -42,6 +44,7 @@ impl Mesh {
             material: material.into(),
             joints: Vec::new(),
             cast_shadow: true,
+            tint: Color::WHITE,
         }
     }
 
@@ -51,6 +54,18 @@ impl Mesh {
     #[must_use]
     pub fn cast_shadow(mut self, cast_shadow: bool) -> Self {
         self.cast_shadow = cast_shadow;
+        self
+    }
+
+    /// Sets the colour of the parts that the geometry marks with
+    /// [`BufferGeometry::tint_mask`](crate::BufferGeometry::tint_mask) or
+    /// [`Geometry::tintable`], such as the roof of a house. It is multiplied with the other
+    /// colours, so those parts are best white. The default is white, which changes nothing.
+    ///
+    /// Meshes that differ only in this are still drawn together.
+    #[must_use]
+    pub fn tint(mut self, tint: impl Into<Color>) -> Self {
+        self.tint = tint.into();
         self
     }
 }

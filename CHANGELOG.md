@@ -68,3 +68,6 @@ so make them with `new`. Scenes that do not ask for it draw what they did.
 
 Then: vertex colours. `BufferGeometry::colors` (`colors` in JSON), `Geometry::merge`, and copies of shapes with `translated`, `rotated`, `scaled`,
 `transformed` and `colored`.
+
+Then: tints. `Mesh::tint` colours the parts of a mesh that `BufferGeometry::tint_mask` or `Geometry::tintable` mark, differently for each object (`tint` and
+`tint_mask` in JSON). `Mesh` has a new field.

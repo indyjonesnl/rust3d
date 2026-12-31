@@ -77,8 +77,8 @@ struct Object {
     light_map: vec4f,
     // how often the height map repeats, how deep it is, and 1 if there is a normal map too
     height: vec4f,
-    // Fills up to 256 bytes.
-    padding: vec4f,
+    // rgb: the colour of marked parts.
+    tint: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -208,6 +208,7 @@ fn vertex_extra(
     @location(3) joints: vec4u,
     @location(4) weights: vec4f,
     @location(5) light_uv: vec2f,
+    // rgb, and how much of the object's tint it takes.
     @location(6) color: vec4f,
 ) -> ExtraVaryings {
     var v: Varyings;
@@ -216,7 +217,8 @@ fn vertex_extra(
     } else {
         v = place(index, position, normal, uv);
     }
-    return ExtraVaryings(v.clip, v.world, v.normal, v.uv, v.instance, light_uv, color.rgb);
+    let tint = color.rgb * mix(vec3f(1.0), objects[index].tint.rgb, color.a);
+    return ExtraVaryings(v.clip, v.world, v.normal, v.uv, v.instance, light_uv, tint);
 }
 
 // The average of the matrices of a vertex's joints.
