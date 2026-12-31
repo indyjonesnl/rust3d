@@ -64,9 +64,9 @@ pub mod prelude {
         CylinderGeometry, DirectionalLight, Environment, ExtrudeGeometry, Filter, Fog, Geometry,
         HemisphereLight, Hit, IcosahedronGeometry, IntoObject, LatheGeometry, Look, Mesh, Object3D,
         ObjectId, OctahedronGeometry, OrbitControls, OrthographicCamera, Outline,
-        PerspectiveCamera, PlaneGeometry, PointLight, Ray, RingGeometry, Scene, ShapeGeometry,
-        SphereGeometry, StandardMaterial, Texture, ToneMapping, TorusGeometry, Transform, Wrap,
-        math::Vec3,
+        PerspectiveCamera, PlaneGeometry, PointLight, Ray, RingGeometry, Scene, ShadowArea,
+        ShapeGeometry, SphereGeometry, StandardMaterial, Texture, ToneMapping, TorusGeometry,
+        Transform, Wrap, math::Vec3,
     };
     pub use rust3d_render::{AdapterPreference, Quality, Renderer, View, Viewport};
 }

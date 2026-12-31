@@ -16,7 +16,7 @@ use crate::{
     CylinderGeometry, DirectionalLight, Environment, ExtrudeGeometry, Filter, Fog, Geometry,
     HemisphereLight, IcosahedronGeometry, LatheGeometry, Light, Look, MapSlot, Material, Mesh,
     Object3D, ObjectId, ObjectKind, OctahedronGeometry, OrthographicCamera, Outline,
-    PerspectiveCamera, PlaneGeometry, PointLight, RingGeometry, Scene, ShapeGeometry,
+    PerspectiveCamera, PlaneGeometry, PointLight, RingGeometry, Scene, ShadowArea, ShapeGeometry,
     SphereGeometry, StandardMaterial, Texture, ToneMapping, TorusGeometry, Transform, Wrap,
 };
 
@@ -296,6 +296,16 @@ fn is_white(color: &Color) -> bool {
     *color == Color::WHITE
 }
 
+/// See [`ShadowArea`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShadowAreaSpec {
+    /// Its middle, in the coordinates of the world.
+    pub center: [f32; 3],
+    /// From the middle to each side.
+    pub half_size: f32,
+}
+
 /// A shape.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -538,6 +548,8 @@ pub enum LightSpec {
         angular_size: f32,
         #[serde(default)]
         baked: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shadow_area: Option<ShadowAreaSpec>,
     },
     /// See [`PointLight`].
     Point {
@@ -846,7 +858,12 @@ impl Checker<'_> {
             | LightSpec::Directional { intensity, .. }
             | LightSpec::Point { intensity, .. }) = *light;
             self.not_negative(&format!("{path}.light"), "intensity", intensity);
-            if let LightSpec::Directional { angular_size, .. } = *light {
+            if let LightSpec::Directional { angular_size, shadow_area, .. } = *light {
+                if let Some(ShadowAreaSpec { center, half_size }) = shadow_area {
+                    let path = format!("{path}.light.shadow_area");
+                    self.finite(&path, "center", center);
+                    self.positive(&path, "half_size", half_size);
+                }
                 self.require(
                     (0.0..=90.0).contains(&angular_size),
                     &format!("{path}.light"),
@@ -1487,8 +1504,20 @@ impl LightSpec {
             Self::Hemisphere { color, ground_color, intensity } => {
                 HemisphereLight { color, ground_color, intensity }.into()
             }
-            Self::Directional { color, intensity, cast_shadow, angular_size, baked } => {
-                DirectionalLight { color, intensity, cast_shadow, angular_size, baked }.into()
+            Self::Directional {
+                color,
+                intensity,
+                cast_shadow,
+                angular_size,
+                baked,
+                shadow_area,
+            } => {
+                let shadow_area = shadow_area.map(|area| ShadowArea {
+                    center: area.center.into(),
+                    half_size: area.half_size,
+                });
+                DirectionalLight { color, intensity, cast_shadow, angular_size, baked, shadow_area }
+                    .into()
             }
             Self::Point { color, intensity, cast_shadow, radius, baked } => {
                 PointLight { color, intensity, cast_shadow, radius, baked }.into()
@@ -1941,6 +1970,23 @@ mod tests {
             let problems = size(&format!(r#", "angular_size": {wrong}"#)).problems();
             assert_eq!(problems[0].path, "objects[0].light.angular_size");
         }
+    }
+
+    #[test]
+    fn shadow_areas_are_read() {
+        let file = |half_size: &str| {
+            with_objects(&format!(
+                r#"[{{"light": {{"type": "directional", "intensity": 1, "cast_shadow": true,
+                    "shadow_area": {{"center": [1, 2, 3], "half_size": {half_size}}}}}}}]"#
+            ))
+        };
+        let (scene, _) = file("20").build().unwrap();
+        let Some(Light::Directional(light)) = scene[scene.roots()[0]].light().copied() else {
+            panic!("not a directional light")
+        };
+        let expected = ShadowArea { center: Vec3::new(1.0, 2.0, 3.0), half_size: 20.0 };
+        assert_eq!(light.shadow_area, Some(expected));
+        assert_eq!(file("0").problems()[0].path, "objects[0].light.shadow_area.half_size");
     }
 
     #[test]

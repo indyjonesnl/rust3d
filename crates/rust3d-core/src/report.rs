@@ -273,6 +273,9 @@ pub struct LightReport {
     /// How wide a directional light looks, in degrees.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub angular_size: Option<f32>,
+    /// The only place where a directional light casts shadows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow_area: Option<crate::scene_file::ShadowAreaSpec>,
     /// How large the bulb of a point light is, in metres from its centre.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub radius: Option<f32>,
@@ -438,6 +441,14 @@ impl SceneReport {
                         Light::Directional(l) => Some(l.angular_size),
                         _ => None,
                     };
+                    let shadow_area = match light {
+                        Light::Directional(l) => l.shadow_area,
+                        _ => None,
+                    };
+                    let shadow_area = shadow_area.map(|area| crate::scene_file::ShadowAreaSpec {
+                        center: area.center.into(),
+                        half_size: area.half_size,
+                    });
                     light_report = Some(LightReport {
                         kind,
                         color,
@@ -446,6 +457,7 @@ impl SceneReport {
                         direction,
                         cast_shadow: light.casts_shadow(),
                         angular_size,
+                        shadow_area,
                         radius,
                         baked: light.is_baked(),
                     });

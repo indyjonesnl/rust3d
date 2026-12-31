@@ -6,7 +6,7 @@
 use std::f32::consts::PI;
 
 use rust3d_core::{math::Vec3, *};
-use rust3d_render::{Image, MAX_VIEWS, RenderError, Renderer, View, Viewport};
+use rust3d_render::{Image, MAX_VIEWS, Quality, RenderError, Renderer, View, Viewport};
 
 const SIZE: u32 = 64;
 
@@ -586,4 +586,100 @@ fn unusable_views_are_errors() {
         let error = renderer.render_views(&scene, &[view]);
         assert!(matches!(error, Err(RenderError::Viewport { width: SIZE, .. })), "{x}, {width}");
     }
+}
+
+#[test]
+fn shadows_can_be_limited_to_an_area() {
+    let mut scene = Scene::new();
+    scene.add(Mesh::new(PlaneGeometry::new(2.0, 2.0), StandardMaterial::new()));
+    let sun = DirectionalLight::new(0xffffff, 2.0).cast_shadow(true);
+    let sun = scene.add(sun.at(1.0, 0.0, 1.0).looking_at(0.0, 0.0, 0.0));
+    // Two squares whose shadows are around (-0.5, 0) and (-0.5, 0.75).
+    let square = Geometry::from(PlaneGeometry::new(0.5, 0.5));
+    let small = || Mesh::new(square.clone(), BasicMaterial::new());
+    scene.add(small().at(0.5, 0.0, 1.0));
+    scene.add(small().at(0.5, 0.75, 1.0));
+    // And one so far away that the shadow map gets much too coarse.
+    scene.add(small().at(0.0, 5000.0, 0.0));
+    let lit = 2.0 / 2.0_f32.sqrt() / PI;
+    let lit = Color::linear(lit, lit, lit);
+
+    let draw = |scene: &Scene, quality| {
+        let mut renderer = Renderer::builder(SIZE, SIZE).quality(quality).build().unwrap();
+        let image = renderer.render_image(scene, &camera()).unwrap();
+        (image, renderer.draw_calls())
+    };
+    for quality in [Quality::STANDARD, Quality::HIGH] {
+        // Looks at each pixel, except those on the edge of a shadow.
+        let check = |scene: &Scene, second: bool| {
+            let (image, _) = draw(scene, quality);
+            for y in 0..SIZE {
+                // Farther right are the squares themselves.
+                for x in 0..36 {
+                    let at = |i: u32| (i as f32 + 0.5) / 32.0 - 1.0;
+                    let (px, py) = (at(x), -at(y));
+                    // More than 0 outside the shadow.
+                    let outside = |cy: f32| ((px + 0.5).abs() - 0.25).max((py - cy).abs() - 0.25);
+                    let distance =
+                        if second { outside(0.0).min(outside(0.75)) } else { outside(0.0) };
+                    if distance.abs() > 1.0 / 32.0 {
+                        let expected = if distance < 0.0 { Color::BLACK } else { lit };
+                        assert_close(image.pixel(x, y).unwrap(), expected);
+                    }
+                }
+            }
+        };
+        let set = |scene: &mut Scene, center: Vec3, half_size: f32| {
+            let light = DirectionalLight::new(0xffffff, 2.0).cast_shadow(true);
+            scene[sun].kind = ObjectKind::Light(light.shadow_area(center, half_size).into());
+        };
+        // Seen from the light, the first shadow is 0.31 around the middle at most. The other
+        // starts at 0.5, beyond the corners of the area at 0.45.
+        set(&mut scene, Vec3::new(-0.5, 0.0, 0.0), 0.32);
+        check(&scene, false);
+        set(&mut scene, Vec3::ZERO, 3.0);
+        check(&scene, true);
+        // Nothing casts shadows there.
+        set(&mut scene, Vec3::new(0.0, -5000.0, 0.0), 3.0);
+        let (image, draws) = draw(&scene, quality);
+        assert_close(image.pixel(16, 32).unwrap(), lit);
+        // The wall and the squares.
+        assert_eq!(draws, 2);
+    }
+}
+
+#[test]
+fn many_small_meshes_take_few_draws() {
+    let geometries: Vec<Geometry> = (0..80)
+        .map(|i| {
+            let shape = Geometry::from(BoxGeometry::new(0.01, 0.01, 0.01 + i as f32 * 1e-4));
+            // Some with colours and parts to tint.
+            if i % 2 == 0 { shape } else { shape.colored(0x8080ff).tintable(1.0) }
+        })
+        .collect();
+    let mut scene = Scene::new();
+    scene.add(AmbientLight::new(0xffffff, 1.0));
+    scene.add(HemisphereLight::new(0xffffff, 0x404040, 1.0));
+    scene.fog = Some(Fog::new(0xffffff, 1.0, 50.0));
+    let sun = DirectionalLight::new(0xffffff, 2.0).cast_shadow(true);
+    let sun = sun.shadow_area(Vec3::ZERO, 2.0);
+    scene.add(sun.at(1.0, 1.0, 1.0).looking_at(0.0, 0.0, 0.0));
+    for i in 0..1500_u32 {
+        let shade = (i % 7) as f32 / 7.0;
+        let material = StandardMaterial::new().color(Color::linear(shade, 0.5, 1.0 - shade));
+        let mesh = Mesh::new(geometries[(i * 37 % 80) as usize].clone(), material);
+        let (x, y) = ((i % 50) as f32 / 27.0 - 0.9, (i / 50) as f32 / 17.0 - 0.9);
+        scene.add(mesh.tint(Color::linear(1.0, shade, 0.0)).at(x, y, 0.0));
+    }
+    let mut renderer = Renderer::new(SIZE, SIZE).unwrap();
+    renderer.render(&scene, &camera()).unwrap();
+    // One for each geometry, in the picture and in the shadow map.
+    assert_eq!(renderer.draw_calls(), 160);
+    // Each view has its own.
+    let camera = camera();
+    let half = Viewport::new(0, 0, SIZE / 2, SIZE);
+    renderer
+        .render_views(&scene, &[View::new(&camera), View::new(&camera).viewport(half)])
+        .unwrap();
+    assert_eq!(renderer.draw_calls(), 240);
 }

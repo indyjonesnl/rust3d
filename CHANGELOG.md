@@ -85,3 +85,6 @@ background, fog, and lights. They share shadow maps.
 
 Then: more shapes. `CircleGeometry`, `RingGeometry`, `CapsuleGeometry`, `OctahedronGeometry`, `IcosahedronGeometry`, `LatheGeometry`, and from an
 `Outline` with holes `ShapeGeometry` and `ExtrudeGeometry`; all in JSON too.
+
+Then: `DirectionalLight::shadow_area` (`shadow_area` in JSON) keeps shadows sharp in large scenes. `Renderer::draw_calls` tells how well meshes were
+grouped. `DirectionalLight` has a new field.

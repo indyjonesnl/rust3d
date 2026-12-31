@@ -271,6 +271,9 @@ A `directional` light can also have `cast_shadow` (`false`). Only one of these i
 block it; transparent and wireframe ones do not. The shadow map covers everything opaque, so a very large floor
 makes shadows coarser; give it `"cast_shadow": false` in its `mesh`.
 
+For large scenes, `"shadow_area": { "center": [0, 0, 0], "half_size": 20 }` keeps shadows sharp: there are shadows only in that
+square, seen from the light, and the shadow map covers no more than that.
+
 Its `angular_size` (`0.53`, like the sun) is how wide the light looks from the scene, in degrees up to 90. With `--quality high`, shadows get
 blurrier with distance from what casts them, the more so the wider the light: try 10 for a lamp. Other qualities ignore it.
 
