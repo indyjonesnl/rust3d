@@ -12,7 +12,7 @@ progress. Public on GitHub; no crates published.
 - **Materials**: basic and standard (metallic-roughness), opacity, wireframe, double-sided
 - **Textures**: colour, roughness and metalness, normals, occlusion and emission, from PNG, JPEG or pixels, with mipmaps;
   repeated, clamped or mirrored; blended, cut out or opaque
-- **glTF**: hierarchy, meshes, materials, lights; from Rust, in JSON scenes, and directly in every command. Limits are in
+- **glTF**: hierarchy, meshes, vertex colours, materials, lights; from Rust, in JSON scenes, and directly in every command. Limits are in
   [scene-format.md](scene-format.md#models)
 - **Lights**: ambient, hemisphere, directional, point; at most 16 directional and point lights together
 - **Shadows**: from one directional light, fitted to the scene or to a place you choose, and up to four point lights; with `Quality::HIGH` softer with distance, as wide as the light
@@ -36,7 +36,7 @@ progress. Public on GitHub; no crates published.
 - **Animation**: position, rotation and scale over time, blended by weight; from Rust, JSON and glTF. `--time` shows any moment
 - **Many objects**: equal meshes are drawn together, and what is out of view is skipped; `examples/asteroids` has 10,000
 - **Skeletons**: glTF characters move, on the GPU; picking, bounds and shadows follow
-- **Overlays**: shapes, images and text over a scene or alone; measured text for tests; see [overlay.md](overlay.md)
+- **Overlays** (feature `overlay`): shapes, images and text over a scene or alone; measured text for tests; see [overlay.md](overlay.md)
 - **Live pictures**: small scenes in the middle of an overlay, on a transparent background, without leaving the GPU
 - **Your own window**: anything with raw-window-handle, also Android's; windows can go and come back; choice of present mode; frames captured to pixels
 - **Looking around**: `OrbitControls`, mouse input, and `rust3d view`, which follows changes to a scene file, its images and its models
@@ -62,7 +62,7 @@ Experimental: windows, Android, [browsers](browsers.md), and rendering on VROOOM
 | Live pictures | Transparency, colours, edges over light and dark, order, clips, opacity, new content and new sizes against values worked out by hand; the main scene is bit for bit the same with and without them. `overlay-people` looked at by eye. Firefox with WebGL 2 differs from Metal by at most 1/255; shown after a window was replaced on macOS |
 | Windows that come and go | On macOS: opened, resized, removed, drawn without, and replaced by another; four present modes; captured in between, looked at by eye |
 | Android | Compiles for `aarch64-linux-android`, also with `android-activity`. **Not run on a phone** |
-| Vertex colours | Hand-computed colours, lit and unlit; white ones change nothing with textures, light maps, relief, bloom, joints and shadows. Tints per object, in one draw |
+| Vertex colours | Hand-computed colours, lit and unlit; white ones change nothing with textures, light maps, relief, bloom, joints and shadows. Tints per object, in one draw. From glTF as bytes, 16-bit numbers and floats |
 | Hemisphere light | Hand-computed colours at five angles, turned, and several together |
 | Fog | Hand-computed colours at four distances seen at an angle, lit with tone mapping and unlit |
 | Additive materials | Hand-computed sums in any order, with bloom, behind opaque things and in fog; what depth hides, opaque and transparent |
@@ -93,7 +93,7 @@ Experimental: windows, Android, [browsers](browsers.md), and rendering on VROOOM
 - The approved picture of `village` was drawn on an M1 Pro, the others on a CPU. If CI finds too many differences, approve the picture that CI draws.
 - Relief does not change outlines, and its shadows fall only on itself.
 - Soft shadows of several lamps are slow, about 8 ms each on an M1 Pro ([ADR 21](decisions/0021-lamp-shadows.md)). Shadow maps of lamps are drawn again in every frame, also when nothing moves.
-- Occlusion is left out when a frame has several views.
+- Occlusion is left out when a frame has several views; `Renderer::frame_quality` tells.
 - Occlusion knows only what is in the picture, so it can change at the borders when the camera moves.
 - Grain stands still when things move.
 - Soft shadows of thin objects under very wide lights show grain, and highlights ignore how wide a light is.
@@ -134,7 +134,7 @@ Experimental: windows, Android, [browsers](browsers.md), and rendering on VROOOM
 Towards pictures that look real, each as a choice in `Quality`: depth of field;
 reflections of nearby objects. `still_life` shows what they should replace.
 
-1. **Vertex colours, spotlights and morph targets**, the most common things that glTF import still leaves out.
+1. **Spotlights and morph targets**, the most common things that glTF import still leaves out.
 2. **Environments from `.hdr` files**, and showing them as the background.
 3. **Browsers, continued**: iPhones, Safari, other systems.
 

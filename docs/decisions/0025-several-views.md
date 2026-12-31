@@ -20,5 +20,5 @@ Drawing twice would present twice, draw the shadow maps twice, and on phones loa
 ## Consequences
 
 - The look (bloom, vignette, grain), exposure and tone mapping are those of the whole picture. Bloom crosses borders.
-- Occlusion needs the depth of one camera, so it is left out with several views.
+- Occlusion needs the depth of one camera, so it is left out with several views. `Renderer::frame_quality` tells, and a warning is logged.
 - Windows opened with `window::run` draw one view. Programs with several use a `Renderer`.

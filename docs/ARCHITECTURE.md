@@ -79,15 +79,15 @@ sRGB and stored linear. Light intensities have three.js's meaning.
    texture first and, for bloom, its light before tone mapping to a second one ([ADR 18](decisions/0018-looks.md)).
 7. **Overlay**, with `render_with_overlay`: shapes, images and text, over the finished picture. `render_overlay` does only this, after filling the
    picture with a colour. Every item is one instance for one shader, in `overlay.rs` and `overlay.wgsl`; `atlas.rs` keeps letters and small images together
-   in textures ([ADR 25](decisions/0025-overlays.md), [ADR 26](decisions/0026-swash-for-text.md)). Pictures in it can show other scenes, which `render_live`
-   draws beforehand with steps 1 to 5, to textures of their own ([ADR 28](decisions/0028-live-pictures.md)).
+   in textures ([ADR 28](decisions/0028-overlays.md), [ADR 29](decisions/0029-swash-for-text.md)). Pictures in it can show other scenes, which `render_live`
+   draws beforehand with steps 1 to 5, to textures of their own ([ADR 31](decisions/0031-live-pictures.md)).
 8. **Finish.** Present if there is a window. Free geometries and textures the program has dropped.
    Return any error wgpu reported; it never panics.
 
 GPU copies of geometries and textures are found by the address of the shared allocation. Each entry holds
 a `Weak`, which keeps that address from being reused while the entry exists.
 
-Windows can go and come back while a renderer lives, as on Android; see [ADR 27](decisions/0027-windows-come-and-go.md).
+Windows can go and come back while a renderer lives, as on Android; see [ADR 30](decisions/0030-windows-come-and-go.md).
 
 `Quality` decides what a renderer spends on all this; see [ADR 15](decisions/0015-quality-belongs-to-the-renderer.md).
 

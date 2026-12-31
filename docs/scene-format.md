@@ -249,10 +249,10 @@ so `inspect` lists them as `duck/beak`. Repeating a model is cheap, because copi
 If the model has animations, the first plays, and so do those after it that move other parts. `"play": "Run"` chooses another
 by name; `inspect` lists them.
 
-Supported are meshes made of triangles, all material maps above, transparency, directional and point lights, animated nodes, skeletons, and the
+Supported are meshes made of triangles, vertex colours, all material maps above, transparency, directional and point lights, animated nodes, skeletons, and the
 extensions for unlit materials, stronger emission, moved textures and compact vertices.
 
-**Not supported**, with a warning: morph targets (faces keep their original expression), more than four joints for a vertex, vertex
+**Not supported**, with a warning: morph targets (faces keep their original expression), more than four joints for a vertex, the opacity of vertex
 colours, spotlights, points and lines, occlusion strength, maps of one material that are placed differently, and other
 extensions. Cameras are skipped silently. Files compressed with Draco, meshopt or KTX2 are refused.
 

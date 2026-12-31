@@ -99,3 +99,6 @@ Then: an example scene, `village.json`, with most of the above.
 
 Then: scenes in overlays. `Renderer::render_live` draws a scene into a `LivePicture`, which overlays show like an image, with a transparent background.
 `Picture::texture` is now `Picture::source`. Renderers keep every environment that the program still has, so scenes with different ones can take turns.
+
+Then: overlays are an option, the feature `overlay` of `rust3d` and `rust3d-render`. `Renderer::frame_quality` tells when a frame left out occlusion, and a
+warning is logged. glTF models keep their vertex colours.

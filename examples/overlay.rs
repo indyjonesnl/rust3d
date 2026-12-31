@@ -1,6 +1,6 @@
 //! Draws a game's screen over a scene, and a menu without one:
 //!
-//!     cargo run -p rust3d-examples --example overlay -- FONT.ttf
+//!     cargo run -p rust3d-examples --features overlay --example overlay -- FONT.ttf
 //!
 //! Writes out/overlay-game.png, out/overlay-menu.png, out/overlay-text.png and
 //! out/overlay-people.png.

@@ -33,7 +33,10 @@ impl Renderer {
         views: &[View<'_>],
         overlay: &Overlay,
     ) -> Result<(), RenderError> {
-        self.render_layers(scene, views, Some(overlay))
+        self.prepare_overlay(overlay)?;
+        self.render_layers(scene, views, |renderer, view| {
+            renderer.draw_overlay(view, wgpu::LoadOp::Load);
+        })
     }
 
     /// Draws a frame with only an overlay on a background, such as a menu. This costs

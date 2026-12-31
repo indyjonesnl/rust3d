@@ -26,12 +26,20 @@ Done: animation of transforms with blending, from Rust, JSON and glTF; skeletons
 - Morph targets
 - Done: drawing equal meshes together, and skipping what is out of view
 
+## 0.5: for games and tools (in progress)
+
+Done: vertex colours, also from glTF; light from the sky, fog, glows, clip planes; more shapes; several views in one frame; windows that come and go, as on Android; overlays
+with shapes, images and text, as an option.
+
+- Running on an Android phone
+- Right-to-left text and fallback between fonts, if someone needs them
+
 ## Later
 
-Spotlights, vertex colours, compressed glTF, physical material extensions, custom shaders, post-processing, particles,
+Spotlights, compressed glTF, physical material extensions, custom shaders, post-processing, particles,
 transform controls. Physics as an example of integration rather than a feature.
 
 ## Not planned
 
-An ECS, an editor, audio, networking, a scripting language, or an agent protocol. The CLI and JSON cover agents until
+An ECS, an editor, widgets and input for menus, audio, networking, a scripting language, or an agent protocol. The CLI and JSON cover agents until
 there is evidence that they do not.

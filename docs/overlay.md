@@ -3,6 +3,10 @@
 An `Overlay` is a list of flat things to draw over a scene, or alone: rectangles with round corners, borders and
 shadows, circles, images and text. It is plain data, so programs can test their menus without a GPU.
 
+They are an option, because they bring in a library for fonts: `rust3d = { ..., features = ["overlay"] }`.
+
+rust3d only draws them. Buttons that respond, layout and focus are up to the program or a toolkit of its choice.
+
 ```rust,ignore
 use rust3d::{overlay::*, prelude::*};
 
@@ -19,7 +23,7 @@ renderer.render_with_overlay(&scene, &camera, &overlay)?; // over a scene
 renderer.render_overlay(0x203040, &overlay)?;             // or alone, at no cost for a scene
 ```
 
-`cargo run -p rust3d-examples --example overlay -- FONT.ttf` draws a game's screen, a menu, a page of text and a list of people into `out/`.
+`cargo run -p rust3d-examples --features overlay --example overlay -- FONT.ttf` draws a game's screen, a menu, a page of text and a list of people into `out/`.
 
 ## What to know
 

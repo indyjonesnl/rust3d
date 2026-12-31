@@ -22,9 +22,8 @@
 //! }
 //! ```
 //!
-//! This crate re-exports the pieces: [`core`] is the scene, [`render`] draws it,
-//! [`overlay`] has text and shapes to draw over it, [`assets`] reads files. Each can be used
-//! alone.
+//! This crate re-exports the pieces: [`core`] is the scene, [`render`] draws it, [`assets`]
+//! reads files. Each can be used alone.
 //!
 //! # Features
 //!
@@ -32,6 +31,7 @@
 //! - `json`: scene files and reports, in [`core`], and `snapshot`, which writes a
 //!   picture and a report of any scene.
 //! - `gltf`: glTF models, in [`assets`].
+//! - `overlay`: shapes, images and text over scenes or alone, in `overlay`.
 
 /// Compiles the examples in the README.
 #[cfg(doctest)]
@@ -50,6 +50,7 @@ pub mod window;
 
 pub use rust3d_assets as assets;
 pub use rust3d_core as core;
+#[cfg(feature = "overlay")]
 pub use rust3d_overlay as overlay;
 pub use rust3d_render as render;
 #[cfg(all(feature = "json", not(target_family = "wasm")))]
@@ -81,6 +82,7 @@ pub enum Error {
     #[error(transparent)]
     Render(#[from] rust3d_render::RenderError),
     /// A font could not be used.
+    #[cfg(feature = "overlay")]
     #[error(transparent)]
     Font(#[from] rust3d_overlay::FontError),
     /// Reading or writing an image failed.

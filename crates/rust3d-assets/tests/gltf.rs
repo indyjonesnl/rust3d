@@ -378,6 +378,74 @@ fn unusable_animations_are_explained() {
     assert!(message(&unknown).contains("animation 0 moves something that does not exist"));
 }
 
+/// The square with a colour for each corner. `kind` is the number that glTF has for the
+/// type of `bytes`.
+fn colored(kind: u32, shape: &str, bytes: &[u8], fields: &str, rest: &str) -> Vec<u8> {
+    let file = square(fields, rest);
+    let json_size = u32::from_le_bytes(file[12..16].try_into().unwrap()) as usize;
+    let json = str::from_utf8(&file[20..20 + json_size]).unwrap().trim_end();
+    let (length, normalized) = (bytes.len(), kind != 5126);
+    let json = json
+        .replace(r#""TEXCOORD_0": 1"#, r#""TEXCOORD_0": 1, "COLOR_0": 3"#)
+        .replace(r#""byteLength": 92}"#, &format!(r#""byteLength": {}}}"#, 92 + length))
+        .replace(
+            r#""byteOffset": 80, "byteLength": 12}]"#,
+            &format!(
+                r#""byteOffset": 80, "byteLength": 12}},
+                {{"buffer": 0, "byteOffset": 92, "byteLength": {length}}}]"#
+            ),
+        )
+        .replace(
+            r#""count": 6, "type": "SCALAR"}]"#,
+            &format!(
+                r#""count": 6, "type": "SCALAR"}}, {{"bufferView": 3, "componentType": {kind},
+                "normalized": {normalized}, "count": 4, "type": "{shape}"}}]"#
+            ),
+        );
+    glb(&json, &[&file[20 + json_size + 8..], bytes].concat())
+}
+
+#[test]
+fn vertex_colors_arrive_linear() {
+    // 51 / 255 is 0.2 and 13107 / 65535 too.
+    let corners = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.2, 0.2, 0.2]];
+    let bytes: Vec<u8> =
+        [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [51, 51, 51, 0]].concat();
+    let words: Vec<u8> = [[65535u16, 0, 0, 0], [0, 65535, 0, 0], [0, 0, 65535, 0], [13107; 4]]
+        .iter()
+        .flatten()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    for (kind, shape, data) in [
+        (5126, "VEC3", floats(corners.as_flattened())),
+        (5121, "VEC4", bytes),
+        (5123, "VEC4", words),
+    ] {
+        let model = parse(&colored(kind, shape, &data, "", "")).unwrap();
+        // The default material is opaque, so opacity does not matter.
+        assert_eq!(model.warnings, [""; 0]);
+        // Without normals, both triangles have corners of their own.
+        let expected = [0, 1, 2, 0, 2, 3].map(|i: usize| corners[i]);
+        let colors = first_mesh(&model).geometry.colors();
+        assert_eq!(colors.len(), 6);
+        for (color, [r, g, b]) in colors.iter().zip(expected) {
+            let off = (color.r - r).abs().max((color.g - g).abs()).max((color.b - b).abs());
+            assert!(off < 1e-6, "{shape} {color:?}");
+        }
+    }
+}
+
+#[test]
+fn opacity_of_vertex_colors_is_a_warning() {
+    let blend = r#", "materials": [{"alphaMode": "BLEND"}]"#;
+    let model = |alpha: u8| {
+        let bytes = [[255, 255, 255, 255], [255, 255, 255, alpha]].concat().repeat(2);
+        parse(&colored(5121, "VEC4", &bytes, r#", "material": 0"#, blend)).unwrap()
+    };
+    assert_eq!(model(128).warnings, ["the opacity of vertex colours is ignored"]);
+    assert_eq!(model(255).warnings, [""; 0]);
+}
+
 #[test]
 fn damage_never_causes_a_panic() {
     // Something of everything that is read.
@@ -391,6 +459,7 @@ fn damage_never_causes_a_panic() {
     let turns = [0.0, 0.0, 0.0, 1.0].repeat(9);
     survives_damage(&animated("CUBICSPLINE", "rotation", "VEC4", &turns));
     survives_damage(&skinned("[1, 2]"));
+    survives_damage(&colored(5121, "VEC4", &[200; 16], "", ""));
 }
 
 fn survives_damage(whole: &[u8]) {

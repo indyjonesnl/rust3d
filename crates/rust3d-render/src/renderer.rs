@@ -11,7 +11,6 @@ use rust3d_core::{
     MapSlot, Material, Mesh, ObjectId, ObjectKind, Scene, ShadowArea, ToneMapping,
     math::{Mat4, Vec3, Vec4},
 };
-use rust3d_overlay::Overlay;
 use wgpu::util::DeviceExt;
 
 use crate::{
@@ -20,11 +19,12 @@ use crate::{
     environment::{self, SoftLight},
     film::{self, Film},
     occlusion::Occlusion,
-    overlay::Painter,
     texture::{MaterialKey, Textures, material_key},
 };
 
+#[cfg(feature = "overlay")]
 mod live;
+#[cfg(feature = "overlay")]
 mod overlay;
 mod readback;
 mod window;
@@ -244,6 +244,7 @@ impl RendererBuilder {
             wanted_present_mode: self.present_mode,
             size: (self.width, self.height),
             quality,
+            frame_quality: quality,
             max_size,
             geometries: HashMap::new(),
             textures,
@@ -251,6 +252,7 @@ impl RendererBuilder {
             pipelines,
             film: None,
             occlusion: None,
+            #[cfg(feature = "overlay")]
             painter: None,
             frame_uniforms,
             object_uniforms,
@@ -294,6 +296,8 @@ pub struct Renderer {
     attachments: Attachments,
     size: (u32, u32),
     quality: Quality,
+    /// What the last frame did of it.
+    frame_quality: Quality,
     max_size: u32,
     pipelines: Pipelines,
     /// Exists once a scene needs it.
@@ -301,7 +305,8 @@ pub struct Renderer {
     /// Exists once a scene needs it.
     occlusion: Option<Occlusion>,
     /// Exists once there is an overlay.
-    painter: Option<Painter>,
+    #[cfg(feature = "overlay")]
+    painter: Option<crate::overlay::Painter>,
     frame_uniforms: Uniforms,
     object_uniforms: Uniforms,
     /// The matrices of all joints in the frame, bound with `object_uniforms`.
@@ -340,6 +345,13 @@ impl Renderer {
     /// capable of that.
     pub fn quality(&self) -> Quality {
         self.quality
+    }
+
+    /// What the last frame did of [`quality`](Self::quality). It is lower if something that
+    /// the scene would have had was left out: [occlusion](Quality::occlusion_samples), in
+    /// frames with several views. That is also logged as a warning when it starts.
+    pub fn frame_quality(&self) -> Quality {
+        self.frame_quality
     }
 
     /// The graphics driver in use.
@@ -426,21 +438,22 @@ impl Renderer {
     ///
     /// Outside the views is the background of the scene. Its [`Look`] is that of the whole
     /// picture. [Occlusion](Quality::occlusion_samples) is left out, unless there is one view
-    /// without a viewport.
+    /// without a viewport; [`frame_quality`](Self::frame_quality) tells.
     ///
     /// # Errors
     ///
     /// As `render`, and if there are no views, more than [`MAX_VIEWS`], or a viewport is not
     /// entirely on the output.
     pub fn render_views(&mut self, scene: &Scene, views: &[View<'_>]) -> Result<(), RenderError> {
-        self.render_layers(scene, views, None)
+        self.render_layers(scene, views, |_, _| {})
     }
 
+    /// Draws a frame, and then whatever `over` adds to it.
     fn render_layers(
         &mut self,
         scene: &Scene,
         views: &[View<'_>],
-        overlay: Option<&Overlay>,
+        over: impl FnOnce(&Self, &wgpu::TextureView),
     ) -> Result<(), RenderError> {
         self.draw_calls.store(0, Ordering::Relaxed);
         let (width, height) = self.size;
@@ -457,13 +470,11 @@ impl Renderer {
         let film = self.quality.film && film::is_used(&scene.look);
         let bloom = film && scene.look.bloom > 0.0;
         let mut frame = FrameData::collect(scene, views, self.max_size, &self.quality, bloom)?;
+        self.note_quality(frame.lacks_occlusion);
         if let Some(environment) = &scene.environment {
             let layout = &self.pipelines.surroundings_layout;
             self.surroundings.set_environment(&self.device, &self.queue, layout, environment);
             frame.set_environment(environment.intensity, &self.surroundings.soft_light);
-        }
-        if let Some(overlay) = overlay {
-            self.prepare_overlay(overlay)?;
         }
         let Some((surface_texture, view)) = self.acquire()? else { return self.check() };
         let occlusion =
@@ -482,10 +493,20 @@ impl Renderer {
             },
         };
         self.draw(&frame, film.then_some(&scene.look), occlusion, &target);
-        if overlay.is_some() {
-            self.draw_overlay(&view, wgpu::LoadOp::Load);
-        }
+        over(self, &view);
         self.finish(surface_texture)
+    }
+
+    /// Remembers what a frame leaves out, and warns when that starts.
+    fn note_quality(&mut self, lacks_occlusion: bool) {
+        let mut drawn = self.quality;
+        if lacks_occlusion {
+            drawn.occlusion_samples = 0;
+            if self.frame_quality != drawn {
+                log::warn!("occlusion is left out of frames with several views");
+            }
+        }
+        self.frame_quality = drawn;
     }
 
     /// Shows a frame that has been drawn.
@@ -495,6 +516,7 @@ impl Renderer {
         }
         self.geometries.retain(|_, g| g.source.strong_count() > 0);
         self.textures.clean_up();
+        #[cfg(feature = "overlay")]
         if let Some(painter) = &mut self.painter {
             painter.forget_lives();
         }
@@ -2045,6 +2067,8 @@ struct FrameData<'a> {
     lamp_faces: Vec<Mat4>,
     /// Whether light from all around is dimmed by [`Occlusion`].
     occlusion: bool,
+    /// Whether it would be, if there were only one view.
+    lacks_occlusion: bool,
 }
 
 impl<'a> FrameData<'a> {
@@ -2234,6 +2258,7 @@ impl<'a> FrameData<'a> {
             sun_shadow: sun_fit.as_ref().map(|fit| fit.clip_from_world),
             lamp_faces,
             occlusion: false,
+            lacks_occlusion: false,
         };
         let split = views.len() > 1 || views[0].viewport.is_some();
         for (i, look) in views.iter().enumerate() {
@@ -2335,10 +2360,11 @@ impl<'a> FrameData<'a> {
             })
             .collect();
         // Dimming light from all around makes sense only if there is any.
-        self.occlusion |= !split
-            && quality.occlusion_samples > 0
+        let occlusion = quality.occlusion_samples > 0
             && scene.occlusion_radius > 0.0
             && (ambient != Vec3::ZERO || scene.environment.is_some());
+        self.occlusion |= occlusion && !split;
+        self.lacks_occlusion |= occlusion && split;
         // Opaque meshes by group, then transparent ones from back to front.
         placed.sort_by(|a, b| match (a.item.pipeline.transparent, b.item.pipeline.transparent) {
             (true, true) => b.depth.total_cmp(&a.depth),

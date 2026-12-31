@@ -56,11 +56,11 @@ impl Renderer {
     ///
     /// ```no_run
     /// # use rust3d_core::*;
-    /// # use rust3d_render::{Overlay, Renderer};
-    /// # let (scene, overlay) = (Scene::new(), Overlay::new());
+    /// # use rust3d_render::Renderer;
+    /// # let scene = Scene::new();
     /// # let camera = PerspectiveCamera::new(50.0, 1.0, 0.1, 100.0);
     /// # let mut renderer = Renderer::new(64, 64)?;
-    /// let picture = renderer.capture(|r| r.render_with_overlay(&scene, &camera, &overlay))?;
+    /// let picture = renderer.capture(|r| r.render(&scene, &camera))?;
     /// picture.save_png("screenshot.png")?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```

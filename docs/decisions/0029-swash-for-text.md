@@ -1,4 +1,4 @@
-# 26. swash for text
+# 29. swash for text
 
 2026-12-31. Accepted.
 

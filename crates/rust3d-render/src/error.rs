@@ -131,6 +131,7 @@ pub enum RenderError {
     #[error("the window can no longer be drawn to: pass it to `attach_window` again")]
     WindowLost,
     /// Text in an overlay is too large.
+    #[cfg(feature = "overlay")]
     #[error("cannot draw text of {size} pixels: letters can be at most {max}")]
     TextSize {
         /// Size of the text.
@@ -139,6 +140,7 @@ pub enum RenderError {
         max: u32,
     },
     /// An image in an overlay is larger than the adapter supports.
+    #[cfg(feature = "overlay")]
     #[error("the overlay has a {width}x{height} image, but each side can be at most {max}")]
     OverlayImageSize {
         /// Width of the image.
@@ -149,6 +151,7 @@ pub enum RenderError {
         max: u32,
     },
     /// An overlay shows more at once than there is room for.
+    #[cfg(feature = "overlay")]
     #[error("the overlay has too many different images or sizes of text for one frame")]
     OverlayFull,
     /// The graphics driver reported a problem.

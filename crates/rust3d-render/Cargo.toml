@@ -6,13 +6,18 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = []
+# Shapes, images and text over scenes or alone.
+overlay = ["dep:rust3d-overlay"]
+
 [dependencies]
 bytemuck.workspace = true
 log.workspace = true
 raw-window-handle.workspace = true
 rust3d-assets.workspace = true
 rust3d-core.workspace = true
-rust3d-overlay.workspace = true
+rust3d-overlay = { workspace = true, optional = true }
 thiserror.workspace = true
 wgpu.workspace = true
 
@@ -28,6 +33,14 @@ web-sys.workspace = true
 
 [dev-dependencies]
 naga.workspace = true
+
+[[test]]
+name = "live"
+required-features = ["overlay"]
+
+[[test]]
+name = "overlay"
+required-features = ["overlay"]
 
 [lints]
 workspace = true

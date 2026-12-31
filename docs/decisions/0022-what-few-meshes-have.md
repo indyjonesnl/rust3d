@@ -28,4 +28,4 @@ each combination of joints and light maps. One more option would double those, a
 
 - Vertex colours take 16 bytes per vertex.
 - Meshes with and without colours are different geometries anyway, so nothing is drawn in more calls than before.
-- glTF import still leaves vertex colours out, with its warning.
+- glTF import reads vertex colours. Their opacity is left out, with a warning, because the fourth float is the tint.

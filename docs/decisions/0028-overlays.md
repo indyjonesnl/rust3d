@@ -1,4 +1,4 @@
-# 25. Overlays are plain data, drawn with one shader
+# 28. Overlays are plain data, drawn with one shader
 
 2026-12-31. Accepted.
 
@@ -29,6 +29,9 @@ costs a 3D frame.
 - Groups fade each item by itself. Fading a group as a whole needs a texture and passes for each.
 - Atlases grow by a page when they are full, after forgetting what was not used for 300 frames. When they cannot grow, they
   forget all that this frame does not need. If that is not enough, drawing fails with `OverlayFull`.
+
+- **An option**, the feature `overlay`, off by default as `gltf` and `window` are. Without it, the font libraries are not compiled.
+- **Only drawing.** Widgets, input and layout stay out: rust3d is a library, not a game engine, and games want their own.
 
 ## Consequences
 

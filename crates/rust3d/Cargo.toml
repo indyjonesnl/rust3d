@@ -12,13 +12,15 @@ default = []
 json = ["dep:serde_json", "rust3d-assets/json", "rust3d-core/json"]
 # glTF models.
 gltf = ["rust3d-assets/gltf"]
+# Shapes, images and text over scenes or alone. Brings in a library for fonts.
+overlay = ["dep:rust3d-overlay", "rust3d-render/overlay"]
 # Show a scene in a window (`window::run`).
 window = ["dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys", "dep:web-time", "dep:winit"]
 
 [dependencies]
 rust3d-assets.workspace = true
 rust3d-core.workspace = true
-rust3d-overlay.workspace = true
+rust3d-overlay = { workspace = true, optional = true }
 rust3d-render.workspace = true
 serde_json = { workspace = true, optional = true }
 thiserror.workspace = true

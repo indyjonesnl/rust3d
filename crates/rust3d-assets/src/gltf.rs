@@ -59,7 +59,7 @@ const MAX_ZEROS: usize = 1 << 24;
 /// Loaded are the node hierarchy, triangles, materials with their textures,
 /// directional and point lights, and animations of nodes. Of animations that move
 /// the same nodes, the first plays; choose another with [`Scene::play`]. Skins follow
-/// their skeletons. Not yet loaded are morph targets, vertex colours, spotlights and cameras; [`warnings`](Self::warnings) tells which of
+/// their skeletons. Not yet loaded are morph targets, spotlights and cameras; [`warnings`](Self::warnings) tells which of
 /// those that change the picture a file has.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -435,9 +435,6 @@ impl Importer<'_> {
         if primitive.morph_targets().len() > 0 {
             self.warn("morph targets are not applied");
         }
-        if primitive.get(&Semantic::Colors(0)).is_some() {
-            self.warn("vertex colours are ignored");
-        }
         let Some(positions) = primitive.get(&Semantic::Positions) else {
             self.warn("a mesh without positions is left out");
             return Ok(None);
@@ -483,6 +480,10 @@ impl Importer<'_> {
                 }
                 _ => None,
             };
+        let mut colors = match primitive.get(&Semantic::Colors(0)) {
+            Some(colors) => self.colors(&colors, primitive)?,
+            None => Vec::new(),
+        };
         if primitive.get(&Semantic::Joints(1)).is_some() {
             self.warn("vertices follow only the first four of their joints");
         }
@@ -504,6 +505,12 @@ impl Importer<'_> {
                     }
                     uvs = indices.iter().map(|&i| uvs[i as usize]).collect();
                 }
+                if !colors.is_empty() {
+                    if colors.len() < vertices {
+                        return damaged("there are fewer colours than vertices");
+                    }
+                    colors = indices.iter().map(|&i| colors[i as usize]).collect();
+                }
                 if let Some((joints, weights)) = &mut influences {
                     if joints.len() < vertices || weights.len() < vertices {
                         return damaged("there are fewer joints or weights than vertices");
@@ -522,6 +529,9 @@ impl Importer<'_> {
         if !uvs.is_empty() {
             geometry = geometry.uvs(uvs);
         }
+        if !colors.is_empty() {
+            geometry = geometry.colors(colors);
+        }
         if let Some((joints, weights)) = influences {
             geometry = geometry.influences(joints, weights);
         }
@@ -530,6 +540,24 @@ impl Importer<'_> {
             source,
         })?;
         Ok(Some(geometry))
+    }
+
+    /// Colours of vertices, which are linear in glTF too.
+    fn colors(
+        &mut self,
+        accessor: &gltf::Accessor<'_>,
+        primitive: &gltf::Primitive<'_>,
+    ) -> Result<Vec<Color>, GltfError> {
+        if accessor.dimensions().multiplicity() == 3 {
+            let colors = self.vectors::<3>(accessor)?;
+            return Ok(colors.into_iter().map(|[r, g, b]| Color::linear(r, g, b)).collect());
+        }
+        let colors = self.vectors::<4>(accessor)?;
+        let solid = primitive.material().alpha_mode() == GltfAlphaMode::Opaque;
+        if !solid && colors.iter().any(|[.., alpha]| *alpha < 1.0) {
+            self.warn("the opacity of vertex colours is ignored");
+        }
+        Ok(colors.into_iter().map(|[r, g, b, _]| Color::linear(r, g, b)).collect())
     }
 
     fn material(

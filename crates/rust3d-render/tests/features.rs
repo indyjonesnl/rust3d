@@ -683,3 +683,28 @@ fn many_small_meshes_take_few_draws() {
         .unwrap();
     assert_eq!(renderer.draw_calls(), 240);
 }
+
+#[test]
+fn a_frame_tells_when_it_leaves_out_occlusion() {
+    let quality = Quality { occlusion_samples: 8, ..Quality::FAST };
+    let without = Quality { occlusion_samples: 0, ..quality };
+    let mut renderer = Renderer::builder(128, 64).quality(quality).build().unwrap();
+    let camera = camera();
+    let halves = HALVES.map(|half| View::new(&camera).viewport(half));
+    let mut scene = Scene::new();
+    scene.add(square(StandardMaterial::new()));
+
+    // Without light from all around there is nothing to leave out.
+    renderer.render_views(&scene, &halves).unwrap();
+    assert_eq!(renderer.frame_quality(), quality);
+
+    scene.add(AmbientLight::new(0xffffff, 1.0));
+    renderer.render_views(&scene, &halves).unwrap();
+    assert_eq!((renderer.frame_quality(), renderer.quality()), (without, quality));
+    renderer.render(&scene, &camera).unwrap();
+    assert_eq!(renderer.frame_quality(), quality);
+
+    scene.occlusion_radius = 0.0;
+    renderer.render_views(&scene, &halves).unwrap();
+    assert_eq!(renderer.frame_quality(), quality);
+}
