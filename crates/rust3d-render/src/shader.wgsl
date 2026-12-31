@@ -69,6 +69,8 @@ struct Frame {
     fog: vec4f,
     // A plane: its distance to a point is 0 where the fog starts and 1 where it hides everything.
     fog_depth: vec4f,
+    // rgb
+    background: vec4f,
 }
 
 struct Object {
@@ -916,6 +918,24 @@ fn fragment_extra(in: ExtraVaryings, @builtin(front_facing) front: bool) -> @loc
 @fragment
 fn fragment_extra_with_light(in: ExtraVaryings, @builtin(front_facing) front: bool) -> Shaded {
     return shade_extra(in, front);
+}
+
+// Clears one of several views: a triangle that covers it, at the far end.
+@vertex
+fn vertex_background(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+    let corner = vec2f(f32((index << 1u) & 2u), f32(index & 2u));
+    return vec4f(corner * 2.0 - 1.0, 1.0, 1.0);
+}
+
+@fragment
+fn fragment_background() -> @location(0) vec4f {
+    return vec4f(frame.background.rgb, 1.0);
+}
+
+@fragment
+fn fragment_background_with_light() -> Shaded {
+    let color = vec4f(frame.background.rgb, 1.0);
+    return Shaded(color, color);
 }
 
 fn distance_of(depth: f32) -> f32 {

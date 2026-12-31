@@ -12,12 +12,14 @@ mod occlusion;
 mod quality;
 mod renderer;
 mod texture;
+mod view;
 
 #[cfg(not(target_family = "wasm"))]
 pub use adapter::list_adapters;
 pub use adapter::{AdapterInfo, AdapterPreference};
 pub use error::RenderError;
 pub use quality::{ParseQualityError, Quality};
-pub use renderer::{MAX_LAMP_SHADOWS, MAX_LIGHTS, Renderer, RendererBuilder};
+pub use renderer::{MAX_LAMP_SHADOWS, MAX_LIGHTS, MAX_VIEWS, Renderer, RendererBuilder};
 pub use rust3d_assets::{Image, ImageDiff, ImageError};
+pub use view::{View, Viewport};
 pub use wgpu;

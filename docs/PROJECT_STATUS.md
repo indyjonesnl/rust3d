@@ -27,6 +27,7 @@ progress. Public on GitHub; no crates published.
 - **Light maps**: light worked out beforehand, with its own texture coordinates, for soft shadows and bounced light at hardly any cost
 - **Quality**: `Quality::FAST`, `STANDARD` and `HIGH`, or your own mix: samples, sharpness of textures at an angle, size of the shadow map, soft shadows, relief, occlusion, bloom and the like
 - **Rendering**: offscreen and in windows, 4x multisampling, choice of driver, PNG, image comparison
+- **Several views**: up to 32 cameras in one frame, each with its own part of the output, background, fog and lights; from Rust
 - **For agents**: JSON scenes, validation, reports, the `rust3d` command
 - **Snapshots**: `rust3d::snapshot` gives Rust programs what `render` and `inspect` give scene files; see [agents.md](agents.md)
 - **Gallery**: `rust3d gallery` draws all scenes, compares them with approved pictures and writes a page; twelve example scenes
@@ -58,6 +59,7 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 | Fog | Hand-computed colours at four distances seen at an angle, lit with tone mapping and unlit |
 | Additive materials | Hand-computed sums in any order, with bloom, behind opaque things and in fog; what depth hides, opaque and transparent |
 | Clip planes | Every pixel of three cut squares; shadows of cut meshes, also with a skeleton and with holes; picking |
+| Several views | Every pixel of two views; an inset over something nearer; lights changed and shadows shared; one view is the same as none, bit for bit; split pictures looked at by eye |
 | WebGL 2 | `tests/webgl.rs` translates every shader to its language, with all options off and on. Not run in a browser since |
 | Pictures looked at by eye | All scenes in `examples/scenes`; `lighting`, `procedural_geometry`, `headless`, `still_life` |
 | glTF | 35 of Khronos' sample models, looked at by eye; all of their test cards pass for what is supported. They are not in this repository. 60,000 randomly damaged ones, some animated or with a skeleton, caused no panic |
@@ -75,6 +77,7 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 
 - Relief does not change outlines, and its shadows fall only on itself.
 - Soft shadows of several lamps are slow, about 8 ms each on an M1 Pro ([ADR 21](decisions/0021-lamp-shadows.md)). Shadow maps of lamps are drawn again in every frame, also when nothing moves.
+- Occlusion is left out when a frame has several views.
 - Occlusion knows only what is in the picture, so it can change at the borders when the camera moves.
 - Grain stands still when things move.
 - Soft shadows of thin objects under very wide lights show grain, and highlights ignore how wide a light is.

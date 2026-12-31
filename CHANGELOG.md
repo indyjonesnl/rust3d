@@ -79,3 +79,6 @@ Then: fog. `Scene::fog` (`fog` in JSON), and `fog(false)` for materials that sta
 Then: `AlphaMode::Add` (`"add"` in JSON) for glows, and `depth_write` for materials. `AlphaMode` has a new variant, and both materials have a new field.
 
 Then: clip planes. `Mesh::clip_planes` and `ClipPlane` (`clip_planes` in JSON) cut off parts of a mesh, and of its shadow. `Mesh` has a new field.
+
+Then: several views in one frame. `Renderer::render_views` takes a list of `View`s, each with a camera, a `Viewport`, objects to hide, and its own
+background, fog, and lights. They share shadow maps.

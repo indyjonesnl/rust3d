@@ -6,7 +6,7 @@
 use std::f32::consts::PI;
 
 use rust3d_core::{math::Vec3, *};
-use rust3d_render::{Image, RenderError, Renderer};
+use rust3d_render::{Image, MAX_VIEWS, RenderError, Renderer, View, Viewport};
 
 const SIZE: u32 = 64;
 
@@ -411,5 +411,179 @@ fn what_is_cut_off_casts_no_shadow() {
             assert_eq!(image.pixel(12, 32), Some(unshadowed), "posed {posed}");
             assert_eq!(image.pixel(20, 32), Some([0, 0, 0, 255]), "posed {posed}");
         }
+    }
+}
+
+/// Two views side by side, each of 2 x 2 world units in 64 x 64 pixels.
+const HALVES: [Viewport; 2] = [
+    Viewport { x: 0, y: 0, width: 64, height: 64 },
+    Viewport { x: 64, y: 0, width: 64, height: 64 },
+];
+
+fn render_views(scene: &Scene, views: &[View<'_>]) -> Image {
+    let mut renderer = Renderer::new(128, 64).unwrap();
+    renderer.render_views(scene, views).unwrap();
+    renderer.read_image().unwrap()
+}
+
+#[test]
+fn views_have_their_own_camera_and_surroundings() {
+    let mut scene = Scene::new();
+    scene.background = Color::hex(0x101010);
+    let paint = Color::linear(0.5, 0.0, 0.0);
+    let left = scene.add(square(BasicMaterial::new().color(paint)));
+    let far = scene.add(Object3D::group().at(100.0, 0.0, 0.0));
+    let green = square(BasicMaterial::new().color(Color::linear(0.0, 0.5, 0.0)));
+    scene.add_child(far, green).unwrap();
+    let there = OrthographicCamera::new(2.0, 1.0, 0.1, 10.0).at(100.0, 0.0, 5.0);
+    let here = camera();
+    for bloom in [0.0, 1e-6] {
+        scene.look.bloom = bloom;
+        let fog = Fog::new(Color::linear(0.0, 0.0, 1.0), 4.0, 6.0);
+        let image = render_views(
+            &scene,
+            &[
+                View::new(&here).viewport(HALVES[0]).background(0x336699),
+                View::new(&there).viewport(HALVES[1]).fog(Some(fog)),
+            ],
+        );
+        for y in 0..64 {
+            for x in 0..128 {
+                let inside = (16..48).contains(&(x % 64)) && (16..48).contains(&y);
+                let expected = match (inside, x < 64) {
+                    (true, true) => paint,
+                    // Halfway through the fog.
+                    (true, false) => Color::linear(0.0, 0.25, 0.5),
+                    (false, true) => Color::hex(0x336699),
+                    (false, false) => scene.background,
+                };
+                assert_close(image.pixel(x, y).unwrap(), expected);
+            }
+        }
+        // Hiding a parent hides what is below it, only in that view.
+        let image = render_views(
+            &scene,
+            &[
+                View::new(&there).viewport(HALVES[0]).hide([left]),
+                View::new(&there).viewport(HALVES[1]).hide([far]),
+            ],
+        );
+        assert_close(image.pixel(32, 32).unwrap(), Color::linear(0.0, 0.5, 0.0));
+        assert_close(image.pixel(96, 32).unwrap(), scene.background);
+    }
+}
+
+#[test]
+fn later_views_are_on_top_whatever_is_nearer() {
+    let mut scene = Scene::new();
+    let near = scene.add(square(BasicMaterial::new().color(0xff0000)).at(0.0, 0.0, 4.0));
+    scene.add(square(BasicMaterial::new().color(0x00ff00)));
+    let camera = camera();
+    let inset = Viewport::new(16, 16, 32, 32);
+    let image = render_views(
+        &scene,
+        &[
+            View::new(&camera).viewport(HALVES[0]),
+            View::new(&camera).viewport(inset).hide([near]).background(0x0000ff),
+        ],
+    );
+    // The inset covers the red square exactly. Its own square is half as large.
+    assert_eq!(image.pixel(18, 18), Some([0, 0, 255, 255]));
+    assert_eq!(image.pixel(32, 32), Some([0, 255, 0, 255]));
+    assert_eq!(image.pixel(8, 32), Some([0, 0, 0, 255]));
+}
+
+#[test]
+fn views_can_change_lights_and_share_shadows() {
+    let mut scene = Scene::new();
+    let white = StandardMaterial::new();
+    scene.add(Mesh::new(PlaneGeometry::new(2.0, 2.0), white));
+    let ambient = scene.add(AmbientLight::new(0xffffff, 1.0));
+    let sun = DirectionalLight::new(0xffffff, 2.0);
+    let shining = sun.cast_shadow(true);
+    let sun_id = scene.add(shining.at(1.0, 0.0, 1.0).looking_at(0.0, 0.0, 0.0));
+    let lamp = PointLight::new(0xffffff, 1.0).cast_shadow(true);
+    let lamp_id = scene.add(lamp.at(1.0, 0.0, 1.0));
+    // Its shadow is around x = -0.5 for the sun; see `what_is_cut_off_casts_no_shadow`.
+    let small = Mesh::new(PlaneGeometry::new(0.5, 0.5), BasicMaterial::new());
+    let caster = scene.add(small.at(0.5, 0.0, 1.0));
+    let camera = camera();
+
+    // Without the lamp, and with the sun one and a half times as bright in the second view.
+    let bright = DirectionalLight { intensity: 3.0, ..shining };
+    let views = |light: Light| {
+        [
+            View::new(&camera).viewport(HALVES[0]).hide([lamp_id]),
+            View::new(&camera)
+                .viewport(HALVES[1])
+                .hide([lamp_id, caster])
+                .light(ambient, AmbientLight::new(0xffffff, 0.5))
+                .light(sun_id, light),
+        ]
+    };
+    let image = render_views(&scene, &views(bright.into()));
+    let grey = |light: f32| Color::linear(light, light, light);
+    // In the shadow there is only ambient light, also where what casts it is hidden.
+    assert_close(image.pixel(16, 32).unwrap(), grey(1.0 / PI));
+    assert_close(image.pixel(64 + 16, 32).unwrap(), grey(0.5 / PI));
+    // Above it, both suns shine at 45 degrees. Half as much light again, apart from the ambient.
+    let linear = |x: u32| {
+        let c = f32::from(image.pixel(x, 8).unwrap()[0]) / 255.0;
+        ((c + 0.055) / 1.055).powf(2.4)
+    };
+    let (once, more) = (linear(16) - 1.0 / PI, linear(64 + 16) - 0.5 / PI);
+    assert!((more / once - 1.5).abs() < 0.02, "{once}, {more}");
+    // Without a shadow of its own, the replaced sun also shines there.
+    let image = render_views(&scene, &views(sun.into()));
+    assert_eq!(image.pixel(64 + 16, 32), image.pixel(64 + 16, 8));
+
+    // The lamp's shadow is where it is without other views, also as the second one.
+    let mut alone = Renderer::new(SIZE, SIZE).unwrap();
+    let alone = alone.render_image(&scene, &camera).unwrap();
+    let both = [0, 1].map(|i| View::new(&camera).viewport(HALVES[i]));
+    let both = render_views(&scene, &both);
+    for y in 0..64 {
+        for x in 0..64 {
+            let expected = alone.pixel(x, y);
+            assert_eq!([both.pixel(x, y), both.pixel(x + 64, y)], [expected; 2], "at {x}, {y}");
+        }
+    }
+}
+
+#[test]
+fn one_view_is_the_same_as_none() {
+    let mut scene = Scene::new();
+    scene.background = Color::hex(0x336699);
+    scene.environment = Some(Environment::studio());
+    scene.add(Mesh::new(SphereGeometry::new(0.7), StandardMaterial::new().roughness(0.3)));
+    scene.add(PointLight::new(0xffffff, 3.0).at(1.0, 1.0, 2.0));
+    let camera = camera();
+    let expected = render(&scene);
+    let mut renderer = Renderer::new(SIZE, SIZE).unwrap();
+    let whole = Viewport::new(0, 0, SIZE, SIZE);
+    for view in [View::new(&camera), View::new(&camera).viewport(whole)] {
+        renderer.render_views(&scene, &[view]).unwrap();
+        assert_eq!(renderer.read_image().unwrap(), expected);
+    }
+    // Without the environment's light, only the lamp's is left.
+    renderer.render_views(&scene, &[View::new(&camera).environment_intensity(0.0)]).unwrap();
+    let dark = renderer.read_image().unwrap();
+    scene.environment = None;
+    assert_eq!(dark, render(&scene));
+}
+
+#[test]
+fn unusable_views_are_errors() {
+    let (scene, camera) = (Scene::new(), camera());
+    let mut renderer = Renderer::new(SIZE, SIZE).unwrap();
+    let none = renderer.render_views(&scene, &[]);
+    assert!(matches!(none, Err(RenderError::Views { count: 0, .. })));
+    let many = vec![View::new(&camera); MAX_VIEWS + 1];
+    assert!(matches!(renderer.render_views(&scene, &many), Err(RenderError::Views { .. })));
+    renderer.render_views(&scene, &many[1..]).unwrap();
+    for (x, width) in [(0, 0), (1, SIZE), (u32::MAX, 2)] {
+        let view = View::new(&camera).viewport(Viewport::new(x, 0, width, SIZE));
+        let error = renderer.render_views(&scene, &[view]);
+        assert!(matches!(error, Err(RenderError::Viewport { width: SIZE, .. })), "{x}, {width}");
     }
 }

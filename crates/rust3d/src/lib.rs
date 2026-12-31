@@ -66,7 +66,7 @@ pub mod prelude {
         Ray, Scene, SphereGeometry, StandardMaterial, Texture, ToneMapping, TorusGeometry,
         Transform, Wrap, math::Vec3,
     };
-    pub use rust3d_render::{AdapterPreference, Quality, Renderer};
+    pub use rust3d_render::{AdapterPreference, Quality, Renderer, View, Viewport};
 }
 
 /// Any error from this framework, so that programs can use `?` throughout.
