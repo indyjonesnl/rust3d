@@ -14,6 +14,7 @@ mod overlay;
 mod quality;
 mod renderer;
 mod texture;
+mod view;
 
 #[cfg(not(target_family = "wasm"))]
 pub use adapter::list_adapters;
@@ -23,8 +24,9 @@ pub use quality::{ParseQualityError, Quality};
 #[cfg(target_family = "wasm")]
 pub use renderer::Canvas;
 pub use renderer::{
-    AndroidWindow, ImageFuture, MAX_LAMP_SHADOWS, MAX_LIGHTS, Renderer, RendererBuilder,
+    AndroidWindow, ImageFuture, MAX_LAMP_SHADOWS, MAX_LIGHTS, MAX_VIEWS, Renderer, RendererBuilder,
 };
 pub use rust3d_assets::{Image, ImageDiff, ImageError};
 pub use rust3d_overlay::Overlay;
+pub use view::{View, Viewport};
 pub use wgpu;

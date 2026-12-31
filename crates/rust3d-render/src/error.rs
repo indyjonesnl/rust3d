@@ -44,6 +44,24 @@ pub enum RenderError {
     /// The camera's matrices contain NaN or infinity.
     #[error("the camera is unusable: check that aspect, fov and near/far are positive and finite")]
     Camera,
+    /// No views, or too many.
+    #[error("cannot draw {count} views in one frame: there must be between 1 and {max}")]
+    Views {
+        /// Views that were asked for.
+        count: usize,
+        /// The limit.
+        max: usize,
+    },
+    /// A view is empty or not entirely on the output.
+    #[error("{viewport:?} does not fit in an output of {width}x{height}")]
+    Viewport {
+        /// What was asked for.
+        viewport: crate::Viewport,
+        /// Width of the output.
+        width: u32,
+        /// Height of the output.
+        height: u32,
+    },
     /// An object's world matrix contains NaN or infinity.
     #[error("object {name:?} has a transform that is not finite")]
     Transform {
@@ -64,6 +82,16 @@ pub enum RenderError {
         /// Joints in the scene.
         count: usize,
         /// Most supported.
+        max: usize,
+    },
+    /// A mesh has more clip planes than supported.
+    #[error("object {name:?} has {count} clip planes, but at most {max} are supported")]
+    TooManyClipPlanes {
+        /// The object's name.
+        name: String,
+        /// Planes it has.
+        count: usize,
+        /// The limit.
         max: usize,
     },
     /// More shadow-casting directional lights than supported.

@@ -4,7 +4,7 @@ use rust3d_core::{Camera, Color, Scene};
 use rust3d_overlay::Overlay;
 
 use super::Renderer;
-use crate::{RenderError, overlay::Painter};
+use crate::{RenderError, View, overlay::Painter};
 
 impl Renderer {
     /// Draws a frame as [`render`](Self::render) does, and an overlay over it.
@@ -19,7 +19,21 @@ impl Renderer {
         camera: &dyn Camera,
         overlay: &Overlay,
     ) -> Result<(), RenderError> {
-        self.render_layers(scene, camera, Some(overlay))
+        self.render_views_with_overlay(scene, &[View::new(camera)], overlay)
+    }
+
+    /// As [`render_views`](Self::render_views), with an overlay in front of all of them.
+    ///
+    /// # Errors
+    ///
+    /// As `render_views` and [`render_overlay`](Self::render_overlay).
+    pub fn render_views_with_overlay(
+        &mut self,
+        scene: &Scene,
+        views: &[View<'_>],
+        overlay: &Overlay,
+    ) -> Result<(), RenderError> {
+        self.render_layers(scene, views, Some(overlay))
     }
 
     /// Draws a frame with only an overlay on a background, such as a menu. This costs

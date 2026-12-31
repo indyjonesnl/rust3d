@@ -4,15 +4,15 @@ use std::{
 };
 
 use rust3d_core::{
-    Aabb, AlphaMode, Camera, Color, Environment, Geometry, Influences, Light, Look, MapSlot,
-    Material, Mesh, ObjectKind, Scene, ToneMapping,
+    Aabb, AlphaMode, Camera, ClipPlane, Color, Environment, Fog, Geometry, Influences, Light, Look,
+    MapSlot, Material, Mesh, ObjectId, ObjectKind, Scene, ToneMapping,
     math::{Mat4, Vec3, Vec4},
 };
 use rust3d_overlay::Overlay;
 use wgpu::util::DeviceExt;
 
 use crate::{
-    Quality, RenderError,
+    Quality, RenderError, View, Viewport,
     adapter::{self, AdapterInfo, AdapterPreference},
     environment::{self, SoftLight},
     film::{self, Film},
@@ -36,14 +36,28 @@ pub const MAX_LIGHTS: usize = 16;
 /// Most point lights that can cast shadows. Must match the shader.
 pub const MAX_LAMP_SHADOWS: usize = 4;
 
+/// Most views in one frame.
+pub const MAX_VIEWS: usize = 32;
+
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// `Frame` in the shader, in floats.
-const FRAME_FLOATS: usize =
-    16 + 4 + 4 + 4 + 16 + 4 + 9 * 4 + MAX_LIGHTS * 8 + 4 + MAX_LAMP_SHADOWS * 4;
+const FRAME_FLOATS: usize = LAMPS + MAX_LAMP_SHADOWS * 4 + 3 * 4 + 4 + 4 + 4;
+/// Where `lamps` starts in `Frame`.
+const LAMPS: usize = 16 + 4 + 4 + 4 + 16 + 4 + 9 * 4 + MAX_LIGHTS * 8 + 4;
 /// Room for one `Frame`, in floats: a multiple of 256 bytes, as `OBJECT_STRIDE`.
 const FRAME_STRIDE: usize = FRAME_FLOATS.next_multiple_of(64);
+/// How many `Frame`s there is room for: the first view, each direction around each lamp, and
+/// the other views.
+const FRAMES: usize = 6 * MAX_LAMP_SHADOWS + MAX_VIEWS;
+
+/// Where the `Frame` of a view is, in bytes.
+fn view_offset(view: usize) -> u32 {
+    let index = if view == 0 { 0 } else { 6 * MAX_LAMP_SHADOWS + view };
+    (index * FRAME_STRIDE * size_of::<f32>()) as u32
+}
+
 /// `Object` in the shader, in floats: 256 bytes, the largest alignment any adapter may
 /// require of dynamic offsets, so that a draw can start at any object.
 const OBJECT_STRIDE: usize = 64;
@@ -54,6 +68,9 @@ const MAX_INSTANCES: usize = 64;
 const OBJECTS_FLOATS: usize = MAX_INSTANCES * OBJECT_STRIDE;
 /// Matrices in each row of the texture with joints.
 const JOINTS_PER_ROW: usize = 256;
+/// Bytes per instance of the buffer that stands in for what a mesh lacks: enough for any of
+/// the layouts below.
+const STAND_IN_BYTES: usize = 24;
 /// Floats per joint: three texels, the upper rows of a matrix.
 const JOINT_FLOATS: usize = 12;
 
@@ -192,8 +209,7 @@ impl RendererBuilder {
         let textures = Textures::new(&device, &queue, quality.anisotropy);
         let pipelines = Pipelines::new(&device, &textures.layout, output.view_format(), quality);
         let frame_uniforms =
-            // One for the picture, and one for each direction around each lamp.
-            Uniforms::new(&device, &pipelines.frame_layout, FRAME_STRIDE * (1 + 6 * MAX_LAMP_SHADOWS), FRAME_FLOATS);
+            Uniforms::new(&device, &pipelines.frame_layout, FRAME_STRIDE * FRAMES, FRAME_FLOATS);
         let joints = joint_texture(&device, 1);
         let object_uniforms = Uniforms::with_texture(
             &device,
@@ -202,6 +218,15 @@ impl RendererBuilder {
             OBJECTS_FLOATS,
             Some(&joints.create_view(&Default::default())),
         );
+        // White, for as many instances as one draw can have.
+        let stand_in: Vec<f32> = (0..MAX_INSTANCES * STAND_IN_BYTES / size_of::<f32>())
+            .map(|i| if i % 4 == 3 { 0.0 } else { 1.0 })
+            .collect();
+        let stand_in = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("rust3d stand-in"),
+            contents: bytemuck::cast_slice(&stand_in),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
         let renderer = Renderer {
             attachments: Attachments::new(
                 &device,
@@ -227,6 +252,7 @@ impl RendererBuilder {
             frame_uniforms,
             object_uniforms,
             joints,
+            stand_in,
             output,
             error,
             queue,
@@ -276,6 +302,8 @@ pub struct Renderer {
     object_uniforms: Uniforms,
     /// The matrices of all joints in the frame, bound with `object_uniforms`.
     joints: wgpu::Texture,
+    /// Vertex data for what a mesh lacks; see `extra_vertex_buffers`.
+    stand_in: wgpu::Buffer,
     surroundings: Surroundings,
     /// Uploaded geometries by address. The `Weak` inside keeps the address from
     /// being reused while the entry exists.
@@ -357,18 +385,64 @@ impl Renderer {
     /// is too large, the camera or a transform is not finite, or the driver
     /// reports an error.
     pub fn render(&mut self, scene: &Scene, camera: &dyn Camera) -> Result<(), RenderError> {
-        self.render_layers(scene, camera, None)
+        self.render_views(scene, &[View::new(camera)])
+    }
+
+    /// As [`render`](Self::render), with several looks at the scene in one frame, each on its
+    /// own part of the output. The first is drawn first. Shadow maps are drawn only once.
+    ///
+    /// ```no_run
+    /// use rust3d_core::*;
+    /// use rust3d_render::{Renderer, View, Viewport};
+    ///
+    /// # let (scene, roof) = (Scene::new(), Scene::new().add(Object3D::group()));
+    /// let (left, right) = (Viewport::new(0, 0, 640, 720), Viewport::new(640, 0, 640, 720));
+    /// let outside = PerspectiveCamera::new(50.0, left.aspect(), 0.1, 100.0).at(0.0, 2.0, 9.0);
+    /// let inside = PerspectiveCamera::new(50.0, right.aspect(), 0.1, 100.0).at(0.0, 9.0, 0.1);
+    ///
+    /// let mut renderer = Renderer::new(1280, 720)?;
+    /// renderer.render_views(
+    ///     &scene,
+    ///     &[
+    ///         View::new(&outside).viewport(left),
+    ///         View::new(&inside).viewport(right).hide([roof]).background(0x000000).fog(None),
+    ///     ],
+    /// )?;
+    /// # Ok::<(), rust3d_render::RenderError>(())
+    /// ```
+    ///
+    /// Outside the views is the background of the scene. Its [`Look`] is that of the whole
+    /// picture. [Occlusion](Quality::occlusion_samples) is left out, unless there is one view
+    /// without a viewport.
+    ///
+    /// # Errors
+    ///
+    /// As `render`, and if there are no views, more than [`MAX_VIEWS`], or a viewport is not
+    /// entirely on the output.
+    pub fn render_views(&mut self, scene: &Scene, views: &[View<'_>]) -> Result<(), RenderError> {
+        self.render_layers(scene, views, None)
     }
 
     fn render_layers(
         &mut self,
         scene: &Scene,
-        camera: &dyn Camera,
+        views: &[View<'_>],
         overlay: Option<&Overlay>,
     ) -> Result<(), RenderError> {
+        let (width, height) = self.size;
+        for viewport in views.iter().filter_map(|view| view.viewport) {
+            let fits = |start: u32, length: u32, size: u32| {
+                length > 0 && start.checked_add(length).is_some_and(|end| end <= size)
+            };
+            if !fits(viewport.x, viewport.width, width)
+                || !fits(viewport.y, viewport.height, height)
+            {
+                return Err(RenderError::Viewport { viewport, width, height });
+            }
+        }
         let film = self.quality.film && film::is_used(&scene.look);
         let bloom = film && scene.look.bloom > 0.0;
-        let mut frame = FrameData::collect(scene, camera, self.max_size, &self.quality, bloom)?;
+        let mut frame = FrameData::collect(scene, views, self.max_size, &self.quality, bloom)?;
         if let Some(environment) = &scene.environment {
             let layout = &self.pipelines.surroundings_layout;
             self.surroundings.set_environment(&self.device, &self.queue, layout, environment);
@@ -379,8 +453,10 @@ impl Renderer {
         }
         let Some((surface_texture, view)) = self.acquire()? else { return self.check() };
         let occlusion =
-            frame.occlusion.then(|| (camera.projection_matrix(), scene.occlusion_radius));
-        self.draw(scene.background, &frame, film.then_some(&scene.look), occlusion, &view);
+            frame.occlusion.then(|| (views[0].camera.projection_matrix(), scene.occlusion_radius));
+        let background =
+            if frame.is_split() { scene.background } else { frame.views[0].background };
+        self.draw(background, &frame, film.then_some(&scene.look), occlusion, &view);
         if overlay.is_some() {
             self.draw_overlay(&view, wgpu::LoadOp::Load);
         }
@@ -441,13 +517,12 @@ impl Renderer {
             self.surroundings.set_occlusion(&self.device, layout, &occlusion);
             self.occlusion = Some(occlusion);
         }
-        self.queue.write_buffer(
-            &self.frame_uniforms.buffer,
-            0,
-            bytemuck::cast_slice(&frame.uniforms),
-        );
+        for (i, view) in frame.views.iter().enumerate() {
+            let (buffer, offset) = (&self.frame_uniforms.buffer, u64::from(view_offset(i)));
+            self.queue.write_buffer(buffer, offset, bytemuck::cast_slice(&view.uniforms));
+        }
         for (i, face) in frame.lamp_faces.iter().enumerate() {
-            let mut uniforms = frame.uniforms.clone();
+            let mut uniforms = frame.views[0].uniforms.clone();
             uniforms[SHADOW_FROM_WORLD..][..16].copy_from_slice(&face.to_cols_array());
             let offset = ((1 + i) * FRAME_STRIDE * size_of::<f32>()) as u64;
             let buffer = &self.frame_uniforms.buffer;
@@ -460,10 +535,13 @@ impl Renderer {
             0,
             bytemuck::cast_slice(&frame.objects),
         );
-        for draw in &frame.draws {
+        if frame.is_split() {
+            self.pipelines.prepare_background(&self.device, bloom);
+        }
+        for draw in frame.views.iter().flat_map(|view| &view.draws) {
             if draw.visible > 0 {
                 self.pipelines.prepare(&self.device, draw.pipeline);
-                if frame.occlusion && draw.pipeline.is_solid() {
+                if frame.occlusion && draw.pipeline.is_seen() {
                     self.pipelines.prepare_shadow(&self.device, draw.depth_pipeline());
                 }
             }
@@ -531,12 +609,23 @@ impl Renderer {
             }),
             ..Default::default()
         });
-        pass.set_bind_group(0, &self.frame_uniforms.bind_group, &[0]);
-        pass.set_bind_group(2, &self.surroundings.bind_group, &[]);
-        for draw in frame.draws.iter().filter(|draw| draw.visible > 0) {
-            pass.set_pipeline(&self.pipelines.cache[&draw.pipeline]);
-            pass.set_bind_group(3, self.textures.bind_group(&draw.textures), &[]);
-            self.draw_meshes(&mut pass, draw, draw.visible);
+        for (i, view) in frame.views.iter().enumerate() {
+            pass.set_bind_group(0, &self.frame_uniforms.bind_group, &[view_offset(i)]);
+            if frame.is_split() {
+                let (width, height) = self.size;
+                let all = Viewport::new(0, 0, width, height);
+                let Viewport { x, y, width, height } = view.viewport.unwrap_or(all);
+                pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
+                pass.set_scissor_rect(x, y, width, height);
+                pass.set_pipeline(&self.pipelines.backgrounds[&bloom]);
+                pass.draw(0..3, 0..1);
+            }
+            pass.set_bind_group(2, &self.surroundings.bind_group, &[]);
+            for draw in view.draws.iter().filter(|draw| draw.visible > 0) {
+                pass.set_pipeline(&self.pipelines.cache[&draw.pipeline]);
+                pass.set_bind_group(3, self.textures.bind_group(&draw.textures), &[]);
+                self.draw_meshes(&mut pass, draw, draw.visible);
+            }
         }
         drop(pass);
         if let Some((film, look)) = film {
@@ -609,7 +698,7 @@ impl Renderer {
             ..Default::default()
         });
         pass.set_bind_group(0, &self.frame_uniforms.bind_group, &[0]);
-        for draw in frame.draws.iter().filter(|draw| draw.casts_shadow) {
+        for draw in frame.shadow_draws() {
             self.draw_shadow(&mut pass, draw);
         }
     }
@@ -639,9 +728,8 @@ impl Renderer {
             pass.set_scissor_rect(x, y, size, size);
             let offset = (1 + i as usize) * FRAME_STRIDE * size_of::<f32>();
             pass.set_bind_group(0, &self.frame_uniforms.bind_group, &[offset as u32]);
-            let reached =
-                |draw: &&Draw<'_>| draw.casts_shadow && may_be_in_view(face, &draw.bounds);
-            for draw in frame.draws.iter().filter(reached) {
+            let reached = |draw: &&Draw<'_>| may_be_in_view(face, &draw.bounds);
+            for draw in frame.shadow_draws().filter(reached) {
                 self.draw_shadow(&mut pass, draw);
             }
         }
@@ -675,8 +763,8 @@ impl Renderer {
             ..Default::default()
         });
         pass.set_bind_group(0, &self.frame_uniforms.bind_group, &[0]);
-        let solid = |draw: &&Draw<'_>| draw.visible > 0 && draw.pipeline.is_solid();
-        for draw in frame.draws.iter().filter(solid) {
+        let solid = |draw: &&Draw<'_>| draw.visible > 0 && draw.pipeline.is_seen();
+        for draw in frame.views[0].draws.iter().filter(solid) {
             if matches!(draw.mesh.material.alpha_mode(), AlphaMode::Cutoff(_)) {
                 pass.set_bind_group(3, self.textures.bind_group(&draw.textures), &[]);
             }
@@ -693,11 +781,16 @@ impl Renderer {
         let offset = draw.first * OBJECT_STRIDE * size_of::<f32>();
         pass.set_bind_group(1, &self.object_uniforms.bind_group, &[offset as u32]);
         pass.set_vertex_buffer(0, geometry.vertices.slice(..));
-        if let (true, Some(influences)) = (draw.pipeline.posed, &geometry.influences) {
-            pass.set_vertex_buffer(1, influences.slice(..));
-        }
-        if let (true, Some(uvs)) = (draw.pipeline.light_map, &geometry.light_uvs) {
-            pass.set_vertex_buffer(1 + u32::from(draw.pipeline.posed), uvs.slice(..));
+        let influences = geometry.influences.as_ref().filter(|_| draw.pipeline.posed);
+        let light_uvs = geometry.light_uvs.as_ref().filter(|_| draw.pipeline.light_map);
+        if draw.pipeline.is_extra() {
+            for (slot, buffer) in (1..).zip([influences, light_uvs, geometry.colors.as_ref()]) {
+                pass.set_vertex_buffer(slot, buffer.unwrap_or(&self.stand_in).slice(..));
+            }
+        } else {
+            for (slot, buffer) in (1..).zip([influences, light_uvs].into_iter().flatten()) {
+                pass.set_vertex_buffer(slot, buffer.slice(..));
+            }
         }
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..*length, 0, 0..count);
@@ -1146,9 +1239,15 @@ struct GpuGeometry {
     source: Weak<rust3d_core::GeometryData>,
     vertices: wgpu::Buffer,
     influences: Option<wgpu::Buffer>,
+    colors: Option<wgpu::Buffer>,
     light_uvs: Option<wgpu::Buffer>,
     triangles: Option<(wgpu::Buffer, u32)>,
     lines: Option<(wgpu::Buffer, u32)>,
+}
+
+/// Whether vertices have colours, of their own or of the mesh.
+fn has_colors(geometry: &Geometry) -> bool {
+    !geometry.colors().is_empty() || !geometry.tint_mask().is_empty()
 }
 
 fn address(geometry: &Geometry) -> usize {
@@ -1174,8 +1273,21 @@ impl GpuGeometry {
                 usage: wgpu::BufferUsages::VERTEX,
             })
         });
+        let colors = has_colors(geometry).then(|| {
+            let color = |i| geometry.colors().get(i).copied().unwrap_or(Color::WHITE);
+            let amount = |i| geometry.tint_mask().get(i).copied().unwrap_or(0.0);
+            let colors: Vec<[f32; 4]> = (0..geometry.positions().len())
+                .map(|i| (color(i), amount(i)))
+                .map(|(c, amount)| [c.r, c.g, c.b, amount])
+                .collect();
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("rust3d vertex colours"),
+                contents: bytemuck::cast_slice(&colors),
+                usage: wgpu::BufferUsages::VERTEX,
+            })
+        });
         let source = Arc::downgrade(geometry.as_arc());
-        Self { source, vertices, influences, light_uvs: None, triangles: None, lines: None }
+        Self { source, vertices, influences, colors, light_uvs: None, triangles: None, lines: None }
     }
 
     fn prepare(&mut self, device: &wgpu::Device, geometry: &Geometry, pipeline: PipelineKey) {
@@ -1228,6 +1340,10 @@ fn edges(indices: &[u32]) -> Vec<[u32; 2]> {
 struct PipelineKey {
     lines: bool,
     transparent: bool,
+    /// Adds its colour to what is there.
+    additive: bool,
+    /// Hides what is drawn behind it later.
+    depth_write: bool,
     double_sided: bool,
     /// The transform mirrors, which reverses the winding.
     mirrored: bool,
@@ -1239,12 +1355,20 @@ struct PipelineKey {
     relief: bool,
     /// Joints move the vertices.
     posed: bool,
+    /// See `has_colors`.
+    colors: bool,
+    /// Planes cut off parts of it.
+    clipped: bool,
     /// Also draws light, for bloom.
     bloom: bool,
     /// Light from all around is dimmed by [`Occlusion`].
     occlusion: bool,
     /// Point lights cast shadows.
     lamp_shadows: bool,
+    /// There are hemisphere lights.
+    hemisphere: bool,
+    /// There is fog, and the material takes part.
+    fog: bool,
 }
 
 /// What varies between the pipelines that draw only depth.
@@ -1252,6 +1376,8 @@ struct PipelineKey {
 struct ShadowKey {
     /// The material has holes.
     cutout: bool,
+    /// Planes cut off parts of it.
+    clipped: bool,
     posed: bool,
     /// Draws what the camera sees instead of a shadow, and which sides of triangles it sees:
     /// whether both, and whether they are mirrored.
@@ -1259,6 +1385,16 @@ struct ShadowKey {
 }
 
 impl PipelineKey {
+    /// Whether it needs what `vertex_extra` in the shader does.
+    fn is_extra(self) -> bool {
+        self.colors || self.clipped
+    }
+
+    /// Whether it belongs in the depth of what the camera sees.
+    fn is_seen(self) -> bool {
+        self.is_solid() && self.depth_write
+    }
+
     fn is_solid(self) -> bool {
         !self.lines && !self.transparent
     }
@@ -1292,6 +1428,32 @@ fn vertex_buffers(posed: bool, light_map: bool) -> Vec<Option<wgpu::VertexBuffer
     buffers
 }
 
+/// Colours of vertices, and how much of the mesh's tint they take.
+const COLOR_LAYOUT: wgpu::VertexBufferLayout<'_> = wgpu::VertexBufferLayout {
+    array_stride: 16,
+    step_mode: wgpu::VertexStepMode::Vertex,
+    attributes: &wgpu::vertex_attr_array![6 => Float32x4],
+};
+
+/// For `vertex_extra`, which always has all buffers. What a mesh lacks is the same for all of
+/// its vertices.
+fn extra_vertex_buffers(key: PipelineKey) -> Vec<Option<wgpu::VertexBufferLayout<'static>>> {
+    let others =
+        [(key.posed, INFLUENCE_LAYOUT), (key.light_map, LIGHT_LAYOUT), (key.colors, COLOR_LAYOUT)];
+    let mut buffers = vec![Some(VERTEX_LAYOUT)];
+    buffers.extend(others.into_iter().map(|(has, layout)| Some(or_stand_in(has, layout))));
+    buffers
+}
+
+/// The layout for what a mesh has, or of what stands in for it.
+fn or_stand_in(
+    has: bool,
+    layout: wgpu::VertexBufferLayout<'static>,
+) -> wgpu::VertexBufferLayout<'static> {
+    let step_mode = wgpu::VertexStepMode::Instance;
+    if has { layout } else { wgpu::VertexBufferLayout { step_mode, ..layout } }
+}
+
 #[derive(Debug)]
 struct Pipelines {
     shader: wgpu::ShaderModule,
@@ -1301,6 +1463,8 @@ struct Pipelines {
     /// For shadows, without and with the material's textures.
     shadow_layouts: [wgpu::PipelineLayout; 2],
     shadows: HashMap<ShadowKey, wgpu::RenderPipeline>,
+    /// What clears one of several views, by whether it also draws light, for bloom.
+    backgrounds: HashMap<bool, wgpu::RenderPipeline>,
     layout: wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
     quality: Quality,
@@ -1437,6 +1601,7 @@ impl Pipelines {
             surroundings_layout,
             shadow_layouts,
             shadows: HashMap::new(),
+            backgrounds: HashMap::new(),
             layout,
             format,
             quality,
@@ -1450,6 +1615,52 @@ impl Pipelines {
         self.shadows.entry(key).or_insert_with(|| shadow_pipeline(device, shader, layout, key));
     }
 
+    fn prepare_background(&mut self, device: &wgpu::Device, bloom: bool) {
+        let Self { shader, frame_layout, format, quality, backgrounds, .. } = self;
+        backgrounds.entry(bloom).or_insert_with(|| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("rust3d background"),
+                bind_group_layouts: &[Some(frame_layout)],
+                immediate_size: 0,
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("rust3d background"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some("vertex_background"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    // Also clears what an earlier view left there.
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: quality.samples,
+                    ..Default::default()
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some(match bloom {
+                        true => "fragment_background_with_light",
+                        false => "fragment_background",
+                    }),
+                    compilation_options: Default::default(),
+                    targets: &[*format, film::LIGHT_FORMAT].map(|format| Some(format.into()))
+                        [..if bloom { 2 } else { 1 }],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
+    }
+
     fn prepare(&mut self, device: &wgpu::Device, key: PipelineKey) {
         let Self { shader, layout, format, quality, cache, .. } = self;
         cache.entry(key).or_insert_with(|| {
@@ -1459,13 +1670,23 @@ impl Pipelines {
                 vertex: wgpu::VertexState {
                     module: shader,
                     entry_point: Some(match (key.posed, key.light_map) {
+                        _ if key.is_extra() => "vertex_extra",
                         (false, false) => "vertex",
                         (true, false) => "vertex_posed",
                         (false, true) => "vertex_light_map",
                         (true, true) => "vertex_posed_light_map",
                     }),
-                    compilation_options: Default::default(),
-                    buffers: &vertex_buffers(key.posed, key.light_map),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &[
+                            ("POSED", f64::from(u8::from(key.posed))),
+                            ("CLIPPED", f64::from(u8::from(key.clipped))),
+                        ],
+                        ..Default::default()
+                    },
+                    buffers: &match key.is_extra() {
+                        true => extra_vertex_buffers(key),
+                        false => vertex_buffers(key.posed, key.light_map),
+                    },
                 },
                 primitive: wgpu::PrimitiveState {
                     topology: if key.lines {
@@ -1477,8 +1698,7 @@ impl Pipelines {
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
-                    // Transparent surfaces must not hide each other.
-                    depth_write_enabled: Some(!key.transparent),
+                    depth_write_enabled: Some(key.depth_write),
                     depth_compare: Some(wgpu::CompareFunction::LessEqual),
                     stencil: Default::default(),
                     bias: Default::default(),
@@ -1490,6 +1710,8 @@ impl Pipelines {
                 fragment: Some(wgpu::FragmentState {
                     module: shader,
                     entry_point: Some(match (key.light_map, key.bloom) {
+                        (_, false) if key.is_extra() => "fragment_extra",
+                        (_, true) if key.is_extra() => "fragment_extra_with_light",
                         (false, false) => "fragment",
                         (true, false) => "fragment_light_map",
                         (false, true) => "fragment_with_light",
@@ -1503,13 +1725,23 @@ impl Pipelines {
                             ("RELIEF_SAMPLES", f64::from(quality.relief_samples)),
                             ("OCCLUSION", f64::from(u8::from(key.occlusion))),
                             ("LAMP_SHADOWS", f64::from(u8::from(key.lamp_shadows))),
+                            ("HEMISPHERE", f64::from(u8::from(key.hemisphere))),
+                            ("FOG", f64::from(u8::from(key.fog))),
+                            ("ADDITIVE", f64::from(u8::from(key.additive))),
+                            ("CLIPPED", f64::from(u8::from(key.clipped))),
+                            ("LIGHT_MAP", f64::from(u8::from(key.light_map))),
                         ],
                         ..Default::default()
                     },
                     targets: &[*format, film::LIGHT_FORMAT].map(|format| {
                         Some(wgpu::ColorTargetState {
                             format,
-                            blend: key.transparent.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                            blend: match key.additive {
+                                true => Some(ADDITIVE_BLENDING),
+                                false => {
+                                    key.transparent.then_some(wgpu::BlendState::ALPHA_BLENDING)
+                                }
+                            },
                             write_mask: wgpu::ColorWrites::ALL,
                         })
                     })[..if key.bloom { 2 } else { 1 }],
@@ -1520,6 +1752,20 @@ impl Pipelines {
         });
     }
 }
+
+/// Adds colour, as much as it is opaque, and leaves the opacity of the picture alone.
+const ADDITIVE_BLENDING: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::SrcAlpha,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Zero,
+        dst_factor: wgpu::BlendFactor::One,
+        operation: wgpu::BlendOperation::Add,
+    },
+};
 
 /// Which sides of triangles are drawn.
 fn faces(both: bool, mirrored: bool) -> wgpu::PrimitiveState {
@@ -1543,16 +1789,23 @@ fn shadow_pipeline(
         vertex: wgpu::VertexState {
             module: shader,
             entry_point: Some(match (key.cutout, key.posed) {
+                _ if key.clipped => "vertex_shadow_clipped",
                 (false, false) => "vertex_shadow",
                 (false, true) => "vertex_shadow_posed",
                 (true, false) => "vertex_shadow_cutout",
                 (true, true) => "vertex_shadow_cutout_posed",
             }),
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &[("SEEN", f64::from(u8::from(key.seen.is_some())))],
+                constants: &[
+                    ("SEEN", f64::from(u8::from(key.seen.is_some()))),
+                    ("POSED", f64::from(u8::from(key.posed))),
+                ],
                 ..Default::default()
             },
-            buffers: &vertex_buffers(key.posed, false),
+            buffers: &match key.clipped {
+                true => vec![Some(VERTEX_LAYOUT), Some(or_stand_in(key.posed, INFLUENCE_LAYOUT))],
+                false => vertex_buffers(key.posed, false),
+            },
         },
         // Both sides block light, so that planes and open shapes work.
         primitive: key.seen.map_or_else(Default::default, |(both, mirrored)| faces(both, mirrored)),
@@ -1569,9 +1822,13 @@ fn shadow_pipeline(
             },
         }),
         multisample: Default::default(),
-        fragment: key.cutout.then(|| wgpu::FragmentState {
+        fragment: (key.cutout || key.clipped).then(|| wgpu::FragmentState {
             module: shader,
-            entry_point: Some("fragment_shadow_cutout"),
+            entry_point: Some(match (key.cutout, key.clipped) {
+                (true, true) => "fragment_shadow_clipped_cutout",
+                (false, true) => "fragment_shadow_clipped",
+                (_, false) => "fragment_shadow_cutout",
+            }),
             compilation_options: Default::default(),
             targets: &[],
         }),
@@ -1589,16 +1846,17 @@ struct Item<'a> {
     mesh: &'a Mesh,
     world: Mat4,
     first_joint: usize,
+    /// Where its clip planes are, as if they were joints.
+    first_plane: usize,
     pipeline: PipelineKey,
     textures: MaterialKey,
     /// Number of its `Group`, in order of appearance.
     group: usize,
     casts_shadow: bool,
     bounds: Aabb,
-    /// It may be in view. If not, its shadow still may.
-    visible: bool,
-    /// Distance in front of the camera.
-    depth: f32,
+    centre: Vec3,
+    /// A bit for each view that hides it.
+    hidden: u32,
 }
 
 /// Meshes to draw together.
@@ -1621,7 +1879,8 @@ struct Draw<'a> {
 impl Draw<'_> {
     fn shadow_pipeline(&self) -> ShadowKey {
         let cutout = matches!(self.mesh.material.alpha_mode(), AlphaMode::Cutoff(_));
-        ShadowKey { cutout, posed: self.pipeline.posed, seen: None }
+        let PipelineKey { clipped, posed, .. } = self.pipeline;
+        ShadowKey { cutout, clipped, posed, seen: None }
     }
 
     /// To draw its depth as the camera sees it.
@@ -1631,13 +1890,64 @@ impl Draw<'_> {
     }
 }
 
+/// A light of the scene, for all views.
+#[derive(Clone, Copy)]
+struct SceneLight {
+    object: ObjectId,
+    light: Light,
+    world: Mat4,
+    /// A bit for each view that hides it.
+    hidden: u32,
+    /// Whether the shadow map of directional lights is this one's.
+    has_map: bool,
+    /// Its row in the shadow map of point lights, from 1, or 0 if it has none.
+    lamp_row: usize,
+}
+
+impl SceneLight {
+    /// As `Light::position` in the shader.
+    fn position(&self) -> Vec4 {
+        match self.light {
+            Light::Point(_) => self.world.w_axis.truncate().extend(1.0),
+            // The light travels along -Z, so +Z leads back to it.
+            _ => self.world.transform_vector3(Vec3::Z).normalize_or_zero().extend(0.0),
+        }
+    }
+
+    /// The radius of a point light that casts shadows.
+    fn lamp_radius(&self) -> Option<f32> {
+        match self.light {
+            Light::Point(l) if l.cast_shadow => Some(l.radius.max(0.0)),
+            _ => None,
+        }
+    }
+}
+
+/// A mesh as one view has it.
+struct Placed<'b, 'a> {
+    item: &'b Item<'a>,
+    /// It may be in view. If not, its shadow still may.
+    visible: bool,
+    /// Distance in front of the camera.
+    depth: f32,
+}
+
+/// What is different for each view.
+struct ViewData<'a> {
+    uniforms: Vec<f32>,
+    draws: Vec<Draw<'a>>,
+    background: Color,
+    viewport: Option<Viewport>,
+    environment_intensity: Option<f32>,
+}
+
 /// Everything the GPU needs to know about a frame.
 struct FrameData<'a> {
-    uniforms: Vec<f32>,
+    /// At least one. The draws of the first are also those for shadows.
+    views: Vec<ViewData<'a>>,
     objects: Vec<f32>,
     /// The matrices of all joints.
     joints: Vec<f32>,
-    draws: Vec<Draw<'a>>,
     /// Whether a directional light casts shadows.
     sun_shadow: bool,
     /// To the clip space of each part of the point lights' shadow map: six for each light.
@@ -1649,61 +1959,50 @@ struct FrameData<'a> {
 impl<'a> FrameData<'a> {
     fn collect(
         scene: &'a Scene,
-        camera: &dyn Camera,
+        views: &[View<'_>],
         max_texture_size: u32,
         quality: &Quality,
         bloom: bool,
     ) -> Result<Self, RenderError> {
-        let view = camera.view_matrix();
-        let projection = camera.projection_matrix();
-        let clip_from_world = projection * view;
-        if !clip_from_world.is_finite() {
-            return Err(RenderError::Camera);
+        if !(1..=MAX_VIEWS).contains(&views.len()) {
+            return Err(RenderError::Views { count: views.len(), max: MAX_VIEWS });
         }
-
-        let mut ambient = Vec3::ZERO;
-        let mut lights: Vec<[f32; 8]> = Vec::new();
+        let mut lights: Vec<SceneLight> = Vec::new();
         let mut groups: HashMap<Group, usize> = HashMap::new();
         let mut joints: Vec<f32> = Vec::new();
         let mut items = Vec::new();
-        // Index of, direction towards, and angular size of lights that cast shadows.
-        let mut shadow_lights: Vec<(usize, Vec3, f32)> = Vec::new();
-        // Index, position, and radius of point lights that do.
-        let mut lamps: Vec<(usize, Vec3, f32)> = Vec::new();
         let mut casters = Vec::new();
-        for visit in scene.traverse().filter(|visit| visit.visible) {
+        let hides: Vec<HashSet<ObjectId>> =
+            views.iter().map(|view| view.hidden.iter().copied().collect()).collect();
+        // For each view, the depth of the hidden object that the walk is at or below.
+        let mut hidden_from = vec![None; views.len()];
+        for visit in scene.traverse() {
+            // A bit for each view.
+            let mut hidden = 0_u32;
+            for (i, (hides, from)) in hides.iter().zip(&mut hidden_from).enumerate() {
+                if from.is_some_and(|depth| visit.depth <= depth) {
+                    *from = None;
+                }
+                if from.is_none() && hides.contains(&visit.id) {
+                    *from = Some(visit.depth);
+                }
+                hidden |= u32::from(from.is_some()) << i;
+            }
+            if !visit.visible {
+                continue;
+            }
             if !visit.world.is_finite() {
                 return Err(RenderError::Transform { name: visit.object.name.clone() });
             }
             match &visit.object.kind {
-                ObjectKind::Light(light) => {
-                    let (color, intensity) = light.color_and_intensity();
-                    let color = Vec3::new(color.r, color.g, color.b) * intensity;
-                    let position = match light {
-                        Light::Ambient(_) => {
-                            ambient += color;
-                            continue;
-                        }
-                        Light::Point(_) => visit.world.w_axis.truncate().extend(1.0),
-                        // The light travels along -Z, so +Z leads back to it.
-                        _ => visit.world.transform_vector3(Vec3::Z).normalize_or_zero().extend(0.0),
-                    };
-                    if let Light::Directional(l) = light
-                        && l.cast_shadow
-                    {
-                        shadow_lights.push((lights.len(), position.truncate(), l.angular_size));
-                    }
-                    if let Light::Point(l) = light
-                        && l.cast_shadow
-                    {
-                        lamps.push((lights.len(), position.truncate(), l.radius));
-                    }
-                    let mut packed = [0.0; 8];
-                    packed[..4].copy_from_slice(&position.to_array());
-                    packed[4..7].copy_from_slice(&color.to_array());
-                    packed[7] = f32::from(u8::from(light.is_baked()));
-                    lights.push(packed);
-                }
+                ObjectKind::Light(light) => lights.push(SceneLight {
+                    object: visit.id,
+                    light: *light,
+                    world: visit.world,
+                    hidden,
+                    has_map: matches!(light, Light::Directional(l) if l.cast_shadow),
+                    lamp_row: 0,
+                }),
                 ObjectKind::Mesh(mesh) => {
                     for (_, map) in mesh.material.maps() {
                         let (width, height) = (map.data().width(), map.data().height());
@@ -1734,10 +2033,34 @@ impl<'a> FrameData<'a> {
                             visit.world.determinant() < 0.0,
                         ),
                     };
+                    let planes = &mesh.clip_planes;
+                    if planes.len() > ClipPlane::MAX {
+                        let (name, count) = (visit.object.name.clone(), planes.len());
+                        return Err(RenderError::TooManyClipPlanes {
+                            name,
+                            count,
+                            max: ClipPlane::MAX,
+                        });
+                    }
+                    if planes.iter().any(|plane| plane.hides(&bounds)) {
+                        continue;
+                    }
+                    let first_plane = joints.len() / JOINT_FLOATS;
+                    if !planes.is_empty() {
+                        // Those that are missing cut off nothing.
+                        let nothing = ClipPlane::new(Vec3::ZERO, 1.0);
+                        for i in 0..ClipPlane::MAX {
+                            let plane = planes.get(i).unwrap_or(&nothing);
+                            joints.extend(plane.normal.extend(plane.constant).to_array());
+                        }
+                        joints.resize(joints.len().next_multiple_of(JOINT_FLOATS), 0.0);
+                    }
                     let centre = (bounds.min + bounds.max) * 0.5;
                     let pipeline = PipelineKey {
                         lines: mesh.material.is_wireframe(),
                         transparent: mesh.material.is_transparent(),
+                        additive: mesh.material.alpha_mode() == AlphaMode::Add,
+                        depth_write: mesh.material.writes_depth(),
                         double_sided: mesh.material.is_double_sided(),
                         mirrored,
                         detailed: mesh
@@ -1747,9 +2070,13 @@ impl<'a> FrameData<'a> {
                         light_map: mesh.material.map(MapSlot::Light).is_some(),
                         relief: mesh.material.map(MapSlot::Height).is_some(),
                         posed: pose.is_some(),
+                        colors: has_colors(&mesh.geometry),
+                        clipped: !planes.is_empty(),
                         bloom,
                         occlusion: false,
                         lamp_shadows: false,
+                        hemisphere: false,
+                        fog: mesh.material.has_fog(),
                     };
                     let casts_shadow = pipeline.is_solid() && mesh.cast_shadow;
                     if casts_shadow {
@@ -1764,13 +2091,14 @@ impl<'a> FrameData<'a> {
                         mesh,
                         world: visit.world,
                         first_joint,
+                        first_plane,
                         pipeline,
                         textures,
                         group: *groups.entry(group).or_insert(next),
                         casts_shadow,
                         bounds,
-                        visible: may_be_in_view(clip_from_world, &bounds),
-                        depth: -view.transform_point3(centre).z,
+                        centre,
+                        hidden,
                     });
                 }
                 _ => {}
@@ -1781,63 +2109,172 @@ impl<'a> FrameData<'a> {
             let count = joints.len() / JOINT_FLOATS;
             return Err(RenderError::TooManyJoints { count, max: max_joints });
         }
-        if lights.len() > MAX_LIGHTS {
-            return Err(RenderError::TooManyLights { count: lights.len(), max: MAX_LIGHTS });
+        let sun = |light: &Light| matches!(light, Light::Directional(l) if l.cast_shadow);
+        let suns: Vec<_> = lights.iter().filter(|l| sun(&l.light)).collect();
+        if suns.len() > 1 {
+            return Err(RenderError::TooManyShadows { count: suns.len() });
         }
-        if shadow_lights.len() > 1 {
-            return Err(RenderError::TooManyShadows { count: shadow_lights.len() });
-        }
-        let shadow = shadow_lights.first().and_then(|&(light, towards, angular_size)| {
-            Some((light, fit_shadow(towards, &casters)?, angular_size))
-        });
-        if lamps.len() > MAX_LAMP_SHADOWS {
-            let (count, max) = (lamps.len(), MAX_LAMP_SHADOWS);
-            return Err(RenderError::TooManyLampShadows { count, max });
+        let sun_fit = suns.first().and_then(|sun| fit_shadow(sun.position().truncate(), &casters));
+        let count = lights.iter().filter(|l| l.lamp_radius().is_some()).count();
+        if count > MAX_LAMP_SHADOWS {
+            return Err(RenderError::TooManyLampShadows { count, max: MAX_LAMP_SHADOWS });
         }
         let mut lamp_faces = Vec::new();
         let mut lamp_uniforms: Vec<[f32; 4]> = Vec::new();
-        for (light, position, radius) in lamps {
-            let radius = radius.max(0.0);
+        for lamp in &mut lights {
+            let Some(radius) = lamp.lamp_radius() else { continue };
+            let position = lamp.position().truncate();
             if let Some(fit) = fit_lamp(position, radius, &casters, quality.lamp_shadow_size) {
                 lamp_uniforms.push([fit.near, fit.far, radius, 0.0]);
                 lamp_faces.extend(fit.faces);
-                // Which row of the shadow map is this light's, from 1.
-                lights[light][7] += 2.0 * lamp_uniforms.len() as f32;
+                lamp.lamp_row = lamp_uniforms.len();
             }
         }
-        let casts_shadows = shadow.is_some() || !lamp_faces.is_empty();
-        items.retain(|i| i.visible || (casts_shadows && i.casts_shadow));
+        let mut frame = Self {
+            views: Vec::with_capacity(views.len()),
+            objects: Vec::with_capacity(items.len() * OBJECT_STRIDE),
+            joints,
+            sun_shadow: sun_fit.is_some(),
+            lamp_faces,
+            occlusion: false,
+        };
+        let split = views.len() > 1 || views[0].viewport.is_some();
+        for (i, look) in views.iter().enumerate() {
+            let view = frame.view(
+                i,
+                look,
+                scene,
+                quality,
+                &lights,
+                &items,
+                sun_fit.as_ref(),
+                &lamp_uniforms,
+                split,
+            )?;
+            frame.views.push(view);
+        }
+        Ok(frame)
+    }
+
+    /// What only one view needs. Adds its objects to those of the frame.
+    #[allow(clippy::too_many_arguments, reason = "all of it is what the views share")]
+    fn view(
+        &mut self,
+        index: usize,
+        look: &View<'_>,
+        scene: &Scene,
+        quality: &Quality,
+        scene_lights: &[SceneLight],
+        items: &[Item<'a>],
+        sun_fit: Option<&ShadowFit>,
+        lamp_uniforms: &[[f32; 4]],
+        split: bool,
+    ) -> Result<ViewData<'a>, RenderError> {
+        let camera = look.camera;
+        let view = camera.view_matrix();
+        let projection = camera.projection_matrix();
+        let clip_from_world = projection * view;
+        if !clip_from_world.is_finite() {
+            return Err(RenderError::Camera);
+        }
+        let shown = |hidden: u32| hidden >> index & 1 == 0;
+
+        let mut ambient = Vec3::ZERO;
+        // How ambient light changes along x, y and z of the normal.
+        let mut hemisphere = [Vec3::ZERO; 3];
+        let mut lights: Vec<[f32; 8]> = Vec::new();
+        let mut shadow = None;
+        for source in scene_lights.iter().filter(|light| shown(light.hidden)) {
+            let light = look.light_of(source.object, source.light);
+            let source = SceneLight { light, ..*source };
+            let (color, intensity) = light.color_and_intensity();
+            let color = Vec3::new(color.r, color.g, color.b) * intensity;
+            let mut lamp_row = 0;
+            match light {
+                Light::Ambient(_) => {
+                    ambient += color;
+                    continue;
+                }
+                Light::Hemisphere(l) => {
+                    // Halfway between the colours, and half their difference up and down.
+                    let ground = l.ground_color;
+                    let ground = Vec3::new(ground.r, ground.g, ground.b) * intensity;
+                    ambient += (color + ground) * 0.5;
+                    let up = source.world.transform_vector3(Vec3::Y).normalize_or(Vec3::Y);
+                    for (change, up) in hemisphere.iter_mut().zip(up.to_array()) {
+                        *change += (color - ground) * 0.5 * up;
+                    }
+                    continue;
+                }
+                Light::Directional(l) if l.cast_shadow && source.has_map => {
+                    shadow = sun_fit.map(|fit| (lights.len(), fit, l.angular_size));
+                }
+                Light::Point(l) if l.cast_shadow => lamp_row = source.lamp_row,
+                _ => {}
+            }
+            let mut packed = [0.0; 8];
+            packed[..4].copy_from_slice(&source.position().to_array());
+            packed[4..7].copy_from_slice(&color.to_array());
+            // Which row of the shadow map is this light's, from 1.
+            packed[7] = f32::from(u8::from(light.is_baked())) + 2.0 * lamp_row as f32;
+            lights.push(packed);
+        }
+        if lights.len() > MAX_LIGHTS {
+            return Err(RenderError::TooManyLights { count: lights.len(), max: MAX_LIGHTS });
+        }
+
+        // The first view also has what only casts shadows, which are the same for all.
+        let casts_shadows = index == 0 && self.casts_shadows();
+        let mut placed: Vec<_> = items
+            .iter()
+            .map(|item| Placed {
+                item,
+                visible: shown(item.hidden) && may_be_in_view(clip_from_world, &item.bounds),
+                depth: -view.transform_point3(item.centre).z,
+            })
+            .filter(|p| p.visible || (casts_shadows && p.item.casts_shadow))
+            .collect();
         // Dimming light from all around makes sense only if there is any.
-        let occlusion = quality.occlusion_samples > 0
+        self.occlusion |= !split
+            && quality.occlusion_samples > 0
             && scene.occlusion_radius > 0.0
             && (ambient != Vec3::ZERO || scene.environment.is_some());
-        for item in &mut items {
-            let lit = matches!(item.mesh.material, Material::Standard(_));
-            item.pipeline.occlusion = occlusion && lit && item.pipeline.is_solid();
-            item.pipeline.lamp_shadows = lit && !lamp_faces.is_empty();
-        }
         // Opaque meshes by group, then transparent ones from back to front.
-        items.sort_by(|a, b| match (a.pipeline.transparent, b.pipeline.transparent) {
+        placed.sort_by(|a, b| match (a.item.pipeline.transparent, b.item.pipeline.transparent) {
             (true, true) => b.depth.total_cmp(&a.depth),
-            (false, false) => (a.group, !a.visible).cmp(&(b.group, !b.visible)),
+            (false, false) => (a.item.group, !a.visible).cmp(&(b.item.group, !b.visible)),
             (a, b) => a.cmp(&b),
         });
-        let mut objects = Vec::with_capacity(items.len() * OBJECT_STRIDE);
+        let fog = look.fog.unwrap_or(scene.fog);
         let mut draws = Vec::new();
-        let together = items.chunk_by(|a, b| a.group == b.group);
-        for items in together.flat_map(|items| items.chunks(MAX_INSTANCES)) {
+        let together = placed.chunk_by(|a, b| a.item.group == b.item.group);
+        for placed in together.flat_map(|placed| placed.chunks(MAX_INSTANCES)) {
+            let first = placed[0].item;
+            let lit = matches!(first.mesh.material, Material::Standard(_));
             draws.push(Draw {
-                mesh: items[0].mesh,
-                pipeline: items[0].pipeline,
-                textures: items[0].textures,
-                casts_shadow: items[0].casts_shadow,
-                bounds: items[1..].iter().fold(items[0].bounds, |all, i| all.union(&i.bounds)),
-                first: objects.len() / OBJECT_STRIDE,
-                count: items.len() as u32,
-                visible: items.iter().filter(|item| item.visible).count() as u32,
+                mesh: first.mesh,
+                pipeline: PipelineKey {
+                    occlusion: self.occlusion && lit && first.pipeline.is_seen(),
+                    lamp_shadows: lit && !self.lamp_faces.is_empty(),
+                    hemisphere: lit && hemisphere != [Vec3::ZERO; 3],
+                    fog: first.pipeline.fog && fog.is_some(),
+                    ..first.pipeline
+                },
+                textures: first.textures,
+                casts_shadow: first.casts_shadow,
+                bounds: placed[1..].iter().fold(first.bounds, |all, p| all.union(&p.item.bounds)),
+                first: self.objects.len() / OBJECT_STRIDE,
+                count: placed.len() as u32,
+                visible: placed.iter().filter(|p| p.visible).count() as u32,
             });
-            for item in items {
-                push_object(&mut objects, item.world, &item.mesh.material, item.first_joint);
+            for Placed { item, .. } in placed {
+                push_object(
+                    &mut self.objects,
+                    item.world,
+                    item.mesh,
+                    item.first_joint,
+                    item.first_plane,
+                );
             }
         }
 
@@ -1874,14 +2311,34 @@ impl<'a> FrameData<'a> {
         uniforms.extend([0.0, (environment::LEVELS - 1) as f32, tone_mapping, exposure]);
         uniforms.extend([0.0; 9 * 4]);
         uniforms.extend(lights.as_flattened());
-        uniforms.resize(FRAME_FLOATS - 4 - MAX_LAMP_SHADOWS * 4, 0.0);
+        uniforms.resize(LAMPS - 4, 0.0);
         let inverse = projection.inverse();
         let (z, w) = (inverse.z_axis, inverse.w_axis);
         uniforms.extend([z.z, w.z, z.w, w.w]);
         uniforms.extend(lamp_uniforms.as_flattened());
-        uniforms.resize(FRAME_FLOATS, 0.0);
-        let sun_shadow = shadow.is_some();
-        Ok(Self { uniforms, objects, joints, draws, sun_shadow, lamp_faces, occlusion })
+        uniforms.resize(LAMPS + MAX_LAMP_SHADOWS * 4, 0.0);
+        uniforms.extend(hemisphere.iter().flat_map(|change| change.extend(0.0).to_array()));
+        uniforms.extend(fog.map_or([0.0; 8], |fog| fog_uniforms(&fog, view)));
+        let background = look.background.unwrap_or(scene.background);
+        uniforms.extend([background.r, background.g, background.b, 1.0]);
+        debug_assert_eq!(uniforms.len(), FRAME_FLOATS);
+        Ok(ViewData {
+            uniforms,
+            draws,
+            background,
+            viewport: look.viewport,
+            environment_intensity: look.environment_intensity,
+        })
+    }
+
+    /// Whether views cover parts of the output, instead of one all of it.
+    fn is_split(&self) -> bool {
+        self.views.len() > 1 || self.views[0].viewport.is_some()
+    }
+
+    /// The draws for shadows.
+    fn shadow_draws(&self) -> impl Iterator<Item = &Draw<'a>> {
+        self.views[0].draws.iter().filter(|draw| draw.casts_shadow)
     }
 
     fn casts_shadows(&self) -> bool {
@@ -1892,16 +2349,27 @@ impl<'a> FrameData<'a> {
     const ENVIRONMENT: usize = 16 + 4 + 4 + 4 + 16;
 
     fn set_environment(&mut self, intensity: f32, soft_light: &SoftLight) {
-        self.uniforms[Self::ENVIRONMENT] = intensity;
-        let (rows, _) = self.uniforms[Self::ENVIRONMENT + 4..].as_chunks_mut::<4>();
-        for (row, light) in rows.iter_mut().zip(soft_light) {
-            *row = light.extend(0.0).to_array();
+        for view in &mut self.views {
+            view.uniforms[Self::ENVIRONMENT] = view.environment_intensity.unwrap_or(intensity);
+            let (rows, _) = view.uniforms[Self::ENVIRONMENT + 4..].as_chunks_mut::<4>();
+            for (row, light) in rows.iter_mut().zip(soft_light) {
+                *row = light.extend(0.0).to_array();
+            }
         }
     }
 }
 
 /// Where `shadow_from_world` starts in `FrameData::uniforms`.
 const SHADOW_FROM_WORLD: usize = 16 + 4 + 4 + 4;
+
+/// `fog` and `fog_depth` in the shader.
+fn fog_uniforms(fog: &Fog, view: Mat4) -> [f32; 8] {
+    // The camera looks along -Z.
+    let mut depth = -view.row(2);
+    depth.w -= fog.near;
+    let [x, y, z, w] = (depth / (fog.far - fog.near).max(1e-6)).to_array();
+    [fog.color.r, fog.color.g, fog.color.b, 0.0, x, y, z, w]
+}
 
 /// Whether any of a box can be in the picture. When in doubt, yes.
 fn may_be_in_view(clip_from_world: Mat4, bounds: &Aabb) -> bool {
@@ -1918,7 +2386,14 @@ fn may_be_in_view(clip_from_world: Mat4, bounds: &Aabb) -> bool {
 }
 
 /// Appends an `Object` for the shader, padded to the stride.
-fn push_object(objects: &mut Vec<f32>, world: Mat4, material: &Material, first_joint: usize) {
+fn push_object(
+    objects: &mut Vec<f32>,
+    world: Mat4,
+    mesh: &Mesh,
+    first_joint: usize,
+    first_plane: usize,
+) {
+    let material = &mesh.material;
     let end = objects.len() + OBJECT_STRIDE;
     let (roughness, metalness, emissive, unlit) = match material {
         Material::Standard(m) => (m.roughness, m.metalness, m.emissive, 0.0),
@@ -1959,7 +2434,8 @@ fn push_object(objects: &mut Vec<f32>, world: Mat4, material: &Material, first_j
         // Lying below by nothing would divide by it.
         objects.extend([m.relief.max(1e-6), f32::from(u8::from(m.normal_map.is_some()))]);
     }
-    objects.resize(end, 0.0);
+    objects.resize(end - 4, 0.0);
+    objects.extend([mesh.tint.r, mesh.tint.g, mesh.tint.b, first_plane as f32]);
 }
 
 /// Columns of a matrix that keeps normals perpendicular to surfaces, up to
@@ -2087,14 +2563,31 @@ mod tests {
         scene.add(Mesh::new(other, glass).at(0.0, 0.0, 2.5));
         let draws = |scene: &Scene| -> Vec<(u32, u32)> {
             let frame =
-                FrameData::collect(scene, &camera, 1024, &Quality::STANDARD, false).unwrap();
-            frame.draws.iter().map(|draw| (draw.visible, draw.count)).collect()
+                FrameData::collect(scene, &[View::new(&camera)], 1024, &Quality::STANDARD, false)
+                    .unwrap();
+            frame.views[0].draws.iter().map(|draw| (draw.visible, draw.count)).collect()
         };
         // Glass from back to front: two of a kind, another, and the third.
         assert_eq!(draws(&scene), [(64, 64), (36, 36), (2, 2), (1, 1), (1, 1)]);
         // What is out of view still casts shadows.
         scene.add(DirectionalLight::new(Color::WHITE, 1.0).cast_shadow(true));
         assert_eq!(draws(&scene), [(64, 64), (36, 64), (0, 22), (2, 2), (1, 1), (1, 1)]);
+    }
+
+    #[test]
+    fn meshes_with_different_tints_are_drawn_together() {
+        use rust3d_core::{BasicMaterial, IntoObject, OrthographicCamera, PlaneGeometry};
+
+        let camera = OrthographicCamera::new(10.0, 1.0, 0.1, 10.0).at(0.0, 0.0, 5.0);
+        let geometry = Geometry::from(PlaneGeometry::new(1.0, 1.0)).tintable(1.0);
+        let mut scene = Scene::new();
+        for i in 0..50 {
+            scene.add(Mesh::new(geometry.clone(), BasicMaterial::new()).tint(i).at(0.0, 0.0, 0.0));
+        }
+        let frame =
+            FrameData::collect(&scene, &[View::new(&camera)], 1024, &Quality::STANDARD, false)
+                .unwrap();
+        assert_eq!(frame.views[0].draws.len(), 1);
     }
 
     #[test]

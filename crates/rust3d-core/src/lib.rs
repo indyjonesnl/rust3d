@@ -10,8 +10,10 @@
 
 mod animation;
 mod camera;
+mod clip;
 mod color;
 mod environment;
+mod fog;
 mod geometry;
 mod light;
 mod look;
@@ -28,14 +30,16 @@ mod transform;
 
 pub use animation::{Animation, Channel, Curve, CurveError, CurveValue, Track};
 pub use camera::{Camera, OrthographicCamera, PerspectiveCamera};
+pub use clip::ClipPlane;
 pub use color::{Color, ParseColorError};
 pub use environment::{Environment, ToneMapping};
+pub use fog::Fog;
 pub use geometry::{
     Aabb, BoxGeometry, BufferGeometry, ConeGeometry, CylinderGeometry, Geometry, GeometryData,
     GeometryError, Influences, PlaneGeometry, SphereGeometry, TorusGeometry,
 };
 pub use glam as math;
-pub use light::{AmbientLight, DirectionalLight, Light, PointLight};
+pub use light::{AmbientLight, DirectionalLight, HemisphereLight, Light, PointLight};
 pub use look::Look;
 pub use material::{AlphaMode, BasicMaterial, MapSlot, Material, StandardMaterial};
 pub use orbit::OrbitControls;

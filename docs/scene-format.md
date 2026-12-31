@@ -34,10 +34,17 @@ Units are metres and degrees. +Y is up. Colours are `"#rrggbb"` or `"#rgb"`.
 | `camera` | **required** | See below |
 | `background` | `"#000000"` | |
 | `environment` | none | Light from all around; see below |
+| `fog` | none | Hides what is far away; see below |
 | `tone_mapping` | `"none"` | `"neutral"` compresses highlights instead of cutting them off at white. `"film"` has more contrast and turns bright colours white. `basic` materials and the background do not change |
 | `look` | none | What a camera does to the picture; see below |
 | `occlusion_radius` | 0.5 | How near things must be to keep light from all around away from each other, as in corners. Only with `--quality high`; 0 turns it off |
 | `objects` | `[]` | |
+
+## Fog
+
+`{ "color": "#a8e0f7", "near": 20, "far": 80 }`; all three are **required**. Up to `near` metres in front of the camera there is none, from `far` on
+there is nothing else, and in between it sets in and ends smoothly, as three.js's `Fog` does. It does not cover the background, so give both the same colour.
+Materials with `"fog": false` stay clear.
 
 ## Look
 
@@ -84,7 +91,7 @@ An object with `mesh` is a mesh, with `light` a light, with `model` a glTF model
 | `scale` | `[1, 1, 1]` | |
 | `look_at` | none | Aims local -Z at a point in the parent's space; replaces `rotation` |
 | `visible` | `true` | Also hides children |
-| `mesh` | none | `geometry` (**required**), `material`, and `cast_shadow` (`true`): whether it blocks light that casts shadows |
+| `mesh` | none | `geometry` (**required**), `material`, `cast_shadow` (`true`): whether it blocks light that casts shadows, and `tint` (`"#ffffff"`): a colour for the parts that a `tint_mask` marks. `clip_planes` cuts parts off; see [below](#clip-planes) |
 | `light` | none | |
 | `model` | none | Path of a `.glb` or `.gltf` file; see [Models](#models). Not together with `mesh` or `light` |
 | `play` | the first | Name of the model's animation to play; see [Models](#models) |
@@ -126,7 +133,13 @@ All fields are **required** except `segments` and those marked optional. Shapes 
 | `cylinder` | `radius_top`, `radius_bottom`, `height`, `segments` (32) |
 | `cone` | `radius`, `height`, `segments` (32) |
 | `torus` | `radius`, `tube`, `segments`: [around tube, around ring] (`[16, 48]`) |
-| `buffer` | `positions`: [[x, y, z], ...]; optional `indices`, `normals`, `uvs`, `light_uvs` |
+| `buffer` | `positions`: [[x, y, z], ...]; optional `indices`, `normals`, `uvs`, `light_uvs`, `colors`: a colour for each vertex, multiplied with that of the material, and `tint_mask`: how much of the `tint` of the `mesh` each vertex takes, from 0 to 1 |
+
+### Clip planes
+
+`"clip_planes": [{ "normal": [0, -1, 0], "constant": 1.5 }]` in a `mesh` leaves only what is below a height of 1.5: where
+`normal` · point + `constant` is 0 or more. Up to four planes, all in the coordinates of the world, whatever the object's own place. What is cut off casts no
+shadow. The cut is open, so the inside shows if the material is `double_sided`.
 
 ### Material
 
@@ -138,6 +151,8 @@ All fields are **required** except `segments` and those marked optional. Shapes 
 | `alpha_mode` | `"blend"` | yes | yes |
 | `wireframe` | `false` | yes | yes |
 | `double_sided` | `false` | yes | yes |
+| `fog` | `true` | yes | yes |
+| `depth_write` | `true` if opaque | yes | yes | Whether it hides what is drawn behind it later |
 | `roughness` | 1 | yes | |
 | `metalness` | 0, or 1 with `metallic_roughness_map` | yes | |
 | `metallic_roughness_map` | none | yes | |
@@ -155,7 +170,8 @@ All fields are **required** except `segments` and those marked optional. Shapes 
 `type` (**required**) is `standard` or `basic`; `basic` ignores lights. Without a material, a mesh is matte white.
 
 `alpha_mode` tells what transparent pixels and `opacity` mean: `"blend"` shows what is behind, `{ "cutoff": 0.5 }`
-leaves out pixels that are less opaque than that, and `"opaque"` ignores transparency. Use a cutoff for leaves and
+leaves out pixels that are less opaque than that, `"opaque"` ignores transparency, and `"add"` adds the colour to what is behind it, for
+glows and beams of light. Use a cutoff for leaves and
 fences: unlike blended ones they cast shadows and never overlap wrongly.
 
 #### Textures
@@ -234,9 +250,12 @@ extensions. Cameras are skipped silently. Files compressed with Draco, meshopt o
 
 ### Light
 
-`type` is `ambient`, `directional` (shines along local -Z; aim it with `look_at`) or `point`. All have
+`type` is `ambient`, `hemisphere` (from the sky and the ground), `directional` (shines along local -Z; aim it with `look_at`) or `point`. All have
 `intensity` (**required**) and `color` (`"#ffffff"`). As in three.js, an ambient intensity of about 3.14
 shows surfaces in their own colour.
+
+A `hemisphere` light has `color` for the light from above and `ground_color` (`"#ffffff"`) for the light from below; surfaces get a mix of
+these that follows from which way they face. Above is the object's own +Y. Like ambient light, it casts no shadows and does not reach surfaces with a light map.
 
 `directional` and `point` lights can have `baked` (`false`): their light is in the [light maps](#light-maps) already.
 
@@ -284,7 +303,10 @@ If anything moves, `animations` lists each animation's `name`, `duration`, `star
 | --- | --- |
 | `nothing-visible` | There are no visible meshes |
 | `out-of-view` | A mesh is entirely outside the picture |
+| `cut-off` | The clip planes of a mesh leave nothing of it |
+| `in-fog` | A mesh is so far away that fog hides all of it |
 | `no-light` | `standard` materials without any light or environment are black |
+| `no-tint-mask` | A mesh has a `tint`, but its geometry marks no parts for it |
 | `no-uvs` | A textured mesh has no texture coordinates, so it shows a single colour |
 | `model` | A model contains something that is not shown as intended |
 | `zero-scale` | An object has no size |

@@ -12,10 +12,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AlphaMode, AmbientLight, Animation, BasicMaterial, BoxGeometry, BufferGeometry, Camera,
-    Channel, Color, ConeGeometry, Curve, CurveError, CylinderGeometry, DirectionalLight,
-    Environment, Filter, Geometry, Light, Look, MapSlot, Material, Mesh, Object3D, ObjectId,
-    ObjectKind, OrthographicCamera, PerspectiveCamera, PlaneGeometry, PointLight, Scene,
-    SphereGeometry, StandardMaterial, Texture, ToneMapping, TorusGeometry, Transform, Wrap,
+    Channel, ClipPlane, Color, ConeGeometry, Curve, CurveError, CylinderGeometry, DirectionalLight,
+    Environment, Filter, Fog, Geometry, HemisphereLight, Light, Look, MapSlot, Material, Mesh,
+    Object3D, ObjectId, ObjectKind, OrthographicCamera, PerspectiveCamera, PlaneGeometry,
+    PointLight, Scene, SphereGeometry, StandardMaterial, Texture, ToneMapping, TorusGeometry,
+    Transform, Wrap,
 };
 
 /// The only format version there is so far.
@@ -37,6 +38,9 @@ pub struct SceneFile {
     /// Light from all around.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<EnvironmentSpec>,
+    /// What hides distant objects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fog: Option<Fog>,
     /// How brightness beyond white is shown.
     #[serde(default)]
     pub tone_mapping: ToneMapping,
@@ -265,6 +269,27 @@ pub struct MeshSpec {
     /// Whether it blocks light. See [`Mesh::cast_shadow`].
     #[serde(default = "defaults::yes")]
     pub cast_shadow: bool,
+    /// The colour of its marked parts. See [`Mesh::tint`].
+    #[serde(default = "defaults::white", skip_serializing_if = "is_white")]
+    pub tint: Color,
+    /// What cuts off parts of it. See [`Mesh::clip_planes`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clip_planes: Vec<ClipPlaneSpec>,
+}
+
+/// See [`ClipPlane`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClipPlaneSpec {
+    /// Points to the side that stays.
+    pub normal: [f32; 3],
+    /// Distance from the plane to the origin, if `normal` has length 1.
+    #[serde(default)]
+    pub constant: f32,
+}
+
+fn is_white(color: &Color) -> bool {
+    *color == Color::WHITE
 }
 
 /// A shape.
@@ -313,6 +338,10 @@ pub enum GeometrySpec {
         uvs: Option<Vec<[f32; 2]>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         light_uvs: Option<Vec<[f32; 2]>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        colors: Option<Vec<Color>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tint_mask: Option<Vec<f32>>,
         #[serde(default)]
         indices: Option<Vec<u32>>,
     },
@@ -338,6 +367,10 @@ pub enum MaterialSpec {
         wireframe: bool,
         #[serde(default)]
         double_sided: bool,
+        #[serde(default = "defaults::yes")]
+        fog: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        depth_write: Option<bool>,
     },
     /// See [`StandardMaterial`].
     Standard {
@@ -382,6 +415,10 @@ pub enum MaterialSpec {
         wireframe: bool,
         #[serde(default)]
         double_sided: bool,
+        #[serde(default = "defaults::yes")]
+        fog: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        depth_write: Option<bool>,
     },
 }
 
@@ -415,6 +452,14 @@ pub enum LightSpec {
     Ambient {
         #[serde(default = "defaults::white")]
         color: Color,
+        intensity: f32,
+    },
+    /// See [`HemisphereLight`].
+    Hemisphere {
+        #[serde(default = "defaults::white")]
+        color: Color,
+        #[serde(default = "defaults::white")]
+        ground_color: Color,
         intensity: f32,
     },
     /// See [`DirectionalLight`].
@@ -518,6 +563,8 @@ impl Default for MaterialSpec {
             alpha_mode: AlphaMode::Blend,
             wireframe: false,
             double_sided: false,
+            fog: true,
+            depth_write: None,
         }
     }
 }
@@ -688,6 +735,22 @@ impl Checker<'_> {
         if let Some(mesh) = &object.mesh {
             self.geometry(&format!("{path}.mesh.geometry"), &mesh.geometry);
             self.material(&format!("{path}.mesh.material"), &mesh.material);
+            let planes = &mesh.clip_planes;
+            let expected = format!("at most {} planes", ClipPlane::MAX);
+            let few = planes.len() <= ClipPlane::MAX;
+            self.require(few, path, "mesh.clip_planes", &expected, planes.len());
+            for (i, plane) in planes.iter().enumerate() {
+                let path = format!("{path}.mesh.clip_planes[{i}]");
+                self.finite(&path, "normal", plane.normal);
+                self.require(plane.normal != [0.0; 3], &path, "normal", "not 0", plane.normal);
+                self.require(
+                    plane.constant.is_finite(),
+                    &path,
+                    "constant",
+                    "finite",
+                    plane.constant,
+                );
+            }
         }
         if let Some(light) = &object.light {
             self.require(
@@ -698,6 +761,7 @@ impl Checker<'_> {
                 light,
             );
             let (LightSpec::Ambient { intensity, .. }
+            | LightSpec::Hemisphere { intensity, .. }
             | LightSpec::Directional { intensity, .. }
             | LightSpec::Point { intensity, .. }) = *light;
             self.not_negative(&format!("{path}.light"), "intensity", intensity);
@@ -923,6 +987,10 @@ impl SceneFile {
         checker.not_negative("look", "bloom", bloom);
         checker.unit("look", "vignette", vignette);
         checker.unit("look", "grain", grain);
+        if let Some(Fog { near, far, .. }) = self.fog {
+            checker.require(near.is_finite(), "fog", "near", "finite", near);
+            checker.require(far.is_finite() && far > near, "fog", "far", "greater than near", far);
+        }
         checker.not_negative("scene", "occlusion_radius", self.occlusion_radius);
         checker.camera(&self.camera);
         for (i, object) in self.objects.iter().enumerate() {
@@ -983,6 +1051,7 @@ impl SceneFile {
         let mut scene = Scene::new();
         scene.background = self.background;
         scene.environment = self.environment.as_ref().map(EnvironmentSpec::build);
+        scene.fog = self.fog;
         scene.tone_mapping = self.tone_mapping;
         scene.look = self.look;
         scene.occlusion_radius = self.occlusion_radius;
@@ -1054,8 +1123,13 @@ impl ObjectSpec {
                         geometry
                     }
                 };
+                let planes = mesh.clip_planes.iter();
+                let planes: Vec<_> =
+                    planes.map(|p| ClipPlane::new(p.normal.into(), p.constant)).collect();
                 let built = Mesh::new(geometry, mesh.material.build(files));
-                ObjectKind::Mesh(built.cast_shadow(mesh.cast_shadow))
+                ObjectKind::Mesh(
+                    built.cast_shadow(mesh.cast_shadow).tint(mesh.tint).clip_planes(planes),
+                )
             }
             (None, Some(light)) => ObjectKind::Light(light.build()),
             (None, None) => ObjectKind::Group,
@@ -1090,7 +1164,7 @@ impl GeometrySpec {
             &Self::Torus { radius, tube, segments: [r, t] } => {
                 TorusGeometry::new(radius, tube).segments(r, t).into()
             }
-            Self::Buffer { positions, normals, uvs, light_uvs, indices } => {
+            Self::Buffer { positions, normals, uvs, light_uvs, colors, tint_mask, indices } => {
                 let mut buffer = BufferGeometry::new(positions.clone());
                 if let Some(normals) = normals {
                     buffer = buffer.normals(normals.clone());
@@ -1100,6 +1174,12 @@ impl GeometrySpec {
                 }
                 if let Some(uvs) = light_uvs {
                     buffer = buffer.light_uvs(uvs.clone());
+                }
+                if let Some(colors) = colors {
+                    buffer = buffer.colors(colors.clone());
+                }
+                if let Some(mask) = tint_mask {
+                    buffer = buffer.tint_mask(mask.clone());
                 }
                 if let Some(indices) = indices {
                     buffer = buffer.indices(indices.clone());
@@ -1133,17 +1213,26 @@ impl MaterialSpec {
     fn build(&self, files: &Files) -> Material {
         let map = |slot| self.map(slot).map(|map| map.build(files));
         match *self {
-            Self::Basic { color, opacity, alpha_mode, wireframe, double_sided, .. } => {
-                BasicMaterial {
-                    color,
-                    color_map: map(MapSlot::Color),
-                    opacity,
-                    alpha_mode,
-                    wireframe,
-                    double_sided,
-                }
-                .into()
+            Self::Basic {
+                color,
+                opacity,
+                alpha_mode,
+                wireframe,
+                double_sided,
+                fog,
+                depth_write,
+                ..
+            } => BasicMaterial {
+                color,
+                color_map: map(MapSlot::Color),
+                opacity,
+                alpha_mode,
+                wireframe,
+                double_sided,
+                fog,
+                depth_write,
             }
+            .into(),
             Self::Standard {
                 color,
                 roughness,
@@ -1157,6 +1246,8 @@ impl MaterialSpec {
                 alpha_mode,
                 wireframe,
                 double_sided,
+                fog,
+                depth_write,
                 ..
             } => {
                 let metallic_roughness_map = map(MapSlot::MetallicRoughness);
@@ -1187,6 +1278,8 @@ impl MaterialSpec {
                     alpha_mode,
                     wireframe,
                     double_sided,
+                    fog,
+                    depth_write,
                 }
                 .into()
             }
@@ -1222,6 +1315,9 @@ impl LightSpec {
     fn build(&self) -> Light {
         match *self {
             Self::Ambient { color, intensity } => AmbientLight { color, intensity }.into(),
+            Self::Hemisphere { color, ground_color, intensity } => {
+                HemisphereLight { color, ground_color, intensity }.into()
+            }
             Self::Directional { color, intensity, cast_shadow, angular_size, baked } => {
                 DirectionalLight { color, intensity, cast_shadow, angular_size, baked }.into()
             }
@@ -1500,6 +1596,24 @@ mod tests {
     }
 
     #[test]
+    fn vertex_colors_are_read() {
+        let triangle = |colors: &str| {
+            with_objects(&format!(
+                r##"[{{"mesh": {{"geometry": {{"type": "buffer",
+                    "positions": [[0, 0, 0], [1, 0, 0], [0, 1, 0]], "colors": {colors},
+                    "tint_mask": [0, 1, 0.5]}}, "tint": "#0f0"}}}}]"##
+            ))
+        };
+        let (scene, _) = triangle(r##"["#f00", "#0f0", "#00f"]"##).build().unwrap();
+        let mesh = scene[scene.roots()[0]].mesh().unwrap();
+        assert_eq!(mesh.geometry.colors()[1], Color::linear(0.0, 1.0, 0.0));
+        assert_eq!(mesh.geometry.tint_mask(), [0.0, 1.0, 0.5]);
+        assert_eq!(mesh.tint, Color::linear(0.0, 1.0, 0.0));
+        let problems = triangle(r##"["#f00"]"##).problems();
+        assert_eq!(problems[0].message, "colors has 1 entries, expected one per vertex (3)");
+    }
+
+    #[test]
     fn relief_and_occlusion_are_read() {
         let wall = |relief: &str| {
             let json = format!(
@@ -1519,6 +1633,59 @@ mod tests {
         let file = SceneFile::parse(&radius("2")).unwrap();
         assert_eq!(file.build().unwrap().0.occlusion_radius, 2.0);
         assert_eq!(SceneFile::parse(&radius("-1")).unwrap().problems().len(), 1);
+    }
+
+    #[test]
+    fn additive_materials_and_depth_are_read() {
+        let file = with_objects(
+            r##"[{"mesh": {"geometry": {"type": "plane", "size": [1, 1]},
+                "material": {"type": "basic", "alpha_mode": "add"}}},
+                {"mesh": {"geometry": {"type": "plane", "size": [1, 1]},
+                "material": {"type": "standard", "opacity": 0.5, "depth_write": true}}}]"##,
+        );
+        let (scene, _) = file.build().unwrap();
+        let material = |i: usize| &scene[scene.roots()[i]].mesh().unwrap().material;
+        assert_eq!(material(0).alpha_mode(), AlphaMode::Add);
+        assert_eq!([material(0), material(1)].map(Material::is_transparent), [true, true]);
+        assert_eq!([material(0), material(1)].map(Material::writes_depth), [false, true]);
+    }
+
+    #[test]
+    fn clip_planes_are_read() {
+        let planes = |planes: &str| {
+            with_objects(&format!(
+                r#"[{{"mesh": {{"geometry": {{"type": "box", "size": [1, 1, 1]}}, "clip_planes": {planes}}}}}]"#
+            ))
+        };
+        let (scene, _) = planes(r#"[{"normal": [0, 1, 0], "constant": 2}]"#).build().unwrap();
+        let mesh = scene[scene.roots()[0]].mesh().unwrap();
+        assert_eq!(mesh.clip_planes, [ClipPlane::new(Vec3::Y, 2.0)]);
+        let plane = r#"{"normal": [1, 0, 0]}"#;
+        let many = planes(&format!("[{}]", [plane; 5].join(",")));
+        assert_eq!(many.problems()[0].path, "objects[0].mesh.clip_planes");
+        let flat = planes(r#"[{"normal": [0, 0, 0]}]"#).problems();
+        assert_eq!(flat[0].path, "objects[0].mesh.clip_planes[0].normal");
+    }
+
+    #[test]
+    fn fog_is_read() {
+        let fog = |fog: &str| {
+            let json = MINIMAL.replacen('{', &format!(r##"{{"fog": {fog}, "##), 1);
+            SceneFile::parse(&json).unwrap()
+        };
+        let (scene, _) = fog(r##"{"color": "#fff", "near": 5, "far": 20}"##).build().unwrap();
+        assert_eq!(scene.fog, Some(Fog::new(Color::WHITE, 5.0, 20.0)));
+        let wrong = fog(r##"{"color": "#fff", "near": 5, "far": 5}"##);
+        assert_eq!(wrong.problems()[0].path, "fog.far");
+
+        let file = with_objects(
+            r##"[{"mesh": {"geometry": {"type": "plane", "size": [1, 1]},
+                "material": {"type": "basic", "fog": false}}},
+                {"mesh": {"geometry": {"type": "plane", "size": [1, 1]}}}]"##,
+        );
+        let (scene, _) = file.build().unwrap();
+        let fog = |i: usize| scene[scene.roots()[i]].mesh().unwrap().material.has_fog();
+        assert_eq!([fog(0), fog(1)], [false, true]);
     }
 
     #[test]
@@ -1560,6 +1727,19 @@ mod tests {
             let problems = size(&format!(r#", "angular_size": {wrong}"#)).problems();
             assert_eq!(problems[0].path, "objects[0].light.angular_size");
         }
+    }
+
+    #[test]
+    fn hemisphere_lights_are_read() {
+        let file = with_objects(
+            r##"[{"light": {"type": "hemisphere", "color": "#f00", "ground_color": "#0f0", "intensity": 2}},
+                {"light": {"type": "hemisphere", "intensity": -1}}]"##,
+        );
+        let [sky, _] = &file.objects[..] else { panic!("not two objects") };
+        let expected = HemisphereLight::new(0xff0000, 0x00ff00, 2.0);
+        assert_eq!(sky.light.as_ref().unwrap().build(), expected.into());
+        assert_eq!(file.problems()[0].path, "objects[1].light.intensity");
+        assert_eq!(file.problems().len(), 1);
     }
 
     #[test]

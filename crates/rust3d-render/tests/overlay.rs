@@ -8,7 +8,7 @@ use rust3d_core::{
     BasicMaterial, Color, Filter, Mesh, OrthographicCamera, PlaneGeometry, Scene, Texture,
 };
 use rust3d_overlay::{Font, Overlay, Picture, Rect, Shadow, Shape, Text};
-use rust3d_render::{Image, Quality, RenderError, Renderer};
+use rust3d_render::{Image, Quality, RenderError, Renderer, View, Viewport};
 
 const SIZE: u32 = 64;
 const BLACK: [u8; 4] = [0, 0, 0, 255];
@@ -512,4 +512,27 @@ fn odd_input_is_harmless_or_an_error() {
     overlay.text(&Text::new(&boxes(), 10.0, "A").layout(), 0.0, 0.0, 0xffffff);
     renderer.render_overlay(0, &overlay).unwrap();
     assert_eq!(renderer.read_image().unwrap().pixel(5, 5), Some(WHITE));
+}
+
+#[test]
+fn an_overlay_goes_in_front_of_every_view() {
+    let half = SIZE / 2;
+    let camera = OrthographicCamera::new(2.0, 1.0, 0.1, 10.0);
+    let views = [(0, 0xff0000), (half, 0x0000ff)].map(|(x, color)| {
+        View::new(&camera).viewport(Viewport::new(x, 0, half, SIZE)).background(color)
+    });
+    let mut overlay = Overlay::new();
+    overlay.shape(Rect::new(16.0, 0.0, 32.0, 8.0), Shape::new(0xffffff));
+    let mut renderer = Renderer::new(SIZE, SIZE).unwrap();
+    renderer.render_views_with_overlay(&Scene::new(), &views, &overlay).unwrap();
+    let image = renderer.read_image().unwrap();
+    for (at, color) in [
+        ((20, 4), WHITE),
+        ((44, 4), WHITE),
+        ((4, 4), [255, 0, 0, 255]),
+        ((60, 4), [0, 0, 255, 255]),
+        ((20, 40), [255, 0, 0, 255]),
+    ] {
+        assert_close(&image, at, color, 0);
+    }
 }

@@ -71,3 +71,20 @@ Then: overlays, for menus, labels and icons. `Overlay`, `Text` and `Font` in the
 
 Then: windows that come and go. `Renderer::attach_window` and `detach_window`, `AndroidWindow`, `Canvas`, `RendererBuilder::present_mode`, and pictures
 of any frame with `capture`, `capture_async` and `read_image_async`. A lost window is now `RenderError::WindowLost`.
+
+Then: vertex colours. `BufferGeometry::colors` (`colors` in JSON), `Geometry::merge`, and copies of shapes with `translated`, `rotated`, `scaled`,
+`transformed` and `colored`.
+
+Then: tints. `Mesh::tint` colours the parts of a mesh that `BufferGeometry::tint_mask` or `Geometry::tintable` mark, differently for each object (`tint` and
+`tint_mask` in JSON). `Mesh` has a new field.
+
+Then: hemisphere lights, soft light from the sky and the ground: `HemisphereLight`, `hemisphere` in JSON.
+
+Then: fog. `Scene::fog` (`fog` in JSON), and `fog(false)` for materials that stay clear. `Scene`, both materials, `SceneFile` and `SceneReport` have a new field.
+
+Then: `AlphaMode::Add` (`"add"` in JSON) for glows, and `depth_write` for materials. `AlphaMode` has a new variant, and both materials have a new field.
+
+Then: clip planes. `Mesh::clip_planes` and `ClipPlane` (`clip_planes` in JSON) cut off parts of a mesh, and of its shadow. `Mesh` has a new field.
+
+Then: several views in one frame. `Renderer::render_views` takes a list of `View`s, each with a camera, a `Viewport`, objects to hide, and its own
+background, fog, and lights. They share shadow maps. `render_views_with_overlay` puts an overlay in front of them.
