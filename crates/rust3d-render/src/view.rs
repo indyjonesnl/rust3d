@@ -83,7 +83,7 @@ impl<'a> View<'a> {
     }
 
     /// Replaces a light of the scene, which stays where it is: for another colour or intensity.
-    /// It has shadows only if the light in the scene has them too.
+    /// It has shadows only if the light in the scene has them too, and in the same area.
     pub fn light(mut self, object: ObjectId, light: impl Into<Light>) -> Self {
         self.lights.push((object, light.into()));
         self

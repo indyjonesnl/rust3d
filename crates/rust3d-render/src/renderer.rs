@@ -1,11 +1,14 @@
 use std::{
     collections::{HashMap, HashSet},
-    sync::{Arc, Mutex, PoisonError, Weak},
+    sync::{
+        Arc, Mutex, PoisonError, Weak,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 use rust3d_core::{
     Aabb, AlphaMode, Camera, ClipPlane, Color, Environment, Fog, Geometry, Influences, Light, Look,
-    MapSlot, Material, Mesh, ObjectId, ObjectKind, Scene, ToneMapping,
+    MapSlot, Material, Mesh, ObjectId, ObjectKind, Scene, ShadowArea, ToneMapping,
     math::{Mat4, Vec3, Vec4},
 };
 use rust3d_overlay::Overlay;
@@ -253,6 +256,7 @@ impl RendererBuilder {
             object_uniforms,
             joints,
             stand_in,
+            draw_calls: AtomicU32::new(0),
             output,
             error,
             queue,
@@ -309,6 +313,8 @@ pub struct Renderer {
     /// being reused while the entry exists.
     geometries: HashMap<usize, GpuGeometry>,
     textures: Textures,
+    /// In the last frame.
+    draw_calls: AtomicU32,
     error: Arc<Mutex<Option<String>>>,
 }
 
@@ -388,6 +394,13 @@ impl Renderer {
         self.render_views(scene, &[View::new(camera)])
     }
 
+    /// How often the last frame told the GPU to draw meshes, for all views and shadow maps
+    /// together. Fewer is faster, mostly in browsers. Up to 64 meshes that share a
+    /// `Geometry`, textures and the kind of material are drawn at once.
+    pub fn draw_calls(&self) -> u32 {
+        self.draw_calls.load(Ordering::Relaxed)
+    }
+
     /// As [`render`](Self::render), with several looks at the scene in one frame, each on its
     /// own part of the output. The first is drawn first. Shadow maps are drawn only once.
     ///
@@ -429,6 +442,7 @@ impl Renderer {
         views: &[View<'_>],
         overlay: Option<&Overlay>,
     ) -> Result<(), RenderError> {
+        self.draw_calls.store(0, Ordering::Relaxed);
         let (width, height) = self.size;
         for viewport in views.iter().filter_map(|view| view.viewport) {
             let fits = |start: u32, length: u32, size: u32| {
@@ -556,7 +570,7 @@ impl Renderer {
         }
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        if frame.sun_shadow {
+        if frame.sun_shadow.is_some() {
             self.draw_shadows(frame, &mut encoder);
         }
         if !frame.lamp_faces.is_empty() {
@@ -698,7 +712,12 @@ impl Renderer {
             ..Default::default()
         });
         pass.set_bind_group(0, &self.frame_uniforms.bind_group, &[0]);
-        for draw in frame.shadow_draws() {
+        // The outermost texels stay empty, so that nothing beyond the map is in shadow.
+        if let Some(inner @ 1..) = self.quality.shadow_size.checked_sub(2) {
+            pass.set_scissor_rect(1, 1, inner, inner);
+        }
+        let sun = frame.sun_shadow.unwrap_or_default();
+        for draw in frame.shadow_draws().filter(|draw| may_be_in_view(sun, &draw.bounds)) {
             self.draw_shadow(&mut pass, draw);
         }
     }
@@ -794,6 +813,7 @@ impl Renderer {
         }
         pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..*length, 0, 0..count);
+        self.draw_calls.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -1110,19 +1130,44 @@ struct ShadowFit {
 }
 
 /// Fits the shadow map around everything that casts shadows.
-fn fit_shadow(towards_light: Vec3, casters: &[Aabb]) -> Option<ShadowFit> {
+///
+/// Or around an area; then it is empty beyond. `size` is that of the map in texels.
+fn fit_shadow(
+    towards_light: Vec3,
+    casters: &[Aabb],
+    area: Option<ShadowArea>,
+    size: u32,
+) -> Option<ShadowFit> {
     let forward = -towards_light.try_normalize()?;
     let (right, up) = forward.any_orthonormal_pair();
     let axes = Mat4::from_cols(right.extend(0.0), up.extend(0.0), forward.extend(0.0), Vec4::W);
     let light_from_world = axes.transpose();
-    let bounds = casters
-        .iter()
-        .map(|bounds| bounds.transformed(light_from_world))
-        .reduce(|a, b| a.union(&b))?;
+    let seen = casters.iter().map(|bounds| bounds.transformed(light_from_world));
+    // Its middle and width.
+    let square = area.map(|ShadowArea { center, half_size }| {
+        let extent = half_size * 2.0;
+        // In whole texels, or edges of shadows would shimmer when it moves.
+        let texel = extent / size as f32;
+        let centre = light_from_world.transform_point3(center).truncate();
+        ((centre / texel).round() * texel, extent)
+    });
+    let bounds = match square {
+        None => seen.reduce(|a, b| a.union(&b))?,
+        Some((centre, extent)) => {
+            let (min, max) = (centre - extent * 0.5, centre + extent * 0.5);
+            if !(extent > 0.0 && min.is_finite() && max.is_finite()) {
+                return None;
+            }
+            let reaches =
+                |b: &Aabb| b.min.truncate().cmple(max).all() && b.max.truncate().cmpge(min).all();
+            let all = seen.filter(reaches).reduce(|a, b| a.union(&b))?;
+            Aabb { min: min.extend(all.min.z), max: max.extend(all.max.z) }
+        }
+    };
     // A margin keeps the outermost texels empty, and flat scenes from having
     // no depth.
     let size = (bounds.max - bounds.min) * 1.02 + 1e-3;
-    let extent = size.x.max(size.y);
+    let extent = square.map_or(size.x.max(size.y), |(_, extent)| extent);
     let scale = Vec3::new(2.0 / extent, 2.0 / extent, 1.0 / size.z);
     let centre = (bounds.min + bounds.max) * 0.5;
     let offset = Vec3::new(0.0, 0.0, 0.5) - centre * scale;
@@ -1948,8 +1993,8 @@ struct FrameData<'a> {
     objects: Vec<f32>,
     /// The matrices of all joints.
     joints: Vec<f32>,
-    /// Whether a directional light casts shadows.
-    sun_shadow: bool,
+    /// To the clip space of the directional light's shadow map, if there is one.
+    sun_shadow: Option<Mat4>,
     /// To the clip space of each part of the point lights' shadow map: six for each light.
     lamp_faces: Vec<Mat4>,
     /// Whether light from all around is dimmed by [`Occlusion`].
@@ -2114,7 +2159,13 @@ impl<'a> FrameData<'a> {
         if suns.len() > 1 {
             return Err(RenderError::TooManyShadows { count: suns.len() });
         }
-        let sun_fit = suns.first().and_then(|sun| fit_shadow(sun.position().truncate(), &casters));
+        let sun_fit = suns.first().and_then(|sun| {
+            let area = match sun.light {
+                Light::Directional(l) => l.shadow_area,
+                _ => None,
+            };
+            fit_shadow(sun.position().truncate(), &casters, area, quality.shadow_size)
+        });
         let count = lights.iter().filter(|l| l.lamp_radius().is_some()).count();
         if count > MAX_LAMP_SHADOWS {
             return Err(RenderError::TooManyLampShadows { count, max: MAX_LAMP_SHADOWS });
@@ -2134,7 +2185,7 @@ impl<'a> FrameData<'a> {
             views: Vec::with_capacity(views.len()),
             objects: Vec::with_capacity(items.len() * OBJECT_STRIDE),
             joints,
-            sun_shadow: sun_fit.is_some(),
+            sun_shadow: sun_fit.as_ref().map(|fit| fit.clip_from_world),
             lamp_faces,
             occlusion: false,
         };
@@ -2232,7 +2283,10 @@ impl<'a> FrameData<'a> {
                 visible: shown(item.hidden) && may_be_in_view(clip_from_world, &item.bounds),
                 depth: -view.transform_point3(item.centre).z,
             })
-            .filter(|p| p.visible || (casts_shadows && p.item.casts_shadow))
+            .filter(|p| {
+                p.visible
+                    || (casts_shadows && p.item.casts_shadow && self.may_shade(&p.item.bounds))
+            })
             .collect();
         // Dimming light from all around makes sense only if there is any.
         self.occlusion |= !split
@@ -2341,8 +2395,14 @@ impl<'a> FrameData<'a> {
         self.views[0].draws.iter().filter(|draw| draw.casts_shadow)
     }
 
+    /// Whether the shadow of something may be in a shadow map.
+    fn may_shade(&self, bounds: &Aabb) -> bool {
+        !self.lamp_faces.is_empty()
+            || self.sun_shadow.is_some_and(|clip| may_be_in_view(clip, bounds))
+    }
+
     fn casts_shadows(&self) -> bool {
-        self.sun_shadow || !self.lamp_faces.is_empty()
+        self.sun_shadow.is_some() || !self.lamp_faces.is_empty()
     }
 
     /// Where `environment` starts in `uniforms`.
@@ -2537,6 +2597,34 @@ mod tests {
         let bounds = Aabb { min: Vec3::splat(-99.0), max: Vec3::splat(99.0) };
         for camera in cameras {
             assert!(may_be_in_view(camera.projection_matrix() * camera.view_matrix(), &bounds));
+        }
+    }
+
+    #[test]
+    fn shadow_areas_move_in_whole_texels() {
+        let casters = [
+            Aabb { min: Vec3::splat(-1.0), max: Vec3::splat(1.0) },
+            Aabb { min: Vec3::new(500.0, 0.0, 0.0), max: Vec3::new(501.0, 300.0, 1.0) },
+        ];
+        let fit = |center: Vec3| {
+            let area = ShadowArea { center, half_size: 8.0 };
+            fit_shadow(Vec3::new(1.0, 2.0, 3.0), &casters, Some(area), 256).unwrap()
+        };
+        // Where a point is on the map, in texels.
+        let texel = |fit: &ShadowFit| fit.clip_from_world.project_point3(Vec3::ONE) * 128.0;
+        let here = fit(Vec3::ZERO);
+        assert_eq!(here.extent, 16.0);
+        // Only as deep as what is near.
+        assert!(here.depth < 4.0, "{}", here.depth);
+        for i in 1..50 {
+            let moved = texel(&fit(Vec3::new(0.013, -0.007, 0.021) * i as f32)) - texel(&here);
+            for step in [moved.x, moved.y] {
+                assert!((step - step.round()).abs() < 1e-3, "{i}: {step}");
+            }
+        }
+        for (center, half_size) in [(Vec3::splat(99.0), 1.0), (Vec3::ZERO, 0.0), (Vec3::NAN, 1.0)] {
+            let area = ShadowArea { center, half_size };
+            assert!(fit_shadow(Vec3::Z, &casters, Some(area), 256).is_none());
         }
     }
 

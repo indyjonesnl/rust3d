@@ -61,11 +61,13 @@ pub mod prelude {
     pub use rust3d_assets::Gltf;
     pub use rust3d_assets::Image;
     pub use rust3d_core::{
-        AlphaMode, AmbientLight, Animation, BasicMaterial, BoxGeometry, BufferGeometry, Camera,
-        Channel, ClipPlane, Color, ConeGeometry, Curve, CylinderGeometry, DirectionalLight,
-        Environment, Filter, Fog, Geometry, HemisphereLight, Hit, IntoObject, Look, Mesh, Object3D,
-        ObjectId, OrbitControls, OrthographicCamera, PerspectiveCamera, PlaneGeometry, PointLight,
-        Ray, Scene, SphereGeometry, StandardMaterial, Texture, ToneMapping, TorusGeometry,
+        AlphaMode, AmbientLight, Animation, BasicMaterial, Bevel, BoxGeometry, BufferGeometry,
+        Camera, CapsuleGeometry, Channel, CircleGeometry, ClipPlane, Color, ConeGeometry, Curve,
+        CylinderGeometry, DirectionalLight, Environment, ExtrudeGeometry, Filter, Fog, Geometry,
+        HemisphereLight, Hit, IcosahedronGeometry, IntoObject, LatheGeometry, Look, Mesh, Object3D,
+        ObjectId, OctahedronGeometry, OrbitControls, OrthographicCamera, Outline,
+        PerspectiveCamera, PlaneGeometry, PointLight, Ray, RingGeometry, Scene, ShadowArea,
+        ShapeGeometry, SphereGeometry, StandardMaterial, Texture, ToneMapping, TorusGeometry,
         Transform, Wrap, math::Vec3,
     };
     pub use rust3d_render::{AdapterPreference, Quality, Renderer, View, Viewport};

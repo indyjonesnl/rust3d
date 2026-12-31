@@ -88,3 +88,11 @@ Then: clip planes. `Mesh::clip_planes` and `ClipPlane` (`clip_planes` in JSON) c
 
 Then: several views in one frame. `Renderer::render_views` takes a list of `View`s, each with a camera, a `Viewport`, objects to hide, and its own
 background, fog, and lights. They share shadow maps. `render_views_with_overlay` puts an overlay in front of them.
+
+Then: more shapes. `CircleGeometry`, `RingGeometry`, `CapsuleGeometry`, `OctahedronGeometry`, `IcosahedronGeometry`, `LatheGeometry`, and from an
+`Outline` with holes `ShapeGeometry` and `ExtrudeGeometry`; all in JSON too.
+
+Then: `DirectionalLight::shadow_area` (`shadow_area` in JSON) keeps shadows sharp in large scenes. `Renderer::draw_calls` tells how well meshes were
+grouped. `DirectionalLight` has a new field.
+
+Then: an example scene, `village.json`, with most of the above.

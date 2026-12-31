@@ -360,6 +360,9 @@ pub enum GeometryError {
         /// Entries needed.
         expected: usize,
     },
+    /// Points do not describe a shape.
+    #[error("outline {0}")]
+    Outline(&'static str),
     /// Only some of the shapes to merge follow joints.
     #[error("cannot merge shapes that follow joints with shapes that do not")]
     MixedInfluences,
@@ -618,17 +621,22 @@ fn finish(
 
 /// Accumulates patches of a parametric surface.
 #[derive(Default)]
-struct Surface {
-    positions: Vec<[f32; 3]>,
-    normals: Vec<[f32; 3]>,
-    uvs: Vec<[f32; 2]>,
-    indices: Vec<u32>,
+pub(crate) struct Surface {
+    pub(crate) positions: Vec<[f32; 3]>,
+    pub(crate) normals: Vec<[f32; 3]>,
+    pub(crate) uvs: Vec<[f32; 2]>,
+    pub(crate) indices: Vec<u32>,
 }
 
 impl Surface {
     /// Adds a `columns` x `rows` grid. `vertex` maps `(s, t)` in `0.0..=1.0` to a
     /// position and normal, where (d/ds) x (d/dt) must point along the normal.
-    fn grid(&mut self, columns: u32, rows: u32, vertex: impl Fn(f32, f32) -> (Vec3, Vec3)) {
+    pub(crate) fn grid(
+        &mut self,
+        columns: u32,
+        rows: u32,
+        vertex: impl Fn(f32, f32) -> (Vec3, Vec3),
+    ) {
         let base = self.positions.len() as u32;
         for row in 0..=rows {
             for column in 0..=columns {
@@ -658,7 +666,12 @@ impl Surface {
 
     /// Sweeps a `(radius, height, normal)` profile around +Y, listed so that the
     /// outside is on its right-hand side.
-    fn revolve(&mut self, segments: u32, rows: u32, profile: impl Fn(f32) -> (f32, f32, Vec3)) {
+    pub(crate) fn revolve(
+        &mut self,
+        segments: u32,
+        rows: u32,
+        profile: impl Fn(f32) -> (f32, f32, Vec3),
+    ) {
         self.grid(segments, rows, |s, t| {
             let (radius, height, normal) = profile(t);
             // Reuse angle 0 at the seam so that it closes exactly.
@@ -668,7 +681,7 @@ impl Surface {
         });
     }
 
-    fn finish(self, kind: &'static str) -> Geometry {
+    pub(crate) fn finish(self, kind: &'static str) -> Geometry {
         finish(kind, self.positions, self.normals, self.uvs, self.indices)
     }
 }

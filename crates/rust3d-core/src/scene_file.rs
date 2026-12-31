@@ -11,12 +11,13 @@ use glam::{EulerRot, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AlphaMode, AmbientLight, Animation, BasicMaterial, BoxGeometry, BufferGeometry, Camera,
-    Channel, ClipPlane, Color, ConeGeometry, Curve, CurveError, CylinderGeometry, DirectionalLight,
-    Environment, Filter, Fog, Geometry, HemisphereLight, Light, Look, MapSlot, Material, Mesh,
-    Object3D, ObjectId, ObjectKind, OrthographicCamera, PerspectiveCamera, PlaneGeometry,
-    PointLight, Scene, SphereGeometry, StandardMaterial, Texture, ToneMapping, TorusGeometry,
-    Transform, Wrap,
+    AlphaMode, AmbientLight, Animation, BasicMaterial, Bevel, BoxGeometry, BufferGeometry, Camera,
+    CapsuleGeometry, Channel, CircleGeometry, ClipPlane, Color, ConeGeometry, Curve, CurveError,
+    CylinderGeometry, DirectionalLight, Environment, ExtrudeGeometry, Filter, Fog, Geometry,
+    HemisphereLight, IcosahedronGeometry, LatheGeometry, Light, Look, MapSlot, Material, Mesh,
+    Object3D, ObjectId, ObjectKind, OctahedronGeometry, OrthographicCamera, Outline,
+    PerspectiveCamera, PlaneGeometry, PointLight, RingGeometry, Scene, ShadowArea, ShapeGeometry,
+    SphereGeometry, StandardMaterial, Texture, ToneMapping, TorusGeometry, Transform, Wrap,
 };
 
 /// The only format version there is so far.
@@ -25,6 +26,9 @@ pub const VERSION: u32 = 1;
 /// Tessellation is quadratic in this, so it is capped to keep a typo from
 /// exhausting memory.
 const MAX_SEGMENTS: u32 = 1024;
+
+/// The same for the `detail` of polyhedra, each of which has up to 20 faces.
+const MAX_DETAIL: u32 = 64;
 
 /// A complete scene and the camera to view it with.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -292,6 +296,16 @@ fn is_white(color: &Color) -> bool {
     *color == Color::WHITE
 }
 
+/// See [`ShadowArea`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShadowAreaSpec {
+    /// Its middle, in the coordinates of the world.
+    pub center: [f32; 3],
+    /// From the middle to each side.
+    pub half_size: f32,
+}
+
 /// A shape.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -328,6 +342,67 @@ pub enum GeometrySpec {
         tube: f32,
         #[serde(default = "defaults::torus_segments")]
         segments: [u32; 2],
+    },
+    /// See [`CircleGeometry`].
+    Circle {
+        radius: f32,
+        #[serde(default = "defaults::radial_segments")]
+        segments: u32,
+        #[serde(default = "defaults::circle")]
+        arc: [f32; 2],
+    },
+    /// See [`RingGeometry`].
+    Ring {
+        inner_radius: f32,
+        outer_radius: f32,
+        #[serde(default = "defaults::ring_segments")]
+        segments: [u32; 2],
+        #[serde(default = "defaults::circle")]
+        arc: [f32; 2],
+    },
+    /// See [`CapsuleGeometry`].
+    Capsule {
+        radius: f32,
+        height: f32,
+        #[serde(default = "defaults::capsule_segments")]
+        segments: [u32; 2],
+    },
+    /// See [`OctahedronGeometry`].
+    Octahedron {
+        radius: f32,
+        #[serde(default)]
+        detail: u32,
+    },
+    /// See [`IcosahedronGeometry`].
+    Icosahedron {
+        radius: f32,
+        #[serde(default)]
+        detail: u32,
+    },
+    /// See [`LatheGeometry`].
+    Lathe {
+        points: Vec<[f32; 2]>,
+        #[serde(default = "defaults::lathe_segments")]
+        segments: u32,
+        #[serde(default = "defaults::circle")]
+        arc: [f32; 2],
+    },
+    /// See [`ShapeGeometry`].
+    Shape {
+        points: Vec<[f32; 2]>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        holes: Vec<Vec<[f32; 2]>>,
+    },
+    /// See [`ExtrudeGeometry`].
+    Extrude {
+        points: Vec<[f32; 2]>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        holes: Vec<Vec<[f32; 2]>>,
+        depth: f32,
+        #[serde(default = "defaults::one_step")]
+        steps: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bevel: Option<Bevel>,
     },
     /// See [`BufferGeometry`].
     Buffer {
@@ -473,6 +548,8 @@ pub enum LightSpec {
         angular_size: f32,
         #[serde(default)]
         baked: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shadow_area: Option<ShadowAreaSpec>,
     },
     /// See [`PointLight`].
     Point {
@@ -538,6 +615,22 @@ mod defaults {
     }
     pub fn torus_segments() -> [u32; 2] {
         [16, 48]
+    }
+    pub fn ring_segments() -> [u32; 2] {
+        [32, 1]
+    }
+    pub fn capsule_segments() -> [u32; 2] {
+        [4, 8]
+    }
+    pub fn lathe_segments() -> u32 {
+        12
+    }
+    pub fn one_step() -> u32 {
+        1
+    }
+    /// All around, in degrees.
+    pub fn circle() -> [f32; 2] {
+        [0.0, 360.0]
     }
 }
 
@@ -765,7 +858,12 @@ impl Checker<'_> {
             | LightSpec::Directional { intensity, .. }
             | LightSpec::Point { intensity, .. }) = *light;
             self.not_negative(&format!("{path}.light"), "intensity", intensity);
-            if let LightSpec::Directional { angular_size, .. } = *light {
+            if let LightSpec::Directional { angular_size, shadow_area, .. } = *light {
+                if let Some(ShadowAreaSpec { center, half_size }) = shadow_area {
+                    let path = format!("{path}.light.shadow_area");
+                    self.finite(&path, "center", center);
+                    self.positive(&path, "half_size", half_size);
+                }
                 self.require(
                     (0.0..=90.0).contains(&angular_size),
                     &format!("{path}.light"),
@@ -845,6 +943,21 @@ impl Checker<'_> {
         }
     }
 
+    fn arc(&mut self, path: &str, [start, length]: [f32; 2]) {
+        self.require(start.is_finite(), path, "arc[0]", "finite", start);
+        let ok = length > 0.0 && length <= 360.0;
+        self.require(ok, path, "arc[1]", "greater than 0, up to 360 degrees", length);
+    }
+
+    /// Tries to build a shape, unless its fields already had problems.
+    fn buildable(&mut self, path: &str, geometry: &GeometrySpec, before: usize) {
+        if self.problems.len() == before
+            && let Err(error) = geometry.build()
+        {
+            self.problems.push(Problem { path: path.to_owned(), message: error.to_string() });
+        }
+    }
+
     fn geometry(&mut self, path: &str, geometry: &GeometrySpec) {
         match *geometry {
             GeometrySpec::Box { size } => {
@@ -882,6 +995,51 @@ impl Checker<'_> {
                 self.segments(path, segments[0], 3);
                 self.segments(path, segments[1], 3);
             }
+            GeometrySpec::Circle { radius, segments, arc } => {
+                self.positive(path, "radius", radius);
+                self.segments(path, segments, 3);
+                self.arc(path, arc);
+            }
+            GeometrySpec::Ring { inner_radius, outer_radius, segments, arc } => {
+                self.not_negative(path, "inner_radius", inner_radius);
+                let ok = outer_radius.is_finite() && outer_radius > inner_radius;
+                self.require(ok, path, "outer_radius", "greater than inner_radius", outer_radius);
+                self.segments(path, segments[0], 3);
+                self.segments(path, segments[1], 1);
+                self.arc(path, arc);
+            }
+            GeometrySpec::Capsule { radius, height, segments } => {
+                self.positive(path, "radius", radius);
+                self.not_negative(path, "height", height);
+                self.segments(path, segments[0], 1);
+                self.segments(path, segments[1], 3);
+            }
+            GeometrySpec::Octahedron { radius, detail }
+            | GeometrySpec::Icosahedron { radius, detail } => {
+                self.positive(path, "radius", radius);
+                let most = format!("at most {MAX_DETAIL}");
+                self.require(detail <= MAX_DETAIL, path, "detail", &most, detail);
+            }
+            GeometrySpec::Lathe { segments, arc, .. } => {
+                let before = self.problems.len();
+                self.segments(path, segments, 3);
+                self.arc(path, arc);
+                self.buildable(path, geometry, before);
+            }
+            GeometrySpec::Extrude { depth, steps, bevel, .. } => {
+                let before = self.problems.len();
+                self.positive(path, "depth", depth);
+                let most = format!("between 1 and {MAX_SEGMENTS}");
+                self.require((1..=MAX_SEGMENTS).contains(&steps), path, "steps", &most, steps);
+                if let Some(Bevel { thickness, size, segments }) = bevel {
+                    let path = format!("{path}.bevel");
+                    self.not_negative(&path, "thickness", thickness);
+                    self.require(size.is_finite(), &path, "size", "finite", size);
+                    self.segments(&path, segments, 1);
+                }
+                self.buildable(path, geometry, before);
+            }
+            GeometrySpec::Shape { .. } => self.buildable(path, geometry, self.problems.len()),
             GeometrySpec::Buffer { .. } => {
                 if let Err(error) = geometry.build() {
                     self.problems
@@ -1164,6 +1322,34 @@ impl GeometrySpec {
             &Self::Torus { radius, tube, segments: [r, t] } => {
                 TorusGeometry::new(radius, tube).segments(r, t).into()
             }
+            &Self::Circle { radius, segments, arc: [start, length] } => {
+                CircleGeometry::new(radius).segments(segments).arc(start, length).into()
+            }
+            &Self::Ring { inner_radius, outer_radius, segments: [t, p], arc: [start, length] } => {
+                let ring = RingGeometry::new(inner_radius, outer_radius);
+                ring.segments(t, p).arc(start, length).into()
+            }
+            &Self::Capsule { radius, height, segments: [c, r] } => {
+                CapsuleGeometry::new(radius, height).segments(c, r).into()
+            }
+            &Self::Octahedron { radius, detail } => {
+                OctahedronGeometry::new(radius).detail(detail).into()
+            }
+            &Self::Icosahedron { radius, detail } => {
+                IcosahedronGeometry::new(radius).detail(detail).into()
+            }
+            Self::Lathe { points, segments, arc: [start, length] } => {
+                let lathe = LatheGeometry::new(points.clone()).segments(*segments);
+                lathe.arc(*start, *length).build()?
+            }
+            Self::Shape { points, holes } => {
+                let outline = Outline { points: points.clone(), holes: holes.clone() };
+                ShapeGeometry::new(outline).build()?
+            }
+            &Self::Extrude { ref points, ref holes, depth, steps, bevel } => {
+                let outline = Outline { points: points.clone(), holes: holes.clone() };
+                ExtrudeGeometry { outline, depth, steps, bevel }.build()?
+            }
             Self::Buffer { positions, normals, uvs, light_uvs, colors, tint_mask, indices } => {
                 let mut buffer = BufferGeometry::new(positions.clone());
                 if let Some(normals) = normals {
@@ -1318,8 +1504,20 @@ impl LightSpec {
             Self::Hemisphere { color, ground_color, intensity } => {
                 HemisphereLight { color, ground_color, intensity }.into()
             }
-            Self::Directional { color, intensity, cast_shadow, angular_size, baked } => {
-                DirectionalLight { color, intensity, cast_shadow, angular_size, baked }.into()
+            Self::Directional {
+                color,
+                intensity,
+                cast_shadow,
+                angular_size,
+                baked,
+                shadow_area,
+            } => {
+                let shadow_area = shadow_area.map(|area| ShadowArea {
+                    center: area.center.into(),
+                    half_size: area.half_size,
+                });
+                DirectionalLight { color, intensity, cast_shadow, angular_size, baked, shadow_area }
+                    .into()
             }
             Self::Point { color, intensity, cast_shadow, radius, baked } => {
                 PointLight { color, intensity, cast_shadow, radius, baked }.into()
@@ -1614,6 +1812,51 @@ mod tests {
     }
 
     #[test]
+    fn all_shapes_are_read() {
+        let shape = |geometry: &str| {
+            with_objects(&format!(r#"[{{"mesh": {{"geometry": {{"type": {geometry}}}}}}}]"#))
+        };
+        let square = r#""points": [[0, 0], [1, 0], [1, 1], [0, 1]]"#;
+        let hole = r#""holes": [[[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]]]"#;
+        for (json, kind, triangles) in [
+            (r#""circle", "radius": 1"#, "circle", 32),
+            (r#""circle", "radius": 1, "segments": 6, "arc": [0, 90]"#, "circle", 6),
+            (r#""ring", "inner_radius": 1, "outer_radius": 2"#, "ring", 64),
+            (r#""capsule", "radius": 1, "height": 2"#, "capsule", 8 * (2 * 9 - 2)),
+            (r#""octahedron", "radius": 1"#, "octahedron", 8),
+            (r#""icosahedron", "radius": 1, "detail": 1"#, "icosahedron", 80),
+            (r#""lathe", "points": [[1, 0], [1, 1]]"#, "lathe", 24),
+            (&format!(r#""shape", {square}"#), "shape", 2),
+            (&format!(r#""shape", {square}, {hole}"#), "shape", 8),
+            (&format!(r#""extrude", {square}, "depth": 1, "steps": 2"#), "extrude", 4 + 16),
+            (
+                &format!(
+                    r#""extrude", {square}, "depth": 1,
+                    "bevel": {{"thickness": 0.1, "size": 0.1, "segments": 1}}"#
+                ),
+                "extrude",
+                4 + 24,
+            ),
+        ] {
+            let (scene, _) = shape(json).build().unwrap();
+            let geometry = &scene[scene.roots()[0]].mesh().unwrap().geometry;
+            assert_eq!((geometry.kind(), geometry.triangle_count()), (kind, triangles), "{json}");
+        }
+        for (json, path) in [
+            (r#""circle", "radius": 1, "arc": [0, 400]"#, ".arc[1]"),
+            (r#""ring", "inner_radius": 2, "outer_radius": 1"#, ".outer_radius"),
+            (r#""icosahedron", "radius": 1, "detail": 1000"#, ".detail"),
+            (r#""lathe", "points": [[1, 0]]"#, ""),
+            (r#""shape", "points": [[0, 0], [1, 1]]"#, ""),
+            (&format!(r#""extrude", {square}, "depth": 0"#), ".depth"),
+        ] {
+            let problems = shape(json).problems();
+            assert_eq!(problems.len(), 1, "{json}: {problems:?}");
+            assert_eq!(problems[0].path, format!("objects[0].mesh.geometry{path}"));
+        }
+    }
+
+    #[test]
     fn relief_and_occlusion_are_read() {
         let wall = |relief: &str| {
             let json = format!(
@@ -1727,6 +1970,23 @@ mod tests {
             let problems = size(&format!(r#", "angular_size": {wrong}"#)).problems();
             assert_eq!(problems[0].path, "objects[0].light.angular_size");
         }
+    }
+
+    #[test]
+    fn shadow_areas_are_read() {
+        let file = |half_size: &str| {
+            with_objects(&format!(
+                r#"[{{"light": {{"type": "directional", "intensity": 1, "cast_shadow": true,
+                    "shadow_area": {{"center": [1, 2, 3], "half_size": {half_size}}}}}}}]"#
+            ))
+        };
+        let (scene, _) = file("20").build().unwrap();
+        let Some(Light::Directional(light)) = scene[scene.roots()[0]].light().copied() else {
+            panic!("not a directional light")
+        };
+        let expected = ShadowArea { center: Vec3::new(1.0, 2.0, 3.0), half_size: 20.0 };
+        assert_eq!(light.shadow_area, Some(expected));
+        assert_eq!(file("0").problems()[0].path, "objects[0].light.shadow_area.half_size");
     }
 
     #[test]

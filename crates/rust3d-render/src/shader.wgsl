@@ -496,8 +496,12 @@ fn relief_of(world: vec3f, n: vec3f, place: Place) -> Relief {
 
 // How far below the geometry the surface is.
 fn depth_at(relief: Relief, place: Place, uv: vec2f) -> f32 {
-    let at = Place(uv, place.right, place.down);
-    return (1.0 - look_up(height_map, height_sampler, at, objects[instance].height.xy).r) * relief.depth;
+    // Only with relief, so always as `look_up` does then. Browsers refuse `textureSample` in
+    // the loops that call this, although it would never run.
+    let repeat = objects[instance].height.xy;
+    let scale = repeat * vec2f(1.0, -1.0);
+    let height = textureSampleGrad(height_map, height_sampler, map_uv(uv, repeat), place.right * scale, place.down * scale).r;
+    return (1.0 - height) * relief.depth;
 }
 
 // How texture coordinates change for each unit of depth, on a way in some direction.
