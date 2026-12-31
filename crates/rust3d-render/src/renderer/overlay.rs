@@ -56,15 +56,16 @@ impl Renderer {
         self.finish(surface_texture)
     }
 
-    pub(super) fn prepare_overlay(&mut self, overlay: &Overlay) -> Result<(), RenderError> {
+    /// Makes sure that there is a painter.
+    pub(super) fn start_painter(&mut self) {
         let format = self.output.view_format();
-        self.painter.get_or_insert_with(|| Painter::new(&self.device, &self.queue, format)).prepare(
-            &self.device,
-            &self.queue,
-            overlay,
-            self.size,
-            self.max_size,
-        )
+        self.painter.get_or_insert_with(|| Painter::new(&self.device, &self.queue, format));
+    }
+
+    pub(super) fn prepare_overlay(&mut self, overlay: &Overlay) -> Result<(), RenderError> {
+        self.start_painter();
+        let Some(painter) = &mut self.painter else { return Ok(()) };
+        painter.prepare(&self.device, &self.queue, overlay, self.size, self.max_size)
     }
 
     /// Draws the overlay that was prepared.

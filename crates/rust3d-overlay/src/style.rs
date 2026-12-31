@@ -1,5 +1,7 @@
 use rust3d_core::{Color, Texture};
 
+use crate::LivePicture;
+
 /// A colour and how opaque it is. Made from a colour, a hex code, or either with an opacity:
 /// `0x2255aa` or `(0x000000, 0.4)`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -116,15 +118,26 @@ impl Shadow {
     }
 }
 
-/// An image to draw into a rectangle, which it fills. Made from a [`Texture`].
+/// What a [`Picture`] shows.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum PictureSource {
+    /// An image.
+    Texture(Texture),
+    /// A scene that the renderer draws.
+    Live(LivePicture),
+}
+
+/// An image to draw into a rectangle, which it fills. Made from a [`Texture`], or from a
+/// [`LivePicture`] with a scene.
 ///
 /// Keep the texture and clone it: copies share their pixels, also in graphics memory. Only
 /// its pixels and filter matter here, not how it repeats.
 #[derive(Clone, Debug, PartialEq)]
 #[must_use]
 pub struct Picture {
-    /// The pixels.
-    pub texture: Texture,
+    /// Where the pixels come from.
+    pub source: PictureSource,
     /// Multiplies the colours. White changes nothing, and gives white icons any colour.
     pub tint: Paint,
     /// Radius of the corners, as in [`Shape::radii`].
@@ -134,7 +147,16 @@ pub struct Picture {
 impl Picture {
     /// The image as it is.
     pub fn new(texture: impl Into<Texture>) -> Self {
-        Self { texture: texture.into(), tint: Color::WHITE.into(), radii: [0.0; 4] }
+        Self::from_source(PictureSource::Texture(texture.into()))
+    }
+
+    /// A scene, as it was last drawn.
+    pub fn live(live: &LivePicture) -> Self {
+        Self::from_source(PictureSource::Live(live.clone()))
+    }
+
+    fn from_source(source: PictureSource) -> Self {
+        Self { source, tint: Color::WHITE.into(), radii: [0.0; 4] }
     }
 
     /// Multiplies the colours, and the opacity if there is one.
@@ -153,6 +175,18 @@ impl Picture {
     pub fn radius(mut self, radius: f32) -> Self {
         self.radii = [radius; 4];
         self
+    }
+}
+
+impl From<LivePicture> for Picture {
+    fn from(live: LivePicture) -> Self {
+        Self::live(&live)
+    }
+}
+
+impl From<&LivePicture> for Picture {
+    fn from(live: &LivePicture) -> Self {
+        Self::live(live)
     }
 }
 

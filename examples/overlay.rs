@@ -2,10 +2,11 @@
 //!
 //!     cargo run -p rust3d-examples --example overlay -- FONT.ttf
 //!
-//! Writes out/overlay-game.png, out/overlay-menu.png and out/overlay-text.png.
+//! Writes out/overlay-game.png, out/overlay-menu.png, out/overlay-text.png and
+//! out/overlay-people.png.
 
 use rust3d::{
-    overlay::{Align, Font, Overlay, Picture, Rect, Shadow, Shape, Text},
+    overlay::{Align, Font, LivePicture, Overlay, Picture, Rect, Shadow, Shape, Text},
     prelude::*,
 };
 
@@ -117,6 +118,51 @@ fn sizes(font: &Font) -> Overlay {
     overlay
 }
 
+/// Someone who lives in the village, with light of their own.
+fn villager(i: usize) -> Scene {
+    let mut scene = Scene::new();
+    let part = |color| StandardMaterial::new().color(color).roughness(0.7);
+    let coat = [0x2f7d4f, 0x35618e, 0xa23b3b, 0xd9a441, 0x6b4a86, 0x3a3f47][i % 6];
+    let skin = [0xf0c8a0, 0x8d5a3b, 0xc98f62][i % 3];
+    let mut body = Scene::new();
+    body.add(Mesh::new(ConeGeometry::new(0.55, 1.5), part(coat)).at(0.0, 0.75, 0.0));
+    body.add(Mesh::new(SphereGeometry::new(0.34), part(skin)).at(0.0, 1.5, 0.0));
+    for x in [-0.12, 0.12] {
+        body.add(Mesh::new(SphereGeometry::new(0.045), part(0x201a18)).at(x, 1.55, 0.31));
+    }
+    body.add(Mesh::new(ConeGeometry::new(0.5, 0.45), part(0x7a5c3a)).at(0.0, 1.95, 0.0));
+    let person = scene.add_scene(&body);
+    scene[person].transform.rotate_y((i as f32 * 20.0 - 60.0).to_radians());
+    scene.add(AmbientLight::new(0xffffff, 0.9));
+    scene.add(DirectionalLight::new(0xfff0d8, 2.6).at(2.0, 3.0, 4.0).looking_at(0.0, 0.0, 0.0));
+    scene
+}
+
+/// A list of people, partly scrolled out of sight, and one of them large.
+fn people(font: &Font, small: &[LivePicture], large: &LivePicture) -> Overlay {
+    let mut overlay = Overlay::new();
+    let list = Rect::new(40.0, 40.0, 760.0, 640.0);
+    let shadow = Shadow::new((0x2b1d12, 0.45), 40.0).offset(0.0, 12.0);
+    overlay.shape(list, Shape::new(0xfffaf0).radius(28.0).shadow(shadow));
+    overlay.push_clip(list.grown(-16.0));
+    for (i, live) in small.iter().enumerate() {
+        let (x, y) = ((i % 4) as f32 * 184.0 + 64.0, (i / 4) as f32 * 224.0 + 20.0);
+        let card = Rect::new(x, y, 168.0, 208.0);
+        overlay.shape(card, Shape::new(if i % 2 == 0 { 0xf1e3c8 } else { 0xffffff }).radius(16.0));
+        overlay.push_opacity(if i == 6 { 0.35 } else { 1.0 });
+        overlay.picture(Rect::new(x + 4.0, y + 4.0, 160.0, 160.0), live);
+        overlay.pop_opacity();
+        // In front of the picture.
+        let name = Text::new(font, 24.0, format!("Villager {}", i + 1)).layout();
+        let (middle, _) = card.center();
+        overlay.text(&name, middle - name.width() / 2.0, y + 164.0, 0x2b1d12);
+    }
+    overlay.pop_clip();
+    overlay.shape(Rect::new(840.0, 40.0, 400.0, 640.0), Shape::new(0x35618e).radius(28.0));
+    overlay.picture(Rect::new(840.0, 60.0, 400.0, 600.0), large);
+    overlay
+}
+
 fn main() -> rust3d::Result<()> {
     let Some(path) = std::env::args().nth(1) else {
         eprintln!("usage: overlay FONT.ttf");
@@ -152,6 +198,20 @@ fn main() -> rust3d::Result<()> {
     renderer.read_image()?.save_png("out/overlay-menu.png")?;
     renderer.render_overlay(0xffffff, &sizes(&font))?;
     renderer.read_image()?.save_png("out/overlay-text.png")?;
-    println!("Wrote out/overlay-game.png, out/overlay-menu.png and out/overlay-text.png");
+
+    let small: Vec<_> = (0..12).map(|_| LivePicture::new(160, 160)).collect();
+    let large = LivePicture::new(400, 600);
+    let look = |width: f32, height: f32| {
+        PerspectiveCamera::new(28.0, width / height, 0.1, 100.0)
+            .at(0.0, 1.5, 5.4)
+            .looking_at(0.0, 1.1, 0.0)
+    };
+    for (i, live) in small.iter().enumerate() {
+        renderer.render_live(live, &villager(i), &look(160.0, 160.0))?;
+    }
+    renderer.render_live(&large, &villager(3), &look(400.0, 600.0))?;
+    renderer.render_overlay(0xe9d3a8, &people(&font, &small, &large))?;
+    renderer.read_image()?.save_png("out/overlay-people.png")?;
+    println!("Wrote overlay-game.png, -menu.png, -text.png and -people.png to out/");
     Ok(())
 }

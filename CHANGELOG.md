@@ -96,3 +96,6 @@ Then: `DirectionalLight::shadow_area` (`shadow_area` in JSON) keeps shadows shar
 grouped. `DirectionalLight` has a new field.
 
 Then: an example scene, `village.json`, with most of the above.
+
+Then: scenes in overlays. `Renderer::render_live` draws a scene into a `LivePicture`, which overlays show like an image, with a transparent background.
+`Picture::texture` is now `Picture::source`. Renderers keep every environment that the program still has, so scenes with different ones can take turns.

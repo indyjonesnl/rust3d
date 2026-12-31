@@ -23,13 +23,15 @@
 //! ```
 
 mod font;
+mod live;
 mod overlay;
 mod rect;
 mod style;
 mod text;
 
 pub use font::{Font, FontError, FontMetrics, GlyphImage};
+pub use live::{LiveData, LivePicture};
 pub use overlay::{Item, ItemKind, Overlay, TextRun};
 pub use rect::Rect;
-pub use style::{Border, Paint, Picture, Shadow, Shape};
+pub use style::{Border, Paint, Picture, PictureSource, Shadow, Shape};
 pub use text::{Align, Glyph, Line, Text, TextBlock};

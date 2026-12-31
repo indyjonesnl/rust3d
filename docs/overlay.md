@@ -19,7 +19,7 @@ renderer.render_with_overlay(&scene, &camera, &overlay)?; // over a scene
 renderer.render_overlay(0x203040, &overlay)?;             // or alone, at no cost for a scene
 ```
 
-`cargo run -p rust3d-examples --example overlay -- FONT.ttf` draws a game's screen, a menu and a page of text into `out/`.
+`cargo run -p rust3d-examples --example overlay -- FONT.ttf` draws a game's screen, a menu, a page of text and a list of people into `out/`.
 
 ## What to know
 
@@ -61,6 +61,34 @@ are cheap. A new texture each frame is uploaded each frame.
 Images up to 512 pixels share large textures, so hundreds of icons are one draw call. Larger ones work too, at
 one draw call for each time the image changes. The first frame with 300 new icons of 256 pixels takes about 0.2 s on an M1 Pro, so
 show some of them on a loading screen first.
+
+## Scenes in pictures
+
+A `LivePicture` shows a scene of its own in the middle of an overlay: characters in a menu, or an object that turns. It
+goes wherever an image does, so clips, opacity, tint, round corners and order work the same.
+
+```rust,ignore
+let hero = LivePicture::new(200, 300); // keep this
+
+// In every frame that it should move, before the frame itself:
+renderer.render_live(&hero, &hero_scene, &hero_camera)?;
+
+overlay.picture(Rect::new(40.0, 40.0, 200.0, 300.0), &hero);
+renderer.render_overlay(0x203040, &overlay)?; // or with a scene
+```
+
+- The picture is **transparent** where there are no objects. The background of its scene is not used.
+- Lights, shadows, environments, fog, exposure and tone mapping work. Bloom, vignette, grain and occlusion are left out. Shadows cost the
+  most, so leave `cast_shadow` off for small pictures.
+- It shows what was drawn last, so **skip** `render_live` for pictures that stand still or are scrolled out of sight. One that was never drawn
+  shows nothing.
+- It is sharpest at its own size and on whole pixels. `hero.resize(width, height)` changes that size from the next `render_live` on. Shown at less than half
+  its size, it can flicker.
+- Give the camera the aspect ratio of the picture.
+- Each is one draw call in the overlay, besides those of its scene. Pictures of equal sizes share memory while they are drawn, so use few different sizes:
+  with 4 samples, one of 600 x 600 takes 1.4 MB, plus 11.5 MB for each different size.
+- **Keep its scene** too, or at least its geometries and textures. New ones are uploaded each time.
+- Memory is freed after the last handle is gone, also the one in the overlay. It all survives `detach_window` and `attach_window`.
 
 ## Your own window
 

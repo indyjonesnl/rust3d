@@ -79,7 +79,8 @@ sRGB and stored linear. Light intensities have three.js's meaning.
    texture first and, for bloom, its light before tone mapping to a second one ([ADR 18](decisions/0018-looks.md)).
 7. **Overlay**, with `render_with_overlay`: shapes, images and text, over the finished picture. `render_overlay` does only this, after filling the
    picture with a colour. Every item is one instance for one shader, in `overlay.rs` and `overlay.wgsl`; `atlas.rs` keeps letters and small images together
-   in textures ([ADR 25](decisions/0025-overlays.md), [ADR 26](decisions/0026-swash-for-text.md)).
+   in textures ([ADR 25](decisions/0025-overlays.md), [ADR 26](decisions/0026-swash-for-text.md)). Pictures in it can show other scenes, which `render_live`
+   draws beforehand with steps 1 to 5, to textures of their own ([ADR 28](decisions/0028-live-pictures.md)).
 8. **Finish.** Present if there is a window. Free geometries and textures the program has dropped.
    Return any error wgpu reported; it never panics.
 

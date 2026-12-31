@@ -8,12 +8,16 @@ use std::{
 };
 
 use rust3d_core::{Color, Filter, Texture, TextureData};
-use rust3d_overlay::{Item, ItemKind, Overlay, Paint, Picture, Rect, Shape, TextRun};
+use rust3d_overlay::{
+    Item, ItemKind, LiveData, LivePicture, Overlay, Paint, Picture, PictureSource, Rect, Shape,
+    TextRun,
+};
 use wgpu::util::DeviceExt;
 
 use crate::{
     RenderError,
     atlas::{Atlas, Slot},
+    renderer::Attachments,
     texture::footprints,
 };
 
@@ -62,6 +66,8 @@ pub(crate) struct Painter {
     image_atlas: Atlas<usize, Weak<TextureData>>,
     /// Images with a texture of their own.
     pictures: HashMap<usize, (Weak<TextureData>, wgpu::BindGroup)>,
+    /// Pictures that scenes are drawn into, by address.
+    lives: HashMap<usize, Live>,
     /// Bound when there is nothing else to bind.
     no_picture: wgpu::BindGroup,
     instance_buffer: wgpu::Buffer,
@@ -82,7 +88,29 @@ struct Frame {
 #[derive(Debug, PartialEq, Eq)]
 struct Batch {
     end: u32,
-    picture: Option<usize>,
+    picture: Option<Separate>,
+}
+
+/// A picture with a texture of its own, by address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Separate {
+    Image(usize),
+    Live(usize),
+}
+
+/// Where a [`LivePicture`] is in graphics memory.
+struct Live {
+    source: Weak<LiveData>,
+    size: (u32, u32),
+    target: LiveTarget,
+    bind_group: wgpu::BindGroup,
+}
+
+/// What a scene is drawn to, for a [`LivePicture`].
+#[derive(Clone)]
+pub(crate) struct LiveTarget {
+    pub view: wgpu::TextureView,
+    pub attachments: Attachments,
 }
 
 /// Pixels for a place in an atlas, for each level of detail.
@@ -210,10 +238,56 @@ impl Painter {
             glyph_atlas: Atlas::new(PAGE, MAX_GLYPH_PAGES),
             image_atlas: Atlas::new(PAGE, MAX_IMAGE_PAGES),
             pictures: HashMap::new(),
+            lives: HashMap::new(),
             no_picture,
             instance_buffer: instance_buffer(device, MIN_INSTANCES),
             frame: Frame::default(),
         }
+    }
+
+    /// What to draw a picture to. The size must be usable.
+    pub fn live_target(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        live: &LivePicture,
+        samples: u32,
+    ) -> LiveTarget {
+        self.forget_lives();
+        let (key, size) = (Arc::as_ptr(live.data()).addr(), live.size());
+        if let Some(known) = self.lives.get(&key).filter(|known| known.size == size) {
+            return known.target.clone();
+        }
+        let view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("rust3d live picture"),
+                size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                texture_binding_view_dimension: None,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        // Only used while drawing, so pictures of the same size can share them.
+        let same = self.lives.values().find(|other| other.size == size);
+        let attachments = match same {
+            Some(other) => other.target.attachments.clone(),
+            None => Attachments::new(device, format, size, samples),
+        };
+        let target = LiveTarget { view, attachments };
+        let bind_group = bind_view(device, &self.picture_layout, &target.view);
+        let source = Arc::downgrade(live.data());
+        self.lives.insert(key, Live { source, size, target: target.clone(), bind_group });
+        target
+    }
+
+    /// Frees the pictures that the program has dropped.
+    pub fn forget_lives(&mut self) {
+        self.lives.retain(|_, live| live.source.strong_count() > 0);
     }
 
     /// Gets everything ready to draw an overlay on an output of some size.
@@ -229,6 +303,7 @@ impl Painter {
         self.image_atlas.next_frame();
         self.image_atlas.retain(|source| source.strong_count() > 0);
         self.pictures.retain(|_, (source, _)| source.strong_count() > 0);
+        self.forget_lives();
         self.frame.instances.clear();
         self.frame.batches.clear();
         self.frame.screen = Rect::new(0.0, 0.0, width as f32, height as f32);
@@ -276,7 +351,11 @@ impl Painter {
         pass.set_vertex_buffer(0, self.instance_buffer.slice(..));
         let mut start = 0;
         for batch in &self.frame.batches {
-            let picture = batch.picture.map_or(&self.no_picture, |key| &self.pictures[&key].1);
+            let picture = match batch.picture {
+                None => &self.no_picture,
+                Some(Separate::Image(key)) => &self.pictures[&key].1,
+                Some(Separate::Live(key)) => &self.lives[&key].bind_group,
+            };
             pass.set_bind_group(1, picture, &[]);
             pass.draw(0..4, start..batch.end);
             start = batch.end;
@@ -386,7 +465,14 @@ impl Painter {
         visible: Rect,
         max_size: u32,
     ) -> Result<(), RenderError> {
-        let texture = &picture.texture;
+        let texture = match &picture.source {
+            PictureSource::Texture(texture) => texture,
+            PictureSource::Live(live) => {
+                self.add_live(item, picture, live, visible);
+                return Ok(());
+            }
+            _ => return Ok(()),
+        };
         let data = texture.data();
         let (width, height) = (data.width(), data.height());
         let key = Arc::as_ptr(data).addr();
@@ -414,7 +500,7 @@ impl Painter {
                 let bind_group = bind_picture(device, queue, &self.picture_layout, pixels);
                 (Arc::downgrade(data), bind_group)
             });
-            (PICTURE, 0, 0, 0, width.max(height).ilog2() + 1, Some(key))
+            (PICTURE, 0, 0, 0, width.max(height).ilog2() + 1, Some(Separate::Image(key)))
         };
         let rect = item.rect;
         let source = [x, y, width, height].map(|v| v as f32);
@@ -441,6 +527,26 @@ impl Painter {
         Ok(())
     }
 
+    /// Adds what was last drawn of a scene, if it ever was.
+    fn add_live(&mut self, item: &Item, picture: &Picture, live: &LivePicture, visible: Rect) {
+        let key = Arc::as_ptr(live.data()).addr();
+        let Some(known) = self.lives.get(&key) else { return };
+        let source = [0.0, 0.0, known.size.0 as f32, known.size.1 as f32];
+        let color = premultiplied(picture.tint, picture.tint.opacity * item.opacity);
+        self.frame.push(item.rect, visible, Some(Separate::Live(key)), |area| {
+            [
+                area,
+                corners(item.rect),
+                usable_radii(picture.radii, item.rect),
+                color,
+                [0.0; 4],
+                source,
+                corners(visible),
+                [PICTURE, 0.0, 0.0, 0.0],
+            ]
+        });
+    }
+
     /// Copies new glyphs and images to graphics memory.
     fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let glyphs = self.glyphs.enlarge(device, queue, self.glyph_atlas.pages(), 1);
@@ -465,6 +571,12 @@ impl Painter {
     #[cfg(test)]
     pub fn instances(&self) -> usize {
         self.frame.instances.len()
+    }
+
+    /// The sizes of all pictures of scenes.
+    #[cfg(test)]
+    pub fn live_sizes(&self) -> Vec<(u32, u32)> {
+        self.lives.values().map(|live| live.size).collect()
     }
 
     /// Glyphs, images in the atlas, and images outside it.
@@ -528,7 +640,7 @@ impl Frame {
         &mut self,
         rect: Rect,
         visible: Rect,
-        picture: Option<usize>,
+        picture: Option<Separate>,
         instance: impl FnOnce([f32; 4]) -> Instance,
     ) {
         let seen = rect.intersection(visible);
@@ -628,12 +740,20 @@ fn bind_picture(
         wgpu::wgt::TextureDataOrder::LayerMajor,
         &pixels.levels(count).concat(),
     );
+    bind_view(device, layout, &texture.create_view(&Default::default()))
+}
+
+fn bind_view(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    view: &wgpu::TextureView,
+) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("rust3d overlay picture"),
         layout,
         entries: &[wgpu::BindGroupEntry {
             binding: 0,
-            resource: wgpu::BindingResource::TextureView(&texture.create_view(&Default::default())),
+            resource: wgpu::BindingResource::TextureView(view),
         }],
     })
 }
@@ -866,12 +986,13 @@ mod tests {
     fn only_separate_pictures_need_another_draw_call() {
         let mut frame = Frame { screen: Rect::new(0.0, 0.0, 9.0, 9.0), ..Default::default() };
         let rect = Rect::new(0.0, 0.0, 1.0, 1.0);
-        for picture in [None, Some(1), None, Some(1), Some(2), None, Some(1)] {
+        let (a, b) = (Separate::Image(1), Separate::Live(1));
+        for picture in [None, Some(a), None, Some(a), Some(b), None, Some(a)] {
             frame.push(rect, frame.screen, picture, |_| Default::default());
         }
         let batch = |end, picture| Batch { end, picture: Some(picture) };
-        assert_eq!(frame.batches, [batch(4, 1), batch(6, 2), batch(7, 1)]);
-        frame.push(Rect::new(20.0, 0.0, 1.0, 1.0), frame.screen, Some(3), |_| Default::default());
+        assert_eq!(frame.batches, [batch(4, a), batch(6, b), batch(7, a)]);
+        frame.push(Rect::new(20.0, 0.0, 1.0, 1.0), frame.screen, Some(b), |_| Default::default());
         assert_eq!(frame.instances.len(), 7);
     }
 }

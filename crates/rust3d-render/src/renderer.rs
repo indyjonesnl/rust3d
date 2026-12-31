@@ -24,6 +24,7 @@ use crate::{
     texture::{MaterialKey, Textures, material_key},
 };
 
+mod live;
 mod overlay;
 mod readback;
 mod window;
@@ -233,9 +234,8 @@ impl RendererBuilder {
         let renderer = Renderer {
             attachments: Attachments::new(
                 &device,
-                &output,
-                self.width,
-                self.height,
+                output.view_format(),
+                (self.width, self.height),
                 quality.samples,
             ),
             adapter: selection.info,
@@ -374,8 +374,8 @@ impl Renderer {
             }
         }
         self.size = (width, height);
-        self.attachments =
-            Attachments::new(&self.device, &self.output, width, height, self.quality.samples);
+        let (format, samples) = (self.output.view_format(), self.quality.samples);
+        self.attachments = Attachments::new(&self.device, format, self.size, samples);
         self.film = None;
         self.occlusion = None;
         self.check()
@@ -470,7 +470,18 @@ impl Renderer {
             frame.occlusion.then(|| (views[0].camera.projection_matrix(), scene.occlusion_radius));
         let background =
             if frame.is_split() { scene.background } else { frame.views[0].background };
-        self.draw(background, &frame, film.then_some(&scene.look), occlusion, &view);
+        let target = Target {
+            view: &view,
+            attachments: self.attachments.clone(),
+            size: self.size,
+            clear: wgpu::Color {
+                r: background.r.into(),
+                g: background.g.into(),
+                b: background.b.into(),
+                a: 1.0,
+            },
+        };
+        self.draw(&frame, film.then_some(&scene.look), occlusion, &target);
         if overlay.is_some() {
             self.draw_overlay(&view, wgpu::LoadOp::Load);
         }
@@ -484,6 +495,9 @@ impl Renderer {
         }
         self.geometries.retain(|_, g| g.source.strong_count() > 0);
         self.textures.clean_up();
+        if let Some(painter) = &mut self.painter {
+            painter.forget_lives();
+        }
         self.check()
     }
 
@@ -510,15 +524,16 @@ impl Renderer {
         }
     }
 
-    /// Draws to `output`, with a look if there is one.
+    /// Draws to a target, with a look if there is one. The look and occlusion need textures of
+    /// the size of the output, so they are only for that.
     fn draw(
         &mut self,
-        background: Color,
         frame: &FrameData<'_>,
         look: Option<&Look>,
         occlusion: Option<(Mat4, f32)>,
-        output: &wgpu::TextureView,
+        target: &Target<'_>,
     ) {
+        let output = target.view;
         let bloom = look.is_some_and(|look| look.bloom > 0.0);
         if look.is_some() && self.film.as_ref().is_none_or(|film| film.light.is_some() != bloom) {
             let (format, samples) = (self.output.view_format(), self.quality.samples);
@@ -583,7 +598,7 @@ impl Renderer {
         // The scene goes to the film first, if there is one.
         let film = self.film.as_ref().zip(look);
         let view = film.map_or(output, |(film, _)| &film.color);
-        let (target, resolve_target) = match &self.attachments.multisampled {
+        let (color, resolve_target) = match &target.attachments.multisampled {
             Some(multisampled) => (multisampled, Some(view)),
             None => (view, None),
         };
@@ -593,12 +608,7 @@ impl Renderer {
                 depth_slice: None,
                 resolve_target,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: background.r.into(),
-                        g: background.g.into(),
-                        b: background.b.into(),
-                        a: 1.0,
-                    }),
+                    load: wgpu::LoadOp::Clear(target.clear),
                     store: match resolve_target {
                         Some(_) => wgpu::StoreOp::Discard,
                         None => wgpu::StoreOp::Store,
@@ -606,7 +616,7 @@ impl Renderer {
                 },
             })
         };
-        let mut attachments = vec![attachment(target, resolve_target)];
+        let mut attachments = vec![attachment(color, resolve_target)];
         if let Some(light) = film.and_then(|(film, _)| film.light.as_ref()) {
             attachments.push(attachment(&light.target, light.resolve_target.as_ref()));
         }
@@ -614,7 +624,7 @@ impl Renderer {
             label: Some("rust3d scene"),
             color_attachments: &attachments,
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &self.attachments.depth,
+                view: &target.attachments.depth,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(1.0),
                     store: wgpu::StoreOp::Discard,
@@ -626,7 +636,7 @@ impl Renderer {
         for (i, view) in frame.views.iter().enumerate() {
             pass.set_bind_group(0, &self.frame_uniforms.bind_group, &[view_offset(i)]);
             if frame.is_split() {
-                let (width, height) = self.size;
+                let (width, height) = target.size;
                 let all = Viewport::new(0, 0, width, height);
                 let Viewport { x, y, width, height } = view.viewport.unwrap_or(all);
                 pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
@@ -869,15 +879,29 @@ fn offscreen_texture(
     })
 }
 
+/// Where a scene is drawn.
+struct Target<'a> {
+    view: &'a wgpu::TextureView,
+    attachments: Attachments,
+    size: (u32, u32),
+    /// Where there are no objects.
+    clear: wgpu::Color,
+}
+
 /// Per-size textures that are not kept after a frame.
-#[derive(Debug)]
-struct Attachments {
+#[derive(Clone, Debug)]
+pub(crate) struct Attachments {
     depth: wgpu::TextureView,
     multisampled: Option<wgpu::TextureView>,
 }
 
 impl Attachments {
-    fn new(device: &wgpu::Device, output: &Output, width: u32, height: u32, samples: u32) -> Self {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        (width, height): (u32, u32),
+        samples: u32,
+    ) -> Self {
         let create = |label, format| {
             device
                 .create_texture(&wgpu::TextureDescriptor {
@@ -895,10 +919,17 @@ impl Attachments {
         };
         Self {
             depth: create("rust3d depth", DEPTH_FORMAT),
-            multisampled: (samples > 1)
-                .then(|| create("rust3d multisampled", output.view_format())),
+            multisampled: (samples > 1).then(|| create("rust3d multisampled", format)),
         }
     }
+}
+
+/// An environment in graphics memory.
+#[derive(Clone, Debug)]
+struct PreparedEnvironment {
+    source: Weak<[Color]>,
+    reflections: wgpu::TextureView,
+    soft_light: SoftLight,
 }
 
 /// What surrounds the objects: the shadow map, and what mirrors show. Always bound,
@@ -916,6 +947,9 @@ struct Surroundings {
     /// The environment in `reflections`. The `Weak` keeps its address from being
     /// reused.
     source: Weak<[Color]>,
+    /// All environments that still exist, because preparing one takes long, and pictures in
+    /// overlays can have others than the scene.
+    prepared: Vec<PreparedEnvironment>,
     /// How much light from all around reaches each pixel, and the depth of what is there.
     occlusion: [wgpu::TextureView; 2],
     bind_group: wgpu::BindGroup,
@@ -940,6 +974,7 @@ impl Surroundings {
             reflections,
             soft_light,
             source,
+            prepared: Vec::new(),
             occlusion,
             bind_group,
         }
@@ -1005,10 +1040,21 @@ impl Surroundings {
         if self.source.ptr_eq(&source) {
             return;
         }
-        let pixels = environment::reflections(environment);
-        let levels = environment::LEVELS as u32;
-        self.reflections = reflection_map(device, queue, environment::face_size(), levels, &pixels);
-        self.soft_light = environment::soft_light(environment);
+        self.prepared.retain(|prepared| prepared.source.strong_count() > 0);
+        let known = self.prepared.iter().find(|prepared| prepared.source.ptr_eq(&source));
+        let prepared = known.cloned().unwrap_or_else(|| {
+            let pixels = environment::reflections(environment);
+            let (size, levels) = (environment::face_size(), environment::LEVELS as u32);
+            let prepared = PreparedEnvironment {
+                source: source.clone(),
+                reflections: reflection_map(device, queue, size, levels, &pixels),
+                soft_light: environment::soft_light(environment),
+            };
+            self.prepared.push(prepared.clone());
+            prepared
+        });
+        self.reflections = prepared.reflections;
+        self.soft_light = prepared.soft_light;
         self.source = source;
         self.rebind(device, layout);
     }

@@ -51,7 +51,7 @@ simulated fingers, and checks that the asteroids, the fair and the park move. Af
   from the texture that the program draws to, because Chrome's own screenshots showed no WebGPU there, not even for a page without rust3d.
 
 **On one Mac** with an M1 Pro, in Firefox without a visible window: a scene with an [overlay](overlay.md), with WebGL 2. `capture_async` gave
-exactly the pixels that a native program draws, and the canvas looks the same. Firefox's own screenshot of the page showed an empty canvas. WebGPU was asked
+exactly the pixels that a native program draws, or up to 1/255 off with live pictures in it, and the canvas looks the same. Firefox's own screenshot of the page showed an empty canvas. WebGPU was asked
 for too, but this Firefox did not offer it.
 
 **On one Android 17 phone**, by its owner: the scenes page works in Chrome and in Firefox 162. Firefox first reported WebGL

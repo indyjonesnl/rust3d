@@ -37,6 +37,7 @@ progress. Public on GitHub; no crates published.
 - **Many objects**: equal meshes are drawn together, and what is out of view is skipped; `examples/asteroids` has 10,000
 - **Skeletons**: glTF characters move, on the GPU; picking, bounds and shadows follow
 - **Overlays**: shapes, images and text over a scene or alone; measured text for tests; see [overlay.md](overlay.md)
+- **Live pictures**: small scenes in the middle of an overlay, on a transparent background, without leaving the GPU
 - **Your own window**: anything with raw-window-handle, also Android's; windows can go and come back; choice of present mode; frames captured to pixels
 - **Looking around**: `OrbitControls`, mouse input, and `rust3d view`, which follows changes to a scene file, its images and its models
 
@@ -57,7 +58,8 @@ Experimental: windows, Android, [browsers](browsers.md), and rendering on VROOOM
 | Shadows of lamps | Five boxes around a lamp: every pixel of the wall against rays, in five of the six directions; no surface shadows itself at three qualities, four heights and three angles; the width of an edge against geometry. `streetlamp` looked at by eye. CI draws `streetlamp` in Chrome. Not the soft ones |
 | Soft shadows | The width and shape of an edge at two distances against geometry; surfaces up to 85 degrees from a wide light do not shadow themselves; `table`, `castle` and `still_life` looked at by eye. The shader translates to WebGL 2's language, but has not run in a browser |
 | Light maps and quality | Hand-computed colours; on an M1 Pro, all nine older scenes are bit for bit the same as before. The shader translates to WebGL 2's language, but has not run in a browser since |
-| Overlays | Edges, corners, borders, shadows, clips, fading, images and text against values worked out by hand or numerically; the three pictures of the `overlay` example looked at by eye, and text in six fonts. Firefox with WebGL 2 gives exactly the pixels that Metal does |
+| Overlays | Edges, corners, borders, shadows, clips, fading, images and text against values worked out by hand or numerically; the pictures of the `overlay` example looked at by eye, and text in six fonts. Firefox with WebGL 2 gives exactly the pixels that Metal does |
+| Live pictures | Transparency, colours, edges over light and dark, order, clips, opacity, new content and new sizes against values worked out by hand; the main scene is bit for bit the same with and without them. `overlay-people` looked at by eye. Firefox with WebGL 2 differs from Metal by at most 1/255; shown after a window was replaced on macOS |
 | Windows that come and go | On macOS: opened, resized, removed, drawn without, and replaced by another; four present modes; captured in between, looked at by eye |
 | Android | Compiles for `aarch64-linux-android`, also with `android-activity`. **Not run on a phone** |
 | Vertex colours | Hand-computed colours, lit and unlit; white ones change nothing with textures, light maps, relief, bloom, joints and shadows. Tints per object, in one draw |
@@ -85,6 +87,7 @@ Experimental: windows, Android, [browsers](browsers.md), and rendering on VROOOM
 ## Known issues
 
 - Overlays have no right-to-left text, coloured emoji or fallback between fonts, and fade groups item by item.
+- Live pictures have no bloom, vignette, grain or occlusion, and flicker when shown much smaller than they are.
 - Overlays are not in JSON scenes, and `inspect` does not see them.
 - The first frame with hundreds of new icons takes long, about 0.2 s for 300 of 256 pixels on an M1 Pro.
 - The approved picture of `village` was drawn on an M1 Pro, the others on a CPU. If CI finds too many differences, approve the picture that CI draws.
