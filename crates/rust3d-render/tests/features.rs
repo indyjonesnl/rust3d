@@ -5,8 +5,8 @@
 
 use std::f32::consts::PI;
 
-use rust3d_core::*;
-use rust3d_render::{Image, Renderer};
+use rust3d_core::{math::Vec3, *};
+use rust3d_render::{Image, RenderError, Renderer};
 
 const SIZE: u32 = 64;
 
@@ -334,5 +334,82 @@ fn depth_write_decides_what_is_hidden_later() {
         let mut scene = Scene::new();
         scene.add(Mesh::new(sides.clone(), glass));
         assert_close(centre(&scene), Color::linear(expected, expected, expected));
+    }
+}
+
+#[test]
+fn clip_planes_cut_in_the_world_and_differ_per_object() {
+    let geometry = Geometry::from(PlaneGeometry::new(1.0, 1.0));
+    let mesh = |planes: &[ClipPlane]| {
+        Mesh::new(geometry.clone(), BasicMaterial::new()).clip_planes(planes)
+    };
+    let mut scene = Scene::new();
+    // At the top left, what is right of x = -0.75 stays, and what is below y = 0.75.
+    let right = ClipPlane::through(Vec3::new(-0.75, 0.0, 0.0), Vec3::X);
+    let below = ClipPlane::through(Vec3::new(0.0, 0.75, 0.0), Vec3::NEG_Y);
+    scene.add(mesh(&[right, below]).at(-0.5, 0.5, 0.0));
+    // At the bottom right, turned, all four sides are cut to 0.5 x 0.5 around (0.5, -0.5).
+    let middle = Vec3::new(0.5, -0.5, 0.0);
+    let sides = [Vec3::X, Vec3::Y, Vec3::NEG_X, Vec3::NEG_Y];
+    let sides = sides.map(|n| ClipPlane::through(middle - n * 0.25, n));
+    scene.add(mesh(&sides).at(0.5, -0.5, 0.0).rotated(0.0, 0.0, 90.0));
+    // At the top right, nothing stays.
+    scene.add(mesh(&[ClipPlane::new(Vec3::X, -5.0)]).at(0.5, 0.5, 0.0));
+    let image = render(&scene);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let world = |i: u32| (i as f32 + 0.5) / 32.0 - 1.0;
+            let (wx, wy) = (world(x), -world(y));
+            let first = (-0.75..0.0).contains(&wx) && (0.0..0.75).contains(&wy);
+            let second = (0.25..0.75).contains(&wx) && (-0.75..-0.25).contains(&wy);
+            let expected = if first || second { [255; 4] } else { [0, 0, 0, 255] };
+            assert_eq!(image.pixel(x, y), Some(expected), "at {x}, {y}");
+        }
+    }
+
+    let many = scene.add(mesh(&[right; 5]).named("many"));
+    let error = Renderer::new(SIZE, SIZE).unwrap().render(&scene, &camera());
+    assert!(matches!(error, Err(RenderError::TooManyClipPlanes { name, .. }) if name == "many"));
+    scene.remove(many);
+}
+
+#[test]
+fn what_is_cut_off_casts_no_shadow() {
+    let solid = Texture::new(1, 1, vec![[255; 4]]).unwrap();
+    let cutout = BasicMaterial::new().color_map(solid).alpha_mode(AlphaMode::Cutoff(0.5));
+    for posed in [false, true] {
+        for material in [BasicMaterial::new(), cutout.clone()] {
+            let mut scene = Scene::new();
+            scene.add(Mesh::new(PlaneGeometry::new(2.0, 2.0), StandardMaterial::new()));
+            let sun = DirectionalLight::new(0xffffff, 2.0).cast_shadow(true);
+            scene.add(sun.at(1.0, 0.0, 1.0).looking_at(0.0, 0.0, 0.0));
+            let unshadowed = centre(&scene);
+            assert!(unshadowed[0] > 50);
+
+            // One in front of the wall, from x = 0.25 to 0.75, so its shadow is from -0.75 to
+            // -0.25. Only its right half stays, and so does that of its shadow.
+            let square = [[-0.25, -0.25], [0.25, -0.25], [0.25, 0.25], [-0.25, 0.25]];
+            let mut shape = BufferGeometry::new(square.map(|[x, y]| [x, y, 0.0]).to_vec())
+                .indices(vec![0, 1, 2, 0, 2, 3]);
+            if posed {
+                shape = shape.influences(vec![[0; 4]; 4], vec![[1.0, 0.0, 0.0, 0.0]; 4]);
+            }
+            let place = Object3D::group().at(0.5, 0.0, 1.0);
+            let joint = scene.add(place.clone());
+            let mut mesh = Mesh::new(shape.build().unwrap(), material)
+                .clip_planes([ClipPlane::through(Vec3::new(0.5, 0.0, 0.0), Vec3::X)]);
+            if posed {
+                mesh.joints = vec![Joint { object: joint, joint_from_mesh: math::Mat4::IDENTITY }];
+            }
+            let mut object = Object3D::from(mesh);
+            if !posed {
+                object.transform = place.transform;
+            }
+            scene.add(object);
+            let image = render(&scene);
+            // At x = -0.625 and -0.375.
+            assert_eq!(image.pixel(12, 32), Some(unshadowed), "posed {posed}");
+            assert_eq!(image.pixel(20, 32), Some([0, 0, 0, 255]), "posed {posed}");
+        }
     }
 }

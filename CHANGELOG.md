@@ -77,3 +77,5 @@ Then: hemisphere lights, soft light from the sky and the ground: `HemisphereLigh
 Then: fog. `Scene::fog` (`fog` in JSON), and `fog(false)` for materials that stay clear. `Scene`, both materials, `SceneFile` and `SceneReport` have a new field.
 
 Then: `AlphaMode::Add` (`"add"` in JSON) for glows, and `depth_write` for materials. `AlphaMode` has a new variant, and both materials have a new field.
+
+Then: clip planes. `Mesh::clip_planes` and `ClipPlane` (`clip_planes` in JSON) cut off parts of a mesh, and of its shadow. `Mesh` has a new field.

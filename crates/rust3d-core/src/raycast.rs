@@ -141,6 +141,9 @@ fn hit_triangles(
         let corners = corners.map(|i| i as usize);
         let points = corners.map(&position);
         let Some((distance, v, w)) = ray.triangle(points) else { continue };
+        if mesh.clip_planes.iter().any(|plane| plane.distance(ray.at(distance)) < 0.0) {
+            continue;
+        }
         let normal = (points[1] - points[0]).cross(points[2] - points[0]) * outwards;
         let front = normal.dot(ray.direction) < 0.0;
         if !(front || both_sides) || nearest.is_some_and(|hit| hit.distance <= distance) {
@@ -238,6 +241,18 @@ mod tests {
         scene[high].visible = false;
         assert_eq!(order(&scene, &down(0.0, 0.0)), [low]);
         assert_eq!(order(&scene, &Ray { length: 9.0, ..down(0.0, 0.0) }), []);
+    }
+
+    #[test]
+    fn rays_pass_through_what_is_cut_off() {
+        let mut scene = Scene::new();
+        let cube = Mesh::new(BoxGeometry::new(2.0, 2.0, 2.0), BasicMaterial::new());
+        // Only what is right of x = 0.5 in the world stays, although the cube is moved.
+        let plane = ClipPlane::through(Vec3::new(0.5, 0.0, 0.0), Vec3::X);
+        assert_eq!(plane, ClipPlane::new(Vec3::X, -0.5));
+        scene.add(cube.clip_planes([plane]).at(0.25, 0.0, 0.0));
+        assert_eq!(scene.raycast(&down(0.4, 0.0)).len(), 0);
+        assert_eq!(scene.raycast(&down(0.6, 0.0)).len(), 1);
     }
 
     #[test]

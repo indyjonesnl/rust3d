@@ -29,6 +29,8 @@ override SEEN = false;
 // light map.
 override POSED = false;
 override LIGHT_MAP = false;
+// For `vertex_extra` and `fragment_extra`: whether planes cut off parts of the mesh.
+override CLIPPED = false;
 
 struct Light {
     // xyz: towards the light (w = 0) or its position (w = 1).
@@ -89,7 +91,8 @@ struct Object {
     light_map: vec4f,
     // how often the height map repeats, how deep it is, and 1 if there is a normal map too
     height: vec4f,
-    // rgb: the colour of marked parts.
+    // rgb: the colour of marked parts, and where its clip planes start in `joint_matrices`,
+    // counted in matrices.
     tint: vec4f,
 }
 
@@ -209,6 +212,19 @@ struct ExtraVaryings {
     @location(4) light_uv: vec2f,
     // What the colour of the surface is multiplied with.
     @location(5) tint: vec3f,
+    // To each clip plane. Below 0, nothing is drawn.
+    @location(6) distances: vec4f,
+}
+
+fn clip_distances(index: u32, world: vec3f) -> vec4f {
+    let first = u32(objects[index].tint.w) * 3u;
+    let width = textureDimensions(joint_matrices).x;
+    var distances = vec4f(0.0);
+    for (var i = 0u; i < 4u; i++) {
+        let at = vec2u((first + i) % width, (first + i) / width);
+        distances[i] = dot(textureLoad(joint_matrices, at, 0), vec4f(world, 1.0));
+    }
+    return distances;
 }
 
 @vertex
@@ -229,8 +245,12 @@ fn vertex_extra(
     } else {
         v = place(index, position, normal, uv);
     }
+    var distances = vec4f(1.0);
+    if CLIPPED {
+        distances = clip_distances(index, v.world);
+    }
     let tint = color.rgb * mix(vec3f(1.0), objects[index].tint.rgb, color.a);
-    return ExtraVaryings(v.clip, v.world, v.normal, v.uv, v.instance, light_uv, tint);
+    return ExtraVaryings(v.clip, v.world, v.normal, v.uv, v.instance, light_uv, tint, distances);
 }
 
 // The average of the matrices of a vertex's joints.
@@ -343,6 +363,47 @@ fn vertex_shadow_cutout_posed(
 fn fragment_shadow_cutout(in: CutoutVaryings) {
     instance = in.instance;
     if surface_color(Place(in.uv, vec2f(0.0), vec2f(0.0))).a < objects[instance].detail.y {
+        discard;
+    }
+}
+
+struct ClippedVaryings {
+    @builtin(position) clip: vec4f,
+    @location(0) uv: vec2f,
+    @location(1) @interpolate(flat, either) instance: u32,
+    @location(2) distances: vec4f,
+}
+
+@vertex
+fn vertex_shadow_clipped(
+    @builtin(instance_index) index: u32,
+    @location(0) position: vec3f,
+    @location(2) uv: vec2f,
+    @location(3) joints: vec4u,
+    @location(4) weights: vec4f,
+) -> ClippedVaryings {
+    instance = index;
+    var world = vec4f(position, 1.0);
+    if POSED {
+        world = posed(joints, weights) * world;
+    } else {
+        world = objects[index].world_from_local * world;
+    }
+    return ClippedVaryings(depth_clip(world), uv, index, clip_distances(index, world.xyz));
+}
+
+@fragment
+fn fragment_shadow_clipped(in: ClippedVaryings) {
+    if any(in.distances < vec4f(0.0)) {
+        discard;
+    }
+}
+
+@fragment
+fn fragment_shadow_clipped_cutout(in: ClippedVaryings) {
+    instance = in.instance;
+    let alpha = surface_color(Place(in.uv, vec2f(0.0), vec2f(0.0))).a;
+    if any(in.distances < vec4f(0.0)) || alpha < objects[instance].detail.y {
         discard;
     }
 }
@@ -839,7 +900,12 @@ fn shade_extra(in: ExtraVaryings, front: bool) -> Shaded {
         baked = textureSample(light_map, light_sampler, uv).rgb * object.light_map.z;
     }
     let rest = Varyings(in.clip, in.world, in.normal, in.uv, in.instance);
-    return shade(rest, front, LIGHT_MAP, baked, in.tint);
+    let shaded = shade(rest, front, LIGHT_MAP, baked, in.tint);
+    // Last, because textures need the neighbours of a pixel to be drawn.
+    if CLIPPED && any(in.distances < vec4f(0.0)) {
+        discard;
+    }
+    return shaded;
 }
 
 @fragment

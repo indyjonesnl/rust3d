@@ -167,6 +167,9 @@ pub struct MeshReport {
     /// The colour of its marked parts, if there are any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tint: Option<Color>,
+    /// Number of planes that cut off parts of it. The bounds are those without them.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub clip_planes: usize,
     /// Number of joints in its skeleton, if it has one.
     #[serde(skip_serializing_if = "is_zero")]
     pub joints: usize,
@@ -355,6 +358,9 @@ impl SceneReport {
                                 "mesh is entirely outside the camera's view".to_owned(),
                             );
                         }
+                        if mesh.clip_planes.iter().any(|plane| plane.hides(&bounds)) {
+                            warn("cut-off", "clip planes cut off the whole mesh".to_owned());
+                        }
                         if let Some(fog) = scene.fog
                             && mesh.material.has_fog()
                             && bounds.corners().iter().all(|c| depth_of(view, *c) >= fog.far)
@@ -390,6 +396,7 @@ impl SceneReport {
                         triangles: mesh.geometry.triangle_count(),
                         vertex_colors: !mesh.geometry.colors().is_empty(),
                         tint: (!mesh.geometry.tint_mask().is_empty()).then_some(mesh.tint),
+                        clip_planes: mesh.clip_planes.len(),
                         joints: mesh.joints.len(),
                         material: match mesh.material {
                             Material::Basic(_) => "basic",
@@ -586,6 +593,16 @@ mod tests {
         let id = scene.roots()[0];
         scene[id].mesh_mut().unwrap().material = BasicMaterial::new().fog(false).into();
         assert!(codes(&scene).is_empty());
+    }
+
+    #[test]
+    fn a_mesh_that_is_cut_off_is_reported() {
+        let mut scene = Scene::new();
+        let plane = |constant| ClipPlane::new(Vec3::X, constant);
+        let id = scene.add(cube(BasicMaterial::new()).clip_planes([plane(0.4)]));
+        assert!(codes(&scene).is_empty());
+        scene[id].mesh_mut().unwrap().clip_planes = vec![plane(-0.6)];
+        assert_eq!(codes(&scene), ["cut-off"]);
     }
 
     #[test]

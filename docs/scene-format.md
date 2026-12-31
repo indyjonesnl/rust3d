@@ -91,7 +91,7 @@ An object with `mesh` is a mesh, with `light` a light, with `model` a glTF model
 | `scale` | `[1, 1, 1]` | |
 | `look_at` | none | Aims local -Z at a point in the parent's space; replaces `rotation` |
 | `visible` | `true` | Also hides children |
-| `mesh` | none | `geometry` (**required**), `material`, `cast_shadow` (`true`): whether it blocks light that casts shadows, and `tint` (`"#ffffff"`): a colour for the parts that a `tint_mask` marks |
+| `mesh` | none | `geometry` (**required**), `material`, `cast_shadow` (`true`): whether it blocks light that casts shadows, and `tint` (`"#ffffff"`): a colour for the parts that a `tint_mask` marks. `clip_planes` cuts parts off; see [below](#clip-planes) |
 | `light` | none | |
 | `model` | none | Path of a `.glb` or `.gltf` file; see [Models](#models). Not together with `mesh` or `light` |
 | `play` | the first | Name of the model's animation to play; see [Models](#models) |
@@ -134,6 +134,12 @@ All fields are **required** except `segments` and those marked optional. Shapes 
 | `cone` | `radius`, `height`, `segments` (32) |
 | `torus` | `radius`, `tube`, `segments`: [around tube, around ring] (`[16, 48]`) |
 | `buffer` | `positions`: [[x, y, z], ...]; optional `indices`, `normals`, `uvs`, `light_uvs`, `colors`: a colour for each vertex, multiplied with that of the material, and `tint_mask`: how much of the `tint` of the `mesh` each vertex takes, from 0 to 1 |
+
+### Clip planes
+
+`"clip_planes": [{ "normal": [0, -1, 0], "constant": 1.5 }]` in a `mesh` leaves only what is below a height of 1.5: where
+`normal` · point + `constant` is 0 or more. Up to four planes, all in the coordinates of the world, whatever the object's own place. What is cut off casts no
+shadow. The cut is open, so the inside shows if the material is `double_sided`.
 
 ### Material
 
@@ -297,6 +303,7 @@ If anything moves, `animations` lists each animation's `name`, `duration`, `star
 | --- | --- |
 | `nothing-visible` | There are no visible meshes |
 | `out-of-view` | A mesh is entirely outside the picture |
+| `cut-off` | The clip planes of a mesh leave nothing of it |
 | `in-fog` | A mesh is so far away that fog hides all of it |
 | `no-light` | `standard` materials without any light or environment are black |
 | `no-tint-mask` | A mesh has a `tint`, but its geometry marks no parts for it |

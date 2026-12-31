@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AlphaMode, AmbientLight, Animation, BasicMaterial, BoxGeometry, BufferGeometry, Camera,
-    Channel, Color, ConeGeometry, Curve, CurveError, CylinderGeometry, DirectionalLight,
+    Channel, ClipPlane, Color, ConeGeometry, Curve, CurveError, CylinderGeometry, DirectionalLight,
     Environment, Filter, Fog, Geometry, HemisphereLight, Light, Look, MapSlot, Material, Mesh,
     Object3D, ObjectId, ObjectKind, OrthographicCamera, PerspectiveCamera, PlaneGeometry,
     PointLight, Scene, SphereGeometry, StandardMaterial, Texture, ToneMapping, TorusGeometry,
@@ -272,6 +272,20 @@ pub struct MeshSpec {
     /// The colour of its marked parts. See [`Mesh::tint`].
     #[serde(default = "defaults::white", skip_serializing_if = "is_white")]
     pub tint: Color,
+    /// What cuts off parts of it. See [`Mesh::clip_planes`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clip_planes: Vec<ClipPlaneSpec>,
+}
+
+/// See [`ClipPlane`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClipPlaneSpec {
+    /// Points to the side that stays.
+    pub normal: [f32; 3],
+    /// Distance from the plane to the origin, if `normal` has length 1.
+    #[serde(default)]
+    pub constant: f32,
 }
 
 fn is_white(color: &Color) -> bool {
@@ -721,6 +735,22 @@ impl Checker<'_> {
         if let Some(mesh) = &object.mesh {
             self.geometry(&format!("{path}.mesh.geometry"), &mesh.geometry);
             self.material(&format!("{path}.mesh.material"), &mesh.material);
+            let planes = &mesh.clip_planes;
+            let expected = format!("at most {} planes", ClipPlane::MAX);
+            let few = planes.len() <= ClipPlane::MAX;
+            self.require(few, path, "mesh.clip_planes", &expected, planes.len());
+            for (i, plane) in planes.iter().enumerate() {
+                let path = format!("{path}.mesh.clip_planes[{i}]");
+                self.finite(&path, "normal", plane.normal);
+                self.require(plane.normal != [0.0; 3], &path, "normal", "not 0", plane.normal);
+                self.require(
+                    plane.constant.is_finite(),
+                    &path,
+                    "constant",
+                    "finite",
+                    plane.constant,
+                );
+            }
         }
         if let Some(light) = &object.light {
             self.require(
@@ -1093,8 +1123,13 @@ impl ObjectSpec {
                         geometry
                     }
                 };
+                let planes = mesh.clip_planes.iter();
+                let planes: Vec<_> =
+                    planes.map(|p| ClipPlane::new(p.normal.into(), p.constant)).collect();
                 let built = Mesh::new(geometry, mesh.material.build(files));
-                ObjectKind::Mesh(built.cast_shadow(mesh.cast_shadow).tint(mesh.tint))
+                ObjectKind::Mesh(
+                    built.cast_shadow(mesh.cast_shadow).tint(mesh.tint).clip_planes(planes),
+                )
             }
             (None, Some(light)) => ObjectKind::Light(light.build()),
             (None, None) => ObjectKind::Group,
@@ -1613,6 +1648,23 @@ mod tests {
         assert_eq!(material(0).alpha_mode(), AlphaMode::Add);
         assert_eq!([material(0), material(1)].map(Material::is_transparent), [true, true]);
         assert_eq!([material(0), material(1)].map(Material::writes_depth), [false, true]);
+    }
+
+    #[test]
+    fn clip_planes_are_read() {
+        let planes = |planes: &str| {
+            with_objects(&format!(
+                r#"[{{"mesh": {{"geometry": {{"type": "box", "size": [1, 1, 1]}}, "clip_planes": {planes}}}}}]"#
+            ))
+        };
+        let (scene, _) = planes(r#"[{"normal": [0, 1, 0], "constant": 2}]"#).build().unwrap();
+        let mesh = scene[scene.roots()[0]].mesh().unwrap();
+        assert_eq!(mesh.clip_planes, [ClipPlane::new(Vec3::Y, 2.0)]);
+        let plane = r#"{"normal": [1, 0, 0]}"#;
+        let many = planes(&format!("[{}]", [plane; 5].join(",")));
+        assert_eq!(many.problems()[0].path, "objects[0].mesh.clip_planes");
+        let flat = planes(r#"[{"normal": [0, 0, 0]}]"#).problems();
+        assert_eq!(flat[0].path, "objects[0].mesh.clip_planes[0].normal");
     }
 
     #[test]

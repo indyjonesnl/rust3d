@@ -66,6 +66,16 @@ pub enum RenderError {
         /// Most supported.
         max: usize,
     },
+    /// A mesh has more clip planes than supported.
+    #[error("object {name:?} has {count} clip planes, but at most {max} are supported")]
+    TooManyClipPlanes {
+        /// The object's name.
+        name: String,
+        /// Planes it has.
+        count: usize,
+        /// The limit.
+        max: usize,
+    },
     /// More shadow-casting directional lights than supported.
     #[error(
         "{count} directional lights cast shadows, but only one can: turn off `cast_shadow` on the others"

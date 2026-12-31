@@ -10,6 +10,7 @@
 
 mod animation;
 mod camera;
+mod clip;
 mod color;
 mod environment;
 mod fog;
@@ -29,6 +30,7 @@ mod transform;
 
 pub use animation::{Animation, Channel, Curve, CurveError, CurveValue, Track};
 pub use camera::{Camera, OrthographicCamera, PerspectiveCamera};
+pub use clip::ClipPlane;
 pub use color::{Color, ParseColorError};
 pub use environment::{Environment, ToneMapping};
 pub use fog::Fog;

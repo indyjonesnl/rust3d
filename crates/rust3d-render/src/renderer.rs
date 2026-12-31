@@ -4,8 +4,8 @@ use std::{
 };
 
 use rust3d_core::{
-    Aabb, AlphaMode, Camera, Color, Environment, Fog, Geometry, Influences, Light, Look, MapSlot,
-    Material, Mesh, ObjectKind, Scene, ToneMapping,
+    Aabb, AlphaMode, Camera, ClipPlane, Color, Environment, Fog, Geometry, Influences, Light, Look,
+    MapSlot, Material, Mesh, ObjectKind, Scene, ToneMapping,
     math::{Mat4, Vec3, Vec4},
 };
 use wgpu::util::DeviceExt;
@@ -1295,6 +1295,8 @@ struct PipelineKey {
     posed: bool,
     /// See `has_colors`.
     colors: bool,
+    /// Planes cut off parts of it.
+    clipped: bool,
     /// Also draws light, for bloom.
     bloom: bool,
     /// Light from all around is dimmed by [`Occlusion`].
@@ -1312,6 +1314,8 @@ struct PipelineKey {
 struct ShadowKey {
     /// The material has holes.
     cutout: bool,
+    /// Planes cut off parts of it.
+    clipped: bool,
     posed: bool,
     /// Draws what the camera sees instead of a shadow, and which sides of triangles it sees:
     /// whether both, and whether they are mirrored.
@@ -1321,7 +1325,7 @@ struct ShadowKey {
 impl PipelineKey {
     /// Whether it needs what `vertex_extra` in the shader does.
     fn is_extra(self) -> bool {
-        self.colors
+        self.colors || self.clipped
     }
 
     /// Whether it belongs in the depth of what the camera sees.
@@ -1375,11 +1379,17 @@ fn extra_vertex_buffers(key: PipelineKey) -> Vec<Option<wgpu::VertexBufferLayout
     let others =
         [(key.posed, INFLUENCE_LAYOUT), (key.light_map, LIGHT_LAYOUT), (key.colors, COLOR_LAYOUT)];
     let mut buffers = vec![Some(VERTEX_LAYOUT)];
-    buffers.extend(others.into_iter().map(|(has, layout)| {
-        let step_mode = wgpu::VertexStepMode::Instance;
-        Some(if has { layout } else { wgpu::VertexBufferLayout { step_mode, ..layout } })
-    }));
+    buffers.extend(others.into_iter().map(|(has, layout)| Some(or_stand_in(has, layout))));
     buffers
+}
+
+/// The layout for what a mesh has, or of what stands in for it.
+fn or_stand_in(
+    has: bool,
+    layout: wgpu::VertexBufferLayout<'static>,
+) -> wgpu::VertexBufferLayout<'static> {
+    let step_mode = wgpu::VertexStepMode::Instance;
+    if has { layout } else { wgpu::VertexBufferLayout { step_mode, ..layout } }
 }
 
 #[derive(Debug)]
@@ -1556,7 +1566,10 @@ impl Pipelines {
                         (true, true) => "vertex_posed_light_map",
                     }),
                     compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &[("POSED", f64::from(u8::from(key.posed)))],
+                        constants: &[
+                            ("POSED", f64::from(u8::from(key.posed))),
+                            ("CLIPPED", f64::from(u8::from(key.clipped))),
+                        ],
                         ..Default::default()
                     },
                     buffers: &match key.is_extra() {
@@ -1604,6 +1617,7 @@ impl Pipelines {
                             ("HEMISPHERE", f64::from(u8::from(key.hemisphere))),
                             ("FOG", f64::from(u8::from(key.fog))),
                             ("ADDITIVE", f64::from(u8::from(key.additive))),
+                            ("CLIPPED", f64::from(u8::from(key.clipped))),
                             ("LIGHT_MAP", f64::from(u8::from(key.light_map))),
                         ],
                         ..Default::default()
@@ -1664,16 +1678,23 @@ fn shadow_pipeline(
         vertex: wgpu::VertexState {
             module: shader,
             entry_point: Some(match (key.cutout, key.posed) {
+                _ if key.clipped => "vertex_shadow_clipped",
                 (false, false) => "vertex_shadow",
                 (false, true) => "vertex_shadow_posed",
                 (true, false) => "vertex_shadow_cutout",
                 (true, true) => "vertex_shadow_cutout_posed",
             }),
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &[("SEEN", f64::from(u8::from(key.seen.is_some())))],
+                constants: &[
+                    ("SEEN", f64::from(u8::from(key.seen.is_some()))),
+                    ("POSED", f64::from(u8::from(key.posed))),
+                ],
                 ..Default::default()
             },
-            buffers: &vertex_buffers(key.posed, false),
+            buffers: &match key.clipped {
+                true => vec![Some(VERTEX_LAYOUT), Some(or_stand_in(key.posed, INFLUENCE_LAYOUT))],
+                false => vertex_buffers(key.posed, false),
+            },
         },
         // Both sides block light, so that planes and open shapes work.
         primitive: key.seen.map_or_else(Default::default, |(both, mirrored)| faces(both, mirrored)),
@@ -1690,9 +1711,13 @@ fn shadow_pipeline(
             },
         }),
         multisample: Default::default(),
-        fragment: key.cutout.then(|| wgpu::FragmentState {
+        fragment: (key.cutout || key.clipped).then(|| wgpu::FragmentState {
             module: shader,
-            entry_point: Some("fragment_shadow_cutout"),
+            entry_point: Some(match (key.cutout, key.clipped) {
+                (true, true) => "fragment_shadow_clipped_cutout",
+                (false, true) => "fragment_shadow_clipped",
+                (_, false) => "fragment_shadow_cutout",
+            }),
             compilation_options: Default::default(),
             targets: &[],
         }),
@@ -1710,6 +1735,8 @@ struct Item<'a> {
     mesh: &'a Mesh,
     world: Mat4,
     first_joint: usize,
+    /// Where its clip planes are, as if they were joints.
+    first_plane: usize,
     pipeline: PipelineKey,
     textures: MaterialKey,
     /// Number of its `Group`, in order of appearance.
@@ -1742,7 +1769,8 @@ struct Draw<'a> {
 impl Draw<'_> {
     fn shadow_pipeline(&self) -> ShadowKey {
         let cutout = matches!(self.mesh.material.alpha_mode(), AlphaMode::Cutoff(_));
-        ShadowKey { cutout, posed: self.pipeline.posed, seen: None }
+        let PipelineKey { clipped, posed, .. } = self.pipeline;
+        ShadowKey { cutout, clipped, posed, seen: None }
     }
 
     /// To draw its depth as the camera sees it.
@@ -1868,6 +1896,28 @@ impl<'a> FrameData<'a> {
                             visit.world.determinant() < 0.0,
                         ),
                     };
+                    let planes = &mesh.clip_planes;
+                    if planes.len() > ClipPlane::MAX {
+                        let (name, count) = (visit.object.name.clone(), planes.len());
+                        return Err(RenderError::TooManyClipPlanes {
+                            name,
+                            count,
+                            max: ClipPlane::MAX,
+                        });
+                    }
+                    if planes.iter().any(|plane| plane.hides(&bounds)) {
+                        continue;
+                    }
+                    let first_plane = joints.len() / JOINT_FLOATS;
+                    if !planes.is_empty() {
+                        // Those that are missing cut off nothing.
+                        let nothing = ClipPlane::new(Vec3::ZERO, 1.0);
+                        for i in 0..ClipPlane::MAX {
+                            let plane = planes.get(i).unwrap_or(&nothing);
+                            joints.extend(plane.normal.extend(plane.constant).to_array());
+                        }
+                        joints.resize(joints.len().next_multiple_of(JOINT_FLOATS), 0.0);
+                    }
                     let centre = (bounds.min + bounds.max) * 0.5;
                     let pipeline = PipelineKey {
                         lines: mesh.material.is_wireframe(),
@@ -1884,6 +1934,7 @@ impl<'a> FrameData<'a> {
                         relief: mesh.material.map(MapSlot::Height).is_some(),
                         posed: pose.is_some(),
                         colors: has_colors(&mesh.geometry),
+                        clipped: !planes.is_empty(),
                         bloom,
                         occlusion: false,
                         lamp_shadows: false,
@@ -1903,6 +1954,7 @@ impl<'a> FrameData<'a> {
                         mesh,
                         world: visit.world,
                         first_joint,
+                        first_plane,
                         pipeline,
                         textures,
                         group: *groups.entry(group).or_insert(next),
@@ -1977,7 +2029,13 @@ impl<'a> FrameData<'a> {
                 visible: items.iter().filter(|item| item.visible).count() as u32,
             });
             for item in items {
-                push_object(&mut objects, item.world, item.mesh, item.first_joint);
+                push_object(
+                    &mut objects,
+                    item.world,
+                    item.mesh,
+                    item.first_joint,
+                    item.first_plane,
+                );
             }
         }
 
@@ -2070,7 +2128,13 @@ fn may_be_in_view(clip_from_world: Mat4, bounds: &Aabb) -> bool {
 }
 
 /// Appends an `Object` for the shader, padded to the stride.
-fn push_object(objects: &mut Vec<f32>, world: Mat4, mesh: &Mesh, first_joint: usize) {
+fn push_object(
+    objects: &mut Vec<f32>,
+    world: Mat4,
+    mesh: &Mesh,
+    first_joint: usize,
+    first_plane: usize,
+) {
     let material = &mesh.material;
     let end = objects.len() + OBJECT_STRIDE;
     let (roughness, metalness, emissive, unlit) = match material {
@@ -2113,7 +2177,7 @@ fn push_object(objects: &mut Vec<f32>, world: Mat4, mesh: &Mesh, first_joint: us
         objects.extend([m.relief.max(1e-6), f32::from(u8::from(m.normal_map.is_some()))]);
     }
     objects.resize(end - 4, 0.0);
-    objects.extend([mesh.tint.r, mesh.tint.g, mesh.tint.b, 0.0]);
+    objects.extend([mesh.tint.r, mesh.tint.g, mesh.tint.b, first_plane as f32]);
 }
 
 /// Columns of a matrix that keeps normals perpendicular to surfaces, up to

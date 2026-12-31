@@ -16,6 +16,7 @@ progress. Public on GitHub; no crates published.
 - **Lights**: ambient, hemisphere, directional, point; at most 16 directional and point lights together
 - **Shadows**: from one directional light, fitted to the scene, and up to four point lights; with `Quality::HIGH` softer with distance, as wide as the light
 - **Glows**: materials that add their colour to what is behind them, and a choice of what hides what
+- **Clip planes**: up to four per mesh, in the world, that cut off parts of it and of its shadow
 - **Fog**: by distance along the view, as in three.js; materials can opt out
 - **Environments**: reflections and soft light from a studio, a sky, or a function; prepared on the CPU, so all drivers
   show the same
@@ -56,6 +57,7 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 | Hemisphere light | Hand-computed colours at five angles, turned, and several together |
 | Fog | Hand-computed colours at four distances seen at an angle, lit with tone mapping and unlit |
 | Additive materials | Hand-computed sums in any order, with bloom, behind opaque things and in fog; what depth hides, opaque and transparent |
+| Clip planes | Every pixel of three cut squares; shadows of cut meshes, also with a skeleton and with holes; picking |
 | WebGL 2 | `tests/webgl.rs` translates every shader to its language, with all options off and on. Not run in a browser since |
 | Pictures looked at by eye | All scenes in `examples/scenes`; `lighting`, `procedural_geometry`, `headless`, `still_life` |
 | glTF | 35 of Khronos' sample models, looked at by eye; all of their test cards pass for what is supported. They are not in this repository. 60,000 randomly damaged ones, some animated or with a skeleton, caused no panic |

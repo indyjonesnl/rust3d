@@ -6,8 +6,8 @@ use std::{
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
 use crate::{
-    Aabb, Animation, Color, Environment, Fog, Geometry, Light, Look, Material, ToneMapping,
-    Transform,
+    Aabb, Animation, ClipPlane, Color, Environment, Fog, Geometry, Light, Look, Material,
+    ToneMapping, Transform,
 };
 
 /// A shape with a surface.
@@ -25,6 +25,8 @@ pub struct Mesh {
     pub cast_shadow: bool,
     /// The colour of its marked parts. See [`Self::tint`].
     pub tint: Color,
+    /// What cuts off parts of it. See [`Self::clip_planes`].
+    pub clip_planes: Vec<ClipPlane>,
 }
 
 /// Part of a skeleton: an object that vertices of a [`Mesh`] follow.
@@ -46,6 +48,7 @@ impl Mesh {
             joints: Vec::new(),
             cast_shadow: true,
             tint: Color::WHITE,
+            clip_planes: Vec::new(),
         }
     }
 
@@ -67,6 +70,17 @@ impl Mesh {
     #[must_use]
     pub fn tint(mut self, tint: impl Into<Color>) -> Self {
         self.tint = tint.into();
+        self
+    }
+
+    /// Cuts off what is behind any of up to four planes, given in the world: they stay where
+    /// they are when the mesh moves. What is cut off casts no shadow either, unlike in
+    /// three.js. The cut is open, so make the material double-sided if the inside shows.
+    ///
+    /// Meshes that differ only in their planes are still drawn together.
+    #[must_use]
+    pub fn clip_planes(mut self, planes: impl Into<Vec<ClipPlane>>) -> Self {
+        self.clip_planes = planes.into();
         self
     }
 }
