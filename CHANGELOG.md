@@ -73,3 +73,5 @@ Then: tints. `Mesh::tint` colours the parts of a mesh that `BufferGeometry::tint
 `tint_mask` in JSON). `Mesh` has a new field.
 
 Then: hemisphere lights, soft light from the sky and the ground: `HemisphereLight`, `hemisphere` in JSON.
+
+Then: fog. `Scene::fog` (`fog` in JSON), and `fog(false)` for materials that stay clear. `Scene`, both materials, `SceneFile` and `SceneReport` have a new field.

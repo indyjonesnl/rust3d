@@ -13,9 +13,10 @@ use serde::{Deserialize, Serialize};
 use crate::{
     AlphaMode, AmbientLight, Animation, BasicMaterial, BoxGeometry, BufferGeometry, Camera,
     Channel, Color, ConeGeometry, Curve, CurveError, CylinderGeometry, DirectionalLight,
-    Environment, Filter, Geometry, HemisphereLight, Light, Look, MapSlot, Material, Mesh, Object3D,
-    ObjectId, ObjectKind, OrthographicCamera, PerspectiveCamera, PlaneGeometry, PointLight, Scene,
-    SphereGeometry, StandardMaterial, Texture, ToneMapping, TorusGeometry, Transform, Wrap,
+    Environment, Filter, Fog, Geometry, HemisphereLight, Light, Look, MapSlot, Material, Mesh,
+    Object3D, ObjectId, ObjectKind, OrthographicCamera, PerspectiveCamera, PlaneGeometry,
+    PointLight, Scene, SphereGeometry, StandardMaterial, Texture, ToneMapping, TorusGeometry,
+    Transform, Wrap,
 };
 
 /// The only format version there is so far.
@@ -37,6 +38,9 @@ pub struct SceneFile {
     /// Light from all around.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<EnvironmentSpec>,
+    /// What hides distant objects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fog: Option<Fog>,
     /// How brightness beyond white is shown.
     #[serde(default)]
     pub tone_mapping: ToneMapping,
@@ -349,6 +353,8 @@ pub enum MaterialSpec {
         wireframe: bool,
         #[serde(default)]
         double_sided: bool,
+        #[serde(default = "defaults::yes")]
+        fog: bool,
     },
     /// See [`StandardMaterial`].
     Standard {
@@ -393,6 +399,8 @@ pub enum MaterialSpec {
         wireframe: bool,
         #[serde(default)]
         double_sided: bool,
+        #[serde(default = "defaults::yes")]
+        fog: bool,
     },
 }
 
@@ -537,6 +545,7 @@ impl Default for MaterialSpec {
             alpha_mode: AlphaMode::Blend,
             wireframe: false,
             double_sided: false,
+            fog: true,
         }
     }
 }
@@ -943,6 +952,10 @@ impl SceneFile {
         checker.not_negative("look", "bloom", bloom);
         checker.unit("look", "vignette", vignette);
         checker.unit("look", "grain", grain);
+        if let Some(Fog { near, far, .. }) = self.fog {
+            checker.require(near.is_finite(), "fog", "near", "finite", near);
+            checker.require(far.is_finite() && far > near, "fog", "far", "greater than near", far);
+        }
         checker.not_negative("scene", "occlusion_radius", self.occlusion_radius);
         checker.camera(&self.camera);
         for (i, object) in self.objects.iter().enumerate() {
@@ -1003,6 +1016,7 @@ impl SceneFile {
         let mut scene = Scene::new();
         scene.background = self.background;
         scene.environment = self.environment.as_ref().map(EnvironmentSpec::build);
+        scene.fog = self.fog;
         scene.tone_mapping = self.tone_mapping;
         scene.look = self.look;
         scene.occlusion_radius = self.occlusion_radius;
@@ -1159,7 +1173,7 @@ impl MaterialSpec {
     fn build(&self, files: &Files) -> Material {
         let map = |slot| self.map(slot).map(|map| map.build(files));
         match *self {
-            Self::Basic { color, opacity, alpha_mode, wireframe, double_sided, .. } => {
+            Self::Basic { color, opacity, alpha_mode, wireframe, double_sided, fog, .. } => {
                 BasicMaterial {
                     color,
                     color_map: map(MapSlot::Color),
@@ -1167,6 +1181,7 @@ impl MaterialSpec {
                     alpha_mode,
                     wireframe,
                     double_sided,
+                    fog,
                 }
                 .into()
             }
@@ -1183,6 +1198,7 @@ impl MaterialSpec {
                 alpha_mode,
                 wireframe,
                 double_sided,
+                fog,
                 ..
             } => {
                 let metallic_roughness_map = map(MapSlot::MetallicRoughness);
@@ -1213,6 +1229,7 @@ impl MaterialSpec {
                     alpha_mode,
                     wireframe,
                     double_sided,
+                    fog,
                 }
                 .into()
             }
@@ -1566,6 +1583,27 @@ mod tests {
         let file = SceneFile::parse(&radius("2")).unwrap();
         assert_eq!(file.build().unwrap().0.occlusion_radius, 2.0);
         assert_eq!(SceneFile::parse(&radius("-1")).unwrap().problems().len(), 1);
+    }
+
+    #[test]
+    fn fog_is_read() {
+        let fog = |fog: &str| {
+            let json = MINIMAL.replacen('{', &format!(r##"{{"fog": {fog}, "##), 1);
+            SceneFile::parse(&json).unwrap()
+        };
+        let (scene, _) = fog(r##"{"color": "#fff", "near": 5, "far": 20}"##).build().unwrap();
+        assert_eq!(scene.fog, Some(Fog::new(Color::WHITE, 5.0, 20.0)));
+        let wrong = fog(r##"{"color": "#fff", "near": 5, "far": 5}"##);
+        assert_eq!(wrong.problems()[0].path, "fog.far");
+
+        let file = with_objects(
+            r##"[{"mesh": {"geometry": {"type": "plane", "size": [1, 1]},
+                "material": {"type": "basic", "fog": false}}},
+                {"mesh": {"geometry": {"type": "plane", "size": [1, 1]}}}]"##,
+        );
+        let (scene, _) = file.build().unwrap();
+        let fog = |i: usize| scene[scene.roots()[i]].mesh().unwrap().material.has_fog();
+        assert_eq!([fog(0), fog(1)], [false, true]);
     }
 
     #[test]

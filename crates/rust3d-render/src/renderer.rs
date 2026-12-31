@@ -4,7 +4,7 @@ use std::{
 };
 
 use rust3d_core::{
-    Aabb, AlphaMode, Camera, Color, Environment, Geometry, Influences, Light, Look, MapSlot,
+    Aabb, AlphaMode, Camera, Color, Environment, Fog, Geometry, Influences, Light, Look, MapSlot,
     Material, Mesh, ObjectKind, Scene, ToneMapping,
     math::{Mat4, Vec3, Vec4},
 };
@@ -29,7 +29,7 @@ const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// `Frame` in the shader, in floats.
-const FRAME_FLOATS: usize = LAMPS + MAX_LAMP_SHADOWS * 4 + 3 * 4;
+const FRAME_FLOATS: usize = LAMPS + MAX_LAMP_SHADOWS * 4 + 3 * 4 + 4 + 4;
 /// Where `lamps` starts in `Frame`.
 const LAMPS: usize = 16 + 4 + 4 + 4 + 16 + 4 + 9 * 4 + MAX_LIGHTS * 8 + 4;
 /// Room for one `Frame`, in floats: a multiple of 256 bytes, as `OBJECT_STRIDE`.
@@ -1299,6 +1299,8 @@ struct PipelineKey {
     lamp_shadows: bool,
     /// There are hemisphere lights.
     hemisphere: bool,
+    /// There is fog, and the material takes part.
+    fog: bool,
 }
 
 /// What varies between the pipelines that draw only depth.
@@ -1592,6 +1594,7 @@ impl Pipelines {
                             ("OCCLUSION", f64::from(u8::from(key.occlusion))),
                             ("LAMP_SHADOWS", f64::from(u8::from(key.lamp_shadows))),
                             ("HEMISPHERE", f64::from(u8::from(key.hemisphere))),
+                            ("FOG", f64::from(u8::from(key.fog))),
                             ("LIGHT_MAP", f64::from(u8::from(key.light_map))),
                         ],
                         ..Default::default()
@@ -1855,6 +1858,7 @@ impl<'a> FrameData<'a> {
                         occlusion: false,
                         lamp_shadows: false,
                         hemisphere: false,
+                        fog: scene.fog.is_some() && mesh.material.has_fog(),
                     };
                     let casts_shadow = pipeline.is_solid() && mesh.cast_shadow;
                     if casts_shadow {
@@ -1987,6 +1991,7 @@ impl<'a> FrameData<'a> {
         uniforms.extend(lamp_uniforms.as_flattened());
         uniforms.resize(LAMPS + MAX_LAMP_SHADOWS * 4, 0.0);
         uniforms.extend(hemisphere.iter().flat_map(|change| change.extend(0.0).to_array()));
+        uniforms.extend(scene.fog.map_or([0.0; 8], |fog| fog_uniforms(&fog, view)));
         debug_assert_eq!(uniforms.len(), FRAME_FLOATS);
         let sun_shadow = shadow.is_some();
         Ok(Self { uniforms, objects, joints, draws, sun_shadow, lamp_faces, occlusion })
@@ -2010,6 +2015,15 @@ impl<'a> FrameData<'a> {
 
 /// Where `shadow_from_world` starts in `FrameData::uniforms`.
 const SHADOW_FROM_WORLD: usize = 16 + 4 + 4 + 4;
+
+/// `fog` and `fog_depth` in the shader.
+fn fog_uniforms(fog: &Fog, view: Mat4) -> [f32; 8] {
+    // The camera looks along -Z.
+    let mut depth = -view.row(2);
+    depth.w -= fog.near;
+    let [x, y, z, w] = (depth / (fog.far - fog.near).max(1e-6)).to_array();
+    [fog.color.r, fog.color.g, fog.color.b, 0.0, x, y, z, w]
+}
 
 /// Whether any of a box can be in the picture. When in doubt, yes.
 fn may_be_in_view(clip_from_world: Mat4, bounds: &Aabb) -> bool {

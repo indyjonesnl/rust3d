@@ -6,7 +6,8 @@ use std::{
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
 use crate::{
-    Aabb, Animation, Color, Environment, Geometry, Light, Look, Material, ToneMapping, Transform,
+    Aabb, Animation, Color, Environment, Fog, Geometry, Light, Look, Material, ToneMapping,
+    Transform,
 };
 
 /// A shape with a surface.
@@ -265,6 +266,8 @@ pub struct Scene {
     pub background: Color,
     /// Light from all around, which shiny surfaces reflect.
     pub environment: Option<Environment>,
+    /// What hides distant objects, if anything.
+    pub fog: Option<Fog>,
     /// How brightness beyond white is shown.
     pub tone_mapping: ToneMapping,
     /// Exposure, bloom, vignette and grain.
@@ -285,6 +288,7 @@ impl Default for Scene {
         Self {
             background: Color::default(),
             environment: None,
+            fog: None,
             tone_mapping: ToneMapping::default(),
             look: Look::default(),
             occlusion_radius: 0.5,

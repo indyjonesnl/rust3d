@@ -19,6 +19,8 @@ override OCCLUSION = false;
 override LAMP_SHADOWS = false;
 // Whether there are hemisphere lights.
 override HEMISPHERE = false;
+// Whether there is fog.
+override FOG = false;
 // Whether to draw what the camera sees instead of the shadow map.
 override SEEN = false;
 // For `vertex_extra` and `fragment_extra`: whether joints move the mesh, and whether it has a
@@ -59,6 +61,10 @@ struct Frame {
     lamps: array<vec4f, MAX_LAMP_SHADOWS>,
     // How ambient light changes with the normal, for each of its directions: hemisphere lights.
     hemisphere: array<vec4f, 3>,
+    // rgb
+    fog: vec4f,
+    // A plane: its distance to a point is 0 where the fog starts and 1 where it hides everything.
+    fog_depth: vec4f,
 }
 
 struct Object {
@@ -872,6 +878,19 @@ fn open_at(clip: vec4f) -> f32 {
     return open;
 }
 
+// What is left of a surface in the fog.
+fn fogged(clear: Shaded, world: vec3f) -> Shaded {
+    if !FOG {
+        return clear;
+    }
+    let amount = smoothstep(0.0, 1.0, dot(frame.fog_depth, vec4f(world, 1.0)));
+    let fog = frame.fog.rgb;
+    return Shaded(
+        vec4f(mix(clear.color.rgb, fog, amount), clear.color.a),
+        vec4f(mix(clear.light.rgb, fog, amount), clear.light.a),
+    );
+}
+
 // `baked` is the light from a light map, if there is one. The surface's colour is multiplied
 // with `tint`.
 fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f, tint: vec3f) -> Shaded {
@@ -927,7 +946,7 @@ fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f, tint: vec
     }
     let color = surface.rgb * tint;
     if object.emissive.w > 0.5 {
-        return Shaded(vec4f(color, alpha), vec4f(color, alpha));
+        return fogged(Shaded(vec4f(color, alpha), vec4f(color, alpha)), in.world);
     }
 
     n = select(-n, n, front);
@@ -992,5 +1011,5 @@ fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f, tint: vec
     } else if frame.environment.z > 0.5 {
         radiance = compress_highlights(radiance);
     }
-    return Shaded(vec4f(radiance, alpha), light);
+    return fogged(Shaded(vec4f(radiance, alpha), light), in.world);
 }

@@ -61,7 +61,7 @@ pub mod prelude {
     pub use rust3d_core::{
         AlphaMode, AmbientLight, Animation, BasicMaterial, BoxGeometry, BufferGeometry, Camera,
         Channel, Color, ConeGeometry, Curve, CylinderGeometry, DirectionalLight, Environment,
-        Filter, Geometry, HemisphereLight, Hit, IntoObject, Look, Mesh, Object3D, ObjectId,
+        Filter, Fog, Geometry, HemisphereLight, Hit, IntoObject, Look, Mesh, Object3D, ObjectId,
         OrbitControls, OrthographicCamera, PerspectiveCamera, PlaneGeometry, PointLight, Ray,
         Scene, SphereGeometry, StandardMaterial, Texture, ToneMapping, TorusGeometry, Transform,
         Wrap, math::Vec3,

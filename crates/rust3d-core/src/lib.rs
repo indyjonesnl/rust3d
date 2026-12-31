@@ -12,6 +12,7 @@ mod animation;
 mod camera;
 mod color;
 mod environment;
+mod fog;
 mod geometry;
 mod light;
 mod look;
@@ -30,6 +31,7 @@ pub use animation::{Animation, Channel, Curve, CurveError, CurveValue, Track};
 pub use camera::{Camera, OrthographicCamera, PerspectiveCamera};
 pub use color::{Color, ParseColorError};
 pub use environment::{Environment, ToneMapping};
+pub use fog::Fog;
 pub use geometry::{
     Aabb, BoxGeometry, BufferGeometry, ConeGeometry, CylinderGeometry, Geometry, GeometryData,
     GeometryError, Influences, PlaneGeometry, SphereGeometry, TorusGeometry,

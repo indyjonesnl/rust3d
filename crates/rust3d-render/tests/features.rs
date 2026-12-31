@@ -193,3 +193,73 @@ fn hemisphere_lights_add_up_and_leave_light_maps_alone() {
         assert_close(render(&scene).pixel(32, 32).unwrap(), color);
     }
 }
+
+#[test]
+fn fog_hides_by_distance_along_the_view() {
+    let (fog, paint) = (Color::linear(0.6, 0.7, 0.9), Color::linear(0.5, 0.1, 0.0));
+    // Four stripes at different distances, seen at an angle through a wide lens, so that the
+    // distance to the camera itself is another than along the view.
+    let camera = PerspectiveCamera::new(90.0, 1.0, 0.1, 100.0);
+    let camera = camera.at(3.0, 0.0, 0.0).looking_at(-7.0, 0.0, 0.0);
+    let distances = [4.0_f32, 6.0, 9.0, 13.0];
+    for (material, base) in [
+        (Material::from(BasicMaterial::new().color(paint)), paint),
+        // Tone mapping changes the surface but not the fog.
+        (StandardMaterial::new().emissive(paint).color(0x000000).into(), film(paint)),
+    ] {
+        let mut scene = Scene::new();
+        scene.tone_mapping = ToneMapping::Film;
+        scene.fog = Some(Fog::new(fog, 5.0, 11.0));
+        for (i, distance) in (0..).zip(distances) {
+            // Each fills a quarter of the width.
+            let x = (i as f32 - 1.5) * 0.5 * distance;
+            let mesh = Mesh::new(PlaneGeometry::new(0.5 * distance, 9.0), material.clone());
+            scene.add(mesh.at(3.0 - distance, 0.0, -x).rotated(0.0, 90.0, 0.0));
+        }
+        let mut renderer = Renderer::new(SIZE, SIZE).unwrap();
+        let image = renderer.render_image(&scene, &camera).unwrap();
+        for (i, distance) in (0..).zip(distances) {
+            // As three.js: smoothstep.
+            let t = ((distance - 5.0) / 6.0).clamp(0.0, 1.0);
+            let amount = t * t * (3.0 - 2.0 * t);
+            let mix = |a: f32, b: f32| a + (b - a) * amount;
+            let expected =
+                Color::linear(mix(base.r, fog.r), mix(base.g, fog.g), mix(base.b, fog.b));
+            assert_close(image.pixel(8 + i * 16, 30).unwrap(), expected);
+        }
+    }
+}
+
+/// The curve of `ToneMapping::Film`: Stephen Hill's fit of ACES.
+fn film(light: Color) -> Color {
+    let Color { r, g, b } = light;
+    let curve =
+        |c: f32| (c * (c + 0.0245786) - 0.000090537) / (c * (0.983729 * c + 0.432_951) + 0.238081);
+    let x = curve(0.59719 * r + 0.35458 * g + 0.04823 * b);
+    let y = curve(0.07600 * r + 0.90834 * g + 0.01566 * b);
+    let z = curve(0.02840 * r + 0.13383 * g + 0.83777 * b);
+    Color::linear(
+        (1.60475 * x - 0.53108 * y - 0.07367 * z).clamp(0.0, 1.0),
+        (-0.10208 * x + 1.10813 * y - 0.00605 * z).clamp(0.0, 1.0),
+        (-0.00327 * x - 0.07276 * y + 1.07602 * z).clamp(0.0, 1.0),
+    )
+}
+
+#[test]
+fn materials_can_stay_out_of_the_fog() {
+    let mut scene = Scene::new();
+    scene.background = Color::linear(0.0, 0.0, 1.0);
+    // The camera is 5 away, so all of it is in the thickest fog.
+    scene.fog = Some(Fog::new(Color::linear(0.0, 0.5, 0.0), 1.0, 4.0));
+    let half = |clear: bool| {
+        let material = BasicMaterial::new().color(0xff0000).fog(!clear);
+        Mesh::new(PlaneGeometry::new(0.5, 1.0), material)
+    };
+    scene.add(half(true).at(-0.25, 0.0, 0.0));
+    scene.add(half(false).at(0.25, 0.0, 0.0));
+    let image = render(&scene);
+    assert_close(image.pixel(24, 32).unwrap(), Color::linear(1.0, 0.0, 0.0));
+    assert_close(image.pixel(40, 32).unwrap(), Color::linear(0.0, 0.5, 0.0));
+    // The background has no distance.
+    assert_close(image.pixel(2, 2).unwrap(), Color::linear(0.0, 0.0, 1.0));
+}

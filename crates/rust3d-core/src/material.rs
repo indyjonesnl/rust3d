@@ -94,6 +94,8 @@ pub struct BasicMaterial {
     pub wireframe: bool,
     /// Draw back faces too.
     pub double_sided: bool,
+    /// Whether the scene's [`Fog`](crate::Fog) covers it.
+    pub fog: bool,
 }
 
 /// A physically based surface: GGX specular over Lambertian diffuse.
@@ -144,6 +146,8 @@ pub struct StandardMaterial {
     pub wireframe: bool,
     /// Draw back faces too.
     pub double_sided: bool,
+    /// Whether the scene's [`Fog`](crate::Fog) covers it.
+    pub fog: bool,
 }
 
 macro_rules! common_setters {
@@ -183,6 +187,12 @@ macro_rules! common_setters {
             self.double_sided = double_sided;
             self
         }
+
+        /// Sets whether the scene's [`Fog`](crate::Fog) covers it, which is the default.
+        pub fn fog(mut self, fog: bool) -> Self {
+            self.fog = fog;
+            self
+        }
     };
 }
 
@@ -196,6 +206,7 @@ impl BasicMaterial {
             alpha_mode: AlphaMode::Blend,
             wireframe: false,
             double_sided: false,
+            fog: true,
         }
     }
 
@@ -224,6 +235,7 @@ impl StandardMaterial {
             alpha_mode: AlphaMode::Blend,
             wireframe: false,
             double_sided: false,
+            fog: true,
         }
     }
 
@@ -399,6 +411,14 @@ impl Material {
         match self {
             Self::Basic(m) => m.opacity,
             Self::Standard(m) => m.opacity,
+        }
+    }
+
+    /// Whether the scene's [`Fog`](crate::Fog) covers it.
+    pub fn has_fog(&self) -> bool {
+        match self {
+            Self::Basic(m) => m.fog,
+            Self::Standard(m) => m.fog,
         }
     }
 

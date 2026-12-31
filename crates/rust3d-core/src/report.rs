@@ -10,7 +10,7 @@ use glam::{Mat4, Vec3, Vec4};
 use serde::Serialize;
 
 use crate::{
-    Aabb, Animation, Camera, Color, Filter, Light, Look, MapSlot, Material, ObjectKind, Scene,
+    Aabb, Animation, Camera, Color, Filter, Fog, Light, Look, MapSlot, Material, ObjectKind, Scene,
     Texture, ToneMapping, Wrap,
 };
 
@@ -21,6 +21,9 @@ pub struct SceneReport {
     pub background: Color,
     /// Light from all around, if there is any.
     pub environment: Option<EnvironmentReport>,
+    /// What hides distant objects, if anything.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fog: Option<Fog>,
     /// How brightness beyond white is shown.
     pub tone_mapping: ToneMapping,
     /// Exposure, bloom, vignette and grain.
@@ -285,7 +288,8 @@ pub struct Warning {
 impl SceneReport {
     /// Examines a scene from a camera's point of view.
     pub fn new(scene: &Scene, camera: &dyn Camera) -> Self {
-        let clip_from_world = camera.projection_matrix() * camera.view_matrix();
+        let view = camera.view_matrix();
+        let clip_from_world = camera.projection_matrix() * view;
         let eye = camera.transform();
         let mut report = Self {
             background: scene.background,
@@ -293,6 +297,7 @@ impl SceneReport {
                 .environment
                 .as_ref()
                 .map(|environment| EnvironmentReport { intensity: environment.intensity }),
+            fog: scene.fog,
             tone_mapping: scene.tone_mapping,
             look: scene.look,
             occlusion_radius: scene.occlusion_radius,
@@ -346,6 +351,12 @@ impl SceneReport {
                                 "out-of-view",
                                 "mesh is entirely outside the camera's view".to_owned(),
                             );
+                        }
+                        if let Some(fog) = scene.fog
+                            && mesh.material.has_fog()
+                            && bounds.corners().iter().all(|c| depth_of(view, *c) >= fog.far)
+                        {
+                            warn("in-fog", "mesh is entirely hidden by fog".to_owned());
                         }
                     }
                     let no_uvs = mesh.material.maps().any(|(slot, _)| {
@@ -463,6 +474,11 @@ impl SceneReport {
     }
 }
 
+/// How far in front of the camera a point is.
+fn depth_of(view: Mat4, point: Vec3) -> f32 {
+    -view.transform_point3(point).z
+}
+
 /// The part of the screen a box covers. Clips the box's edges against the near
 /// and far planes, so boxes that reach behind the camera are handled.
 fn screen_rect(bounds: Aabb, clip_from_local: Mat4) -> Option<ScreenRect> {
@@ -552,6 +568,20 @@ mod tests {
         let corners = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
         scene.add(Mesh::new(BufferGeometry::new(corners).build().unwrap(), material));
         assert_eq!(codes(&scene), ["no-uvs"]);
+    }
+
+    #[test]
+    fn what_fog_hides_is_reported() {
+        let mut scene = Scene::new();
+        scene.add(cube(BasicMaterial::new()));
+        // From 4.5 to 5.5 in front of the camera.
+        scene.fog = Some(Fog::new(Color::WHITE, 1.0, 5.0));
+        assert!(codes(&scene).is_empty());
+        scene.fog = Some(Fog::new(Color::WHITE, 1.0, 4.4));
+        assert_eq!(codes(&scene), ["in-fog"]);
+        let id = scene.roots()[0];
+        scene[id].mesh_mut().unwrap().material = BasicMaterial::new().fog(false).into();
+        assert!(codes(&scene).is_empty());
     }
 
     #[test]

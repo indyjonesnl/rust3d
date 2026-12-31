@@ -34,10 +34,17 @@ Units are metres and degrees. +Y is up. Colours are `"#rrggbb"` or `"#rgb"`.
 | `camera` | **required** | See below |
 | `background` | `"#000000"` | |
 | `environment` | none | Light from all around; see below |
+| `fog` | none | Hides what is far away; see below |
 | `tone_mapping` | `"none"` | `"neutral"` compresses highlights instead of cutting them off at white. `"film"` has more contrast and turns bright colours white. `basic` materials and the background do not change |
 | `look` | none | What a camera does to the picture; see below |
 | `occlusion_radius` | 0.5 | How near things must be to keep light from all around away from each other, as in corners. Only with `--quality high`; 0 turns it off |
 | `objects` | `[]` | |
+
+## Fog
+
+`{ "color": "#a8e0f7", "near": 20, "far": 80 }`; all three are **required**. Up to `near` metres in front of the camera there is none, from `far` on
+there is nothing else, and in between it sets in and ends smoothly, as three.js's `Fog` does. It does not cover the background, so give both the same colour.
+Materials with `"fog": false` stay clear.
 
 ## Look
 
@@ -138,6 +145,7 @@ All fields are **required** except `segments` and those marked optional. Shapes 
 | `alpha_mode` | `"blend"` | yes | yes |
 | `wireframe` | `false` | yes | yes |
 | `double_sided` | `false` | yes | yes |
+| `fog` | `true` | yes | yes |
 | `roughness` | 1 | yes | |
 | `metalness` | 0, or 1 with `metallic_roughness_map` | yes | |
 | `metallic_roughness_map` | none | yes | |
@@ -287,6 +295,7 @@ If anything moves, `animations` lists each animation's `name`, `duration`, `star
 | --- | --- |
 | `nothing-visible` | There are no visible meshes |
 | `out-of-view` | A mesh is entirely outside the picture |
+| `in-fog` | A mesh is so far away that fog hides all of it |
 | `no-light` | `standard` materials without any light or environment are black |
 | `no-tint-mask` | A mesh has a `tint`, but its geometry marks no parts for it |
 | `no-uvs` | A textured mesh has no texture coordinates, so it shows a single colour |
