@@ -5,10 +5,12 @@
 //! is a matter of which adapter is selected; see [`AdapterPreference`].
 
 mod adapter;
+mod atlas;
 mod environment;
 mod error;
 mod film;
 mod occlusion;
+mod overlay;
 mod quality;
 mod renderer;
 mod texture;
@@ -18,6 +20,11 @@ pub use adapter::list_adapters;
 pub use adapter::{AdapterInfo, AdapterPreference};
 pub use error::RenderError;
 pub use quality::{ParseQualityError, Quality};
-pub use renderer::{MAX_LAMP_SHADOWS, MAX_LIGHTS, Renderer, RendererBuilder};
+#[cfg(target_family = "wasm")]
+pub use renderer::Canvas;
+pub use renderer::{
+    AndroidWindow, ImageFuture, MAX_LAMP_SHADOWS, MAX_LIGHTS, Renderer, RendererBuilder,
+};
 pub use rust3d_assets::{Image, ImageDiff, ImageError};
+pub use rust3d_overlay::Overlay;
 pub use wgpu;

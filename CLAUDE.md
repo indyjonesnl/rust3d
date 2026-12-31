@@ -28,7 +28,8 @@ Testing one crate without `--all-features` (`-p rust3d-core`) skips the JSON cod
   happened to produce.
 - `rust3d-core` must not depend on wgpu, winit or anything else that draws.
 - Uniform layouts exist twice: `shader.wgsl` and `FrameData`/`push_object` in
-  `renderer.rs`. Change both.
+  `renderer.rs`. Change both. The same goes for `overlay.wgsl` and `Instance` in
+  `overlay.rs`.
 - A new core feature is not finished until `scene_file.rs`, `report.rs` and
   `docs/scene-format.md` know about it.
 - wgpu changes its API every few months. Read the source of the version in

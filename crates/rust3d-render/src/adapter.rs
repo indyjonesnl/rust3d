@@ -93,6 +93,7 @@ async fn all_adapters() -> Vec<AdapterInfo> {
 
 /// An adapter, plus the surface it was chosen for, if any.
 pub(crate) struct Selection {
+    pub instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,
     pub info: AdapterInfo,
     pub surface: Option<wgpu::Surface<'static>>,
@@ -124,7 +125,7 @@ pub(crate) async fn select(
                 log::warn!("{info} is not a conformant driver; rendering may be incorrect");
             }
             log::info!("rendering with {info}");
-            return Ok(Selection { adapter, info, surface });
+            return Ok(Selection { instance, adapter, info, surface });
         }
     }
     Err(RenderError::NoAdapter {
@@ -153,7 +154,7 @@ async fn select_in_browser(
         .await
         .map_err(|error| RenderError::Browser(error.to_string()))?;
     let info = AdapterInfo::new(&adapter.get_info(), true);
-    Ok(Selection { adapter, info, surface })
+    Ok(Selection { instance, adapter, info, surface })
 }
 
 /// wgpu hides non-conformant Vulkan drivers unless it is told not to.

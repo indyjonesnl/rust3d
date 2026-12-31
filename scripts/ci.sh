@@ -37,6 +37,13 @@ else
     printf '\n== skipped: compiling for browsers (rustup target add wasm32-unknown-unknown)\n'
 fi
 
+# Android. Programs for it have their own loop, so without winit.
+if rustup target list --installed 2>/dev/null | grep -qx aarch64-linux-android; then
+    step cargo clippy --locked --target aarch64-linux-android -p rust3d --features json,gltf -- -D warnings
+else
+    printf '\n== skipped: compiling for Android (rustup target add aarch64-linux-android)\n'
+fi
+
 RUSTDOCFLAGS="-D warnings" step cargo doc --workspace --all-features --no-deps --locked
 
 if [[ $gallery -ne 0 ]]; then

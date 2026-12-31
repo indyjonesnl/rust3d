@@ -23,7 +23,8 @@
 //! ```
 //!
 //! This crate re-exports the pieces: [`core`] is the scene, [`render`] draws it,
-//! [`assets`] reads files. Each can be used alone.
+//! [`overlay`] has text and shapes to draw over it, [`assets`] reads files. Each can be used
+//! alone.
 //!
 //! # Features
 //!
@@ -49,6 +50,7 @@ pub mod window;
 
 pub use rust3d_assets as assets;
 pub use rust3d_core as core;
+pub use rust3d_overlay as overlay;
 pub use rust3d_render as render;
 #[cfg(all(feature = "json", not(target_family = "wasm")))]
 pub use snapshot::{SnapshotError, snapshot};
@@ -76,6 +78,9 @@ pub enum Error {
     /// Drawing failed.
     #[error(transparent)]
     Render(#[from] rust3d_render::RenderError),
+    /// A font could not be used.
+    #[error(transparent)]
+    Font(#[from] rust3d_overlay::FontError),
     /// Reading or writing an image failed.
     #[error(transparent)]
     Image(#[from] rust3d_assets::ImageError),

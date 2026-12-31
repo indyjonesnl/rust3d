@@ -13,6 +13,7 @@ license = "MIT OR Apache-2.0"
 rust3d = { path = "crates/rust3d", version = "0.1.0" }
 rust3d-assets = { path = "crates/rust3d-assets", version = "0.1.0" }
 rust3d-core = { path = "crates/rust3d-core", version = "0.1.0" }
+rust3d-overlay = { path = "crates/rust3d-overlay", version = "0.1.0" }
 rust3d-render = { path = "crates/rust3d-render", version = "0.1.0" }
 
 base64 = "0.23"
@@ -28,11 +29,16 @@ gltf = { version = "1.4", default-features = false, features = [
     "KHR_materials_emissive_strength",
     "KHR_materials_unlit",
 ] }
+js-sys = "0.3"
 log = "0.4"
+naga = { version = "31.0", features = ["glsl-out", "wgsl-in"] }
 png = "0.18"
 pollster = "1.0"
+raw-window-handle = "0.6"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+# Text: reads fonts, places and draws glyphs. See docs/decisions/0026.
+swash = "0.2"
 thiserror = "2.0"
 # No `gles`: it ignores Vulkan's driver selection, so it would offer the GPU even
 # when a software driver was asked for. See docs/decisions/0003.

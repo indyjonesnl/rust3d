@@ -72,6 +72,7 @@ Linux on x86-64 has been tested most; the tests also pass on macOS with an M1 Pr
 | `cargo run --example headless -- out` | The same cube, written to PNGs |
 | `cargo run --example lighting` | Materials and lights |
 | `cargo run --example scenes -- fair` | A moving scene file to look around in, built into the program |
+| `cargo run --example overlay -- FONT.ttf` | A menu, a game's screen and a page of text, written to PNGs |
 | `cargo run --example snapshot -- out` | A staircase made by code, with a picture and a description of it |
 | `cargo run --example procedural_geometry` | Terrain from a function, with transparent water |
 
@@ -143,7 +144,7 @@ programs are in [docs/rendering-backends.md](docs/rendering-backends.md).
 
 | | |
 | --- | --- |
-| **Works, tested** | Scene graph; box, sphere, plane, cylinder, cone, torus and custom geometry; unlit and metallic-roughness materials; textures from PNG, JPEG or code for colour, roughness, metalness, normals, occlusion and emission; opacity and alpha cutoff; glTF models; animation of position, rotation and scale, from code, JSON or glTF; characters with skeletons; wireframe; ambient, directional and point lights; shadows from one directional and four point lights, sharp or soft; perspective and orthographic cameras; offscreen rendering; PNG; JSON scenes; scene reports; reflections and soft light from a studio, a sky or a function; tone mapping; bloom, vignette and grain; light maps; relief from height maps; darkening where objects touch; quality presets for speed or detail; image comparison; gallery page; orbit controls; picking objects by click, tap or pixel |
+| **Works, tested** | Scene graph; box, sphere, plane, cylinder, cone, torus and custom geometry; unlit and metallic-roughness materials; textures from PNG, JPEG or code for colour, roughness, metalness, normals, occlusion and emission; opacity and alpha cutoff; glTF models; animation of position, rotation and scale, from code, JSON or glTF; characters with skeletons; wireframe; ambient, directional and point lights; shadows from one directional and four point lights, sharp or soft; perspective and orthographic cameras; offscreen rendering; PNG; JSON scenes; scene reports; reflections and soft light from a studio, a sky or a function; tone mapping; bloom, vignette and grain; light maps; relief from height maps; darkening where objects touch; quality presets for speed or detail; image comparison; gallery page; flat shapes, images and text over a scene or alone; orbit controls; picking objects by click, tap or pixel |
 | **Experimental** | Browsers with WebGPU or WebGL 2 (tested in Chrome and Firefox on Linux); windows and `rust3d view` (tested on Linux only); VROOOM, which is weeks old |
 | **Planned, not started** | Morph targets, spotlights, environments from files. See the [roadmap](docs/ROADMAP.md) |
 
@@ -155,6 +156,7 @@ both as in three.js. For glTF, see what is
 
 ## Documentation
 
+- [Overlays](docs/overlay.md): menus, labels and icons; your own window, also on Android
 - [Browsers](docs/browsers.md)
 - [Guide for AI agents](docs/agents.md)
 - [Architecture](docs/ARCHITECTURE.md) and [decisions](docs/decisions/)

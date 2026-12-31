@@ -29,6 +29,10 @@ name = "lighting"
 path = "lighting.rs"
 
 [[example]]
+name = "overlay"
+path = "overlay.rs"
+
+[[example]]
 name = "procedural_geometry"
 path = "procedural_geometry.rs"
 

@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: 2026-12-29. Milestone 0.1 of the [roadmap](ROADMAP.md) is complete, 0.2 is in
+Last updated: 2026-12-31. Milestone 0.1 of the [roadmap](ROADMAP.md) is complete, 0.2 is in
 progress. Public on GitHub; no crates published.
 
 ## Implemented
@@ -30,9 +30,11 @@ progress. Public on GitHub; no crates published.
 - **Animation**: position, rotation and scale over time, blended by weight; from Rust, JSON and glTF. `--time` shows any moment
 - **Many objects**: equal meshes are drawn together, and what is out of view is skipped; `examples/asteroids` has 10,000
 - **Skeletons**: glTF characters move, on the GPU; picking, bounds and shadows follow
+- **Overlays**: shapes, images and text over a scene or alone; measured text for tests; see [overlay.md](overlay.md)
+- **Your own window**: anything with raw-window-handle, also Android's; windows can go and come back; choice of present mode; frames captured to pixels
 - **Looking around**: `OrbitControls`, mouse input, and `rust3d view`, which follows changes to a scene file, its images and its models
 
-Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
+Experimental: windows, Android, [browsers](browsers.md), and rendering on VROOOM.
 
 ## Verified, and how
 
@@ -49,6 +51,9 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 | Shadows of lamps | Five boxes around a lamp: every pixel of the wall against rays, in five of the six directions; no surface shadows itself at three qualities, four heights and three angles; the width of an edge against geometry. `streetlamp` looked at by eye. CI draws `streetlamp` in Chrome. Not the soft ones |
 | Soft shadows | The width and shape of an edge at two distances against geometry; surfaces up to 85 degrees from a wide light do not shadow themselves; `table`, `castle` and `still_life` looked at by eye. The shader translates to WebGL 2's language, but has not run in a browser |
 | Light maps and quality | Hand-computed colours; on an M1 Pro, all nine older scenes are bit for bit the same as before. The shader translates to WebGL 2's language, but has not run in a browser since |
+| Overlays | Edges, corners, borders, shadows, clips, fading, images and text against values worked out by hand or numerically; the three pictures of the `overlay` example looked at by eye, and text in six fonts. Firefox with WebGL 2 gives exactly the pixels that Metal does |
+| Windows that come and go | On macOS: opened, resized, removed, drawn without, and replaced by another; four present modes; captured in between, looked at by eye |
+| Android | Compiles for `aarch64-linux-android`, also with `android-activity`. **Not run on a phone** |
 | Pictures looked at by eye | All scenes in `examples/scenes`; `lighting`, `procedural_geometry`, `headless`, `still_life` |
 | glTF | 35 of Khronos' sample models, looked at by eye; all of their test cards pass for what is supported. They are not in this repository. 60,000 randomly damaged ones, some animated or with a skeleton, caused no panic |
 | `rotating_cube` | X11 (through Xwayland): two screenshots show it turning. Wayland: ran without errors, picture not captured |
@@ -59,10 +64,13 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 | That CI notices mistakes | Mirroring shadow lookups in the shader made `scripts/ci.sh` fail on all five scenes |
 | Minimum Rust version | `cargo +1.98 check` |
 
-**Not tested**: Windows, windows on macOS beyond opening and drawing a few frames, browsers other than Chrome and Firefox, Linux on aarch64, resizing a window by hand.
+**Not tested**: Windows, windows on macOS beyond opening and drawing a few frames, browsers other than Chrome and Firefox, Linux on aarch64, overlays on anything but an M1 Pro, resizing a window by hand.
 
 ## Known issues
 
+- Overlays have no right-to-left text, coloured emoji or fallback between fonts, and fade groups item by item.
+- Overlays are not in JSON scenes, and `inspect` does not see them.
+- The first frame with hundreds of new icons takes long, about 0.2 s for 300 of 256 pixels on an M1 Pro.
 - Relief does not change outlines, and its shadows fall only on itself.
 - Soft shadows of several lamps are slow, about 8 ms each on an M1 Pro ([ADR 21](decisions/0021-lamp-shadows.md)). Shadow maps of lamps are drawn again in every frame, also when nothing moves.
 - Occlusion knows only what is in the picture, so it can change at the borders when the camera moves.
@@ -96,6 +104,7 @@ Experimental: windows, [browsers](browsers.md), and rendering on VROOOM.
 - The `gltf` crate panics on some invalid files even though it validates. `check` in `rust3d-assets/src/gltf.rs` finds those first.
 - Asking for the high-performance GPU crashes Firefox on a laptop with two GPUs, so in browsers rust3d leaves the choice to the browser.
 - SwiftShader does not encode sRGB when it resolves multisampling into an sRGB view of a canvas, so browsers without a GPU show dark colours.
+- swash 0.2.11 draws a font with the axes of the variable font before it, unless they are set each time. A test in `rust3d-overlay` checks it.
 - winit counts simulated wheel clicks (`xdotool click 4`) twice on X11. Its source treats real wheels differently.
 - Drivers agree closely, but not exactly. A tolerance of 8/255 on 0.2% of pixels is ample.
 

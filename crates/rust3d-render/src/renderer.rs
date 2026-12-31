@@ -8,6 +8,7 @@ use rust3d_core::{
     Material, Mesh, ObjectKind, Scene, ToneMapping,
     math::{Mat4, Vec3, Vec4},
 };
+use rust3d_overlay::Overlay;
 use wgpu::util::DeviceExt;
 
 use crate::{
@@ -16,8 +17,18 @@ use crate::{
     environment::{self, SoftLight},
     film::{self, Film},
     occlusion::Occlusion,
+    overlay::Painter,
     texture::{MaterialKey, Textures, material_key},
 };
+
+mod overlay;
+mod readback;
+mod window;
+
+pub use readback::ImageFuture;
+pub use window::AndroidWindow;
+#[cfg(target_family = "wasm")]
+pub use window::Canvas;
 
 /// Most directional and point lights a scene can have. Must match the shader.
 pub const MAX_LIGHTS: usize = 16;
@@ -54,6 +65,7 @@ pub struct RendererBuilder {
     height: u32,
     quality: Quality,
     adapter: AdapterPreference,
+    present_mode: wgpu::PresentMode,
 }
 
 impl RendererBuilder {
@@ -70,6 +82,12 @@ impl RendererBuilder {
         self
     }
 
+    /// Sets when frames are shown in a window; see [`Renderer::set_present_mode`].
+    pub fn present_mode(mut self, mode: wgpu::PresentMode) -> Self {
+        self.present_mode = mode;
+        self
+    }
+
     /// Creates a renderer that draws into memory.
     ///
     /// # Errors
@@ -81,7 +99,8 @@ impl RendererBuilder {
     }
 
     /// Creates a renderer that draws to a window, such as an
-    /// `Arc<winit::window::Window>`.
+    /// `Arc<winit::window::Window>` or an [`AndroidWindow`]. The program keeps calling
+    /// [`resize`](Renderer::resize) when the size changes.
     ///
     /// # Errors
     ///
@@ -95,7 +114,7 @@ impl RendererBuilder {
     }
 
     /// As `build_for_window`, without blocking. Browsers have only this, and there
-    /// the window can also be a `wgpu::SurfaceTarget::Canvas`.
+    /// the window can also be a `Canvas`.
     ///
     /// # Errors
     ///
@@ -153,23 +172,20 @@ impl RendererBuilder {
         }));
 
         let output = match selection.surface {
-            None => Output::Offscreen(offscreen_texture(&device, self.width, self.height)),
+            None => {
+                Output::Offscreen(offscreen_texture(&device, COLOR_FORMAT, self.width, self.height))
+            }
             Some(surface) => {
-                let formats = surface.get_capabilities(&selection.adapter).formats;
-                let format = formats.iter().copied().find(|&f| is_srgb(f));
-                let format = format
-                    .or_else(|| formats.into_iter().find(|f| is_srgb(f.add_srgb_suffix())))
-                    .ok_or(RenderError::NoSurfaceFormat)?;
-                let config = wgpu::SurfaceConfiguration {
-                    format,
-                    present_mode: wgpu::PresentMode::AutoVsync,
-                    view_formats: vec![format.add_srgb_suffix()],
-                    ..surface
-                        .get_default_config(&selection.adapter, self.width, self.height)
-                        .ok_or(RenderError::NoSurfaceFormat)?
-                };
+                let size = (self.width, self.height);
+                let config = window::configuration(
+                    &surface,
+                    &selection.adapter,
+                    size,
+                    self.present_mode,
+                    |_| true,
+                )?;
                 surface.configure(&device, &config);
-                Output::Window { surface, config }
+                Output::Window { surface: Some(surface), config }
             }
         };
 
@@ -195,6 +211,9 @@ impl RendererBuilder {
                 quality.samples,
             ),
             adapter: selection.info,
+            instance: selection.instance,
+            gpu: selection.adapter,
+            wanted_present_mode: self.present_mode,
             size: (self.width, self.height),
             quality,
             max_size,
@@ -204,6 +223,7 @@ impl RendererBuilder {
             pipelines,
             film: None,
             occlusion: None,
+            painter: None,
             frame_uniforms,
             object_uniforms,
             joints,
@@ -236,6 +256,10 @@ pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     adapter: AdapterInfo,
+    /// These two are for windows that appear later.
+    instance: wgpu::Instance,
+    gpu: wgpu::Adapter,
+    wanted_present_mode: wgpu::PresentMode,
     output: Output,
     attachments: Attachments,
     size: (u32, u32),
@@ -246,6 +270,8 @@ pub struct Renderer {
     film: Option<Film>,
     /// Exists once a scene needs it.
     occlusion: Option<Occlusion>,
+    /// Exists once there is an overlay.
+    painter: Option<Painter>,
     frame_uniforms: Uniforms,
     object_uniforms: Uniforms,
     /// The matrices of all joints in the frame, bound with `object_uniforms`.
@@ -272,7 +298,8 @@ impl Renderer {
     /// Starts configuring a renderer.
     pub fn builder(width: u32, height: u32) -> RendererBuilder {
         let (quality, adapter) = (Quality::default(), AdapterPreference::Auto);
-        RendererBuilder { width, height, quality, adapter }
+        let present_mode = wgpu::PresentMode::AutoVsync;
+        RendererBuilder { width, height, quality, adapter, present_mode }
     }
 
     /// The quality in use. It is lower than what was asked for where the driver is not
@@ -302,10 +329,14 @@ impl Renderer {
             return Ok(());
         }
         match &mut self.output {
-            Output::Offscreen(texture) => *texture = offscreen_texture(&self.device, width, height),
+            Output::Offscreen(texture) => {
+                *texture = offscreen_texture(&self.device, texture.format(), width, height);
+            }
             Output::Window { surface, config } => {
                 (config.width, config.height) = (width, height);
-                surface.configure(&self.device, config);
+                if let Some(surface) = surface {
+                    surface.configure(&self.device, config);
+                }
             }
         }
         self.size = (width, height);
@@ -326,6 +357,15 @@ impl Renderer {
     /// is too large, the camera or a transform is not finite, or the driver
     /// reports an error.
     pub fn render(&mut self, scene: &Scene, camera: &dyn Camera) -> Result<(), RenderError> {
+        self.render_layers(scene, camera, None)
+    }
+
+    fn render_layers(
+        &mut self,
+        scene: &Scene,
+        camera: &dyn Camera,
+        overlay: Option<&Overlay>,
+    ) -> Result<(), RenderError> {
         let film = self.quality.film && film::is_used(&scene.look);
         let bloom = film && scene.look.bloom > 0.0;
         let mut frame = FrameData::collect(scene, camera, self.max_size, &self.quality, bloom)?;
@@ -334,30 +374,21 @@ impl Renderer {
             self.surroundings.set_environment(&self.device, &self.queue, layout, environment);
             frame.set_environment(environment.intensity, &self.surroundings.soft_light);
         }
-        let (surface_texture, view) = match &self.output {
-            Output::Offscreen(texture) => (None, texture.create_view(&Default::default())),
-            Output::Window { surface, config } => match surface.get_current_texture() {
-                wgpu::CurrentSurfaceTexture::Success(t)
-                | wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
-                    let view = t.texture.create_view(&wgpu::TextureViewDescriptor {
-                        format: Some(self.output.view_format()),
-                        ..Default::default()
-                    });
-                    (Some(t), view)
-                }
-                wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                    surface.configure(&self.device, config);
-                    return self.check();
-                }
-                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                    return Ok(());
-                }
-                wgpu::CurrentSurfaceTexture::Validation => return self.check(),
-            },
-        };
+        if let Some(overlay) = overlay {
+            self.prepare_overlay(overlay)?;
+        }
+        let Some((surface_texture, view)) = self.acquire()? else { return self.check() };
         let occlusion =
             frame.occlusion.then(|| (camera.projection_matrix(), scene.occlusion_radius));
         self.draw(scene.background, &frame, film.then_some(&scene.look), occlusion, &view);
+        if overlay.is_some() {
+            self.draw_overlay(&view, wgpu::LoadOp::Load);
+        }
+        self.finish(surface_texture)
+    }
+
+    /// Shows a frame that has been drawn.
+    fn finish(&mut self, surface_texture: Option<wgpu::SurfaceTexture>) -> Result<(), RenderError> {
         if let Some(texture) = surface_texture {
             self.queue.present(texture);
         }
@@ -379,56 +410,6 @@ impl Renderer {
     ) -> Result<crate::Image, RenderError> {
         self.render(scene, camera)?;
         self.read_image()
-    }
-
-    /// Copies the last frame out of graphics memory. Before the first frame the
-    /// image is transparent black.
-    ///
-    /// # Errors
-    ///
-    /// Fails if this renderer draws to a window or the driver reports an error.
-    #[cfg(not(target_family = "wasm"))]
-    pub fn read_image(&self) -> Result<crate::Image, RenderError> {
-        let Output::Offscreen(texture) = &self.output else {
-            return Err(RenderError::NotOffscreen);
-        };
-        let (width, height) = self.size;
-        let row = width as usize * 4;
-        let padded_row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("rust3d readback"),
-            size: u64::from(padded_row) * u64::from(height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_texture_to_buffer(
-            texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(padded_row),
-                    rows_per_image: None,
-                },
-            },
-            texture.size(),
-        );
-        self.queue.submit([encoder.finish()]);
-        // `get_mapped_range` below reports whether mapping worked.
-        buffer.map_async(wgpu::MapMode::Read, .., |_| {});
-        self.device
-            .poll(wgpu::PollType::Wait { submission_index: None, timeout: None })
-            .map_err(|e| RenderError::Gpu(e.to_string()))?;
-        self.check()?;
-        let data = buffer.get_mapped_range(..).map_err(|e| RenderError::Gpu(e.to_string()))?;
-        let pixels: Vec<[u8; 4]> = data
-            .chunks_exact(padded_row as usize)
-            .flat_map(|padded| padded[..row].as_chunks::<4>().0.iter().copied())
-            .collect();
-        crate::Image::from_pixels(width, height, pixels).ok_or_else(|| {
-            RenderError::Gpu("readback returned the wrong amount of data".to_owned())
-        })
     }
 
     /// Returns the first error wgpu has reported since the last check.
@@ -739,27 +720,36 @@ fn is_srgb(format: wgpu::TextureFormat) -> bool {
 #[derive(Debug)]
 enum Output {
     Offscreen(wgpu::Texture),
-    Window { surface: wgpu::Surface<'static>, config: wgpu::SurfaceConfiguration },
+    /// Without a surface while there is no window.
+    Window {
+        surface: Option<wgpu::Surface<'static>>,
+        config: wgpu::SurfaceConfiguration,
+    },
 }
 
 impl Output {
     /// Always an sRGB format, so that the hardware encodes linear colours.
     fn view_format(&self) -> wgpu::TextureFormat {
         match self {
-            Self::Offscreen(_) => COLOR_FORMAT,
+            Self::Offscreen(texture) => texture.format(),
             Self::Window { config, .. } => config.format.add_srgb_suffix(),
         }
     }
 }
 
-fn offscreen_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
+fn offscreen_texture(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some("rust3d output"),
         size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: COLOR_FORMAT,
+        format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         texture_binding_view_dimension: None,
         view_formats: &[],

@@ -97,8 +97,32 @@ pub enum RenderError {
         max: u32,
     },
     /// Pixels can only be read from an offscreen renderer.
-    #[error("this renderer draws to a window, so its pixels cannot be read")]
+    #[error("this renderer draws to a window, so its pixels cannot be read: use `capture`")]
     NotOffscreen,
+    /// The window system took the window's contents away.
+    #[error("the window can no longer be drawn to: pass it to `attach_window` again")]
+    WindowLost,
+    /// Text in an overlay is too large.
+    #[error("cannot draw text of {size} pixels: letters can be at most {max}")]
+    TextSize {
+        /// Size of the text.
+        size: f32,
+        /// Largest width and height of a letter.
+        max: u32,
+    },
+    /// An image in an overlay is larger than the adapter supports.
+    #[error("the overlay has a {width}x{height} image, but each side can be at most {max}")]
+    OverlayImageSize {
+        /// Width of the image.
+        width: u32,
+        /// Height of the image.
+        height: u32,
+        /// Largest side the adapter supports.
+        max: u32,
+    },
+    /// An overlay shows more at once than there is room for.
+    #[error("the overlay has too many different images or sizes of text for one frame")]
+    OverlayFull,
     /// The graphics driver reported a problem.
     #[error("graphics error: {0}")]
     Gpu(String),
