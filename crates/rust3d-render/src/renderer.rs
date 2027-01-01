@@ -7,8 +7,8 @@ use std::{
 };
 
 use rust3d_core::{
-    Aabb, AlphaMode, Camera, ClipPlane, Color, Environment, Fog, Geometry, Influences, Light, Look,
-    MapSlot, Material, Mesh, ObjectId, ObjectKind, Scene, ShadowArea, ToneMapping,
+    Aabb, AlphaMode, Camera, ClipPlane, Color, Environment, Fog, Geometry, Influences, Lens, Light,
+    Look, MapSlot, Material, Mesh, ObjectId, ObjectKind, Scene, ShadowArea, ToneMapping,
     math::{Mat4, Vec3, Vec4},
 };
 use wgpu::util::DeviceExt;
@@ -18,7 +18,9 @@ use crate::{
     adapter::{self, AdapterInfo, AdapterPreference},
     environment::{self, SoftLight},
     film::{self, Film},
+    lens,
     occlusion::Occlusion,
+    photo::{self, Exposure, Photo},
     texture::{MaterialKey, Textures, material_key},
 };
 
@@ -246,11 +248,13 @@ impl RendererBuilder {
             quality,
             frame_quality: quality,
             max_size,
+            can_light: can_film,
             geometries: HashMap::new(),
             textures,
             surroundings: Surroundings::new(&device, &queue, &pipelines.surroundings_layout),
             pipelines,
             film: None,
+            depth: None,
             occlusion: None,
             #[cfg(feature = "overlay")]
             painter: None,
@@ -299,9 +303,13 @@ pub struct Renderer {
     /// What the last frame did of it.
     frame_quality: Quality,
     max_size: u32,
+    /// Whether it can draw light beyond white.
+    can_light: bool,
     pipelines: Pipelines,
     /// Exists once a scene needs it.
     film: Option<Film>,
+    /// How far away what the camera sees is. Exists once a scene needs it.
+    depth: Option<wgpu::TextureView>,
     /// Exists once a scene needs it.
     occlusion: Option<Occlusion>,
     /// Exists once there is an overlay.
@@ -348,8 +356,9 @@ impl Renderer {
     }
 
     /// What the last frame did of [`quality`](Self::quality). It is lower if something that
-    /// the scene would have had was left out: [occlusion](Quality::occlusion_samples), in
-    /// frames with several views. That is also logged as a warning when it starts.
+    /// the scene would have had was left out: [occlusion](Quality::occlusion_samples) and the
+    /// blur of a [lens](Quality::lens_samples), in frames with several views. That is also
+    /// logged as a warning when it starts.
     pub fn frame_quality(&self) -> Quality {
         self.frame_quality
     }
@@ -389,6 +398,7 @@ impl Renderer {
         let (format, samples) = (self.output.view_format(), self.quality.samples);
         self.attachments = Attachments::new(&self.device, format, self.size, samples);
         self.film = None;
+        self.depth = None;
         self.occlusion = None;
         self.check()
     }
@@ -437,7 +447,8 @@ impl Renderer {
     /// ```
     ///
     /// Outside the views is the background of the scene. Its [`Look`] is that of the whole
-    /// picture. [Occlusion](Quality::occlusion_samples) is left out, unless there is one view
+    /// picture. [Occlusion](Quality::occlusion_samples) and the
+    /// blur of a [lens](Quality::lens_samples) are left out, unless there is one view
     /// without a viewport; [`frame_quality`](Self::frame_quality) tells.
     ///
     /// # Errors
@@ -468,42 +479,53 @@ impl Renderer {
             }
         }
         let film = self.quality.film && film::is_used(&scene.look);
-        let bloom = film && scene.look.bloom > 0.0;
-        let mut frame = FrameData::collect(scene, views, self.max_size, &self.quality, bloom)?;
-        self.note_quality(frame.lacks_occlusion);
+        let split = is_split(views);
+        let projections = views.iter().map(|view| view.camera.projection_matrix());
+        let lens = scene.lens.filter(|lens| {
+            self.quality.lens_samples > 0 && projections.clone().any(|p| lens::is_used(lens, &p))
+        });
+        let light = lens.is_some() && !split || film && scene.look.bloom > 0.0;
+        let mut frame = FrameData::collect(scene, views, self.max_size, &self.quality, light)?;
+        self.note_quality(frame.lacks_occlusion, lens.is_some() && split);
         if let Some(environment) = &scene.environment {
             let layout = &self.pipelines.surroundings_layout;
             self.surroundings.set_environment(&self.device, &self.queue, layout, environment);
             frame.set_environment(environment.intensity, &self.surroundings.soft_light);
         }
         let Some((surface_texture, view)) = self.acquire()? else { return self.check() };
-        let occlusion =
-            frame.occlusion.then(|| (views[0].camera.projection_matrix(), scene.occlusion_radius));
+        let effects = Effects {
+            look: film.then_some(&scene.look),
+            projection: views[0].camera.projection_matrix(),
+            occlusion_radius: frame.occlusion.then_some(scene.occlusion_radius),
+            lens: lens.filter(|_| !split),
+            exposure: None,
+        };
         let background =
             if frame.is_split() { scene.background } else { frame.views[0].background };
         let target = Target {
             view: &view,
             attachments: self.attachments.clone(),
             size: self.size,
-            clear: wgpu::Color {
-                r: background.r.into(),
-                g: background.g.into(),
-                b: background.b.into(),
-                a: 1.0,
-            },
+            clear: opaque(background),
         };
-        self.draw(&frame, film.then_some(&scene.look), occlusion, &target);
+        self.draw(&frame, &effects, &target);
         over(self, &view);
         self.finish(surface_texture)
     }
 
     /// Remembers what a frame leaves out, and warns when that starts.
-    fn note_quality(&mut self, lacks_occlusion: bool) {
+    fn note_quality(&mut self, lacks_occlusion: bool, lacks_lens: bool) {
         let mut drawn = self.quality;
         if lacks_occlusion {
             drawn.occlusion_samples = 0;
-            if self.frame_quality != drawn {
+            if self.frame_quality.occlusion_samples != 0 {
                 log::warn!("occlusion is left out of frames with several views");
+            }
+        }
+        if lacks_lens {
+            drawn.lens_samples = 0;
+            if self.frame_quality.lens_samples != 0 {
+                log::warn!("the blur of the lens is left out of frames with several views");
             }
         }
         self.frame_quality = drawn;
@@ -546,27 +568,115 @@ impl Renderer {
         }
     }
 
-    /// Draws to a target, with a look if there is one. The look and occlusion need textures of
-    /// the size of the output, so they are only for that.
-    fn draw(
+    /// Draws the average of many pictures, as a camera does while its shutter is open: a photo
+    /// mode. Each is taken through another point of the scene's [`Lens`](rust3d_core::Lens), if
+    /// it has one, and another point of each pixel, so what is out of focus is blurred as in
+    /// reality, edges are smooth, and soft shadows lose their grain. That takes about as long as
+    /// that many frames, so it is for pictures of things that stand still.
+    ///
+    /// 64 pictures do for small blurs; strong ones need hundreds. With that many, one
+    /// [sample](Quality::samples) per pixel is as smooth as four, faster, and keeps small lamps
+    /// that are out of focus brighter. This does not depend on
+    /// [`lens_samples`](Quality::lens_samples), which is for the quick way that
+    /// [`render`](Self::render) does it.
+    ///
+    /// ```no_run
+    /// use rust3d_core::*;
+    /// use rust3d_render::{Quality, Renderer};
+    ///
+    /// # let mut scene = Scene::new();
+    /// # let camera = PerspectiveCamera::new(50.0, 1.5, 0.1, 100.0);
+    /// scene.lens = Some(Lens::new(3.0, 0.02));
+    /// let mut renderer = Renderer::builder(1920, 1280).quality(Quality::HIGH).build()?;
+    /// renderer.render_photo(&scene, &camera, 200)?;
+    /// renderer.read_image()?.save_png("photo.png")?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`render`](Self::render). Also fails if the driver cannot draw to 32-bit numbers, which
+    /// some phones and browsers cannot.
+    pub fn render_photo(
         &mut self,
-        frame: &FrameData<'_>,
-        look: Option<&Look>,
-        occlusion: Option<(Mat4, f32)>,
-        target: &Target<'_>,
-    ) {
-        let output = target.view;
-        let bloom = look.is_some_and(|look| look.bloom > 0.0);
-        if look.is_some() && self.film.as_ref().is_none_or(|film| film.light.is_some() != bloom) {
-            let (format, samples) = (self.output.view_format(), self.quality.samples);
-            self.film = Some(Film::new(&self.device, format, self.size, samples, bloom));
+        scene: &Scene,
+        camera: &dyn Camera,
+        pictures: u32,
+    ) -> Result<(), RenderError> {
+        let sums = self.gpu.get_texture_format_features(photo::SUM_FORMAT);
+        if !self.can_light || !sums.allowed_usages.contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+        {
+            return Err(RenderError::Photo);
         }
-        if occlusion.is_some() && self.occlusion.is_none() {
+        self.draw_calls.store(0, Ordering::Relaxed);
+        self.note_quality(false, false);
+        let Some((surface_texture, view)) = self.acquire()? else { return self.check() };
+        let lens = scene.lens.filter(|lens| lens::is_used(lens, &camera.projection_matrix()));
+        let count = pictures.max(1);
+        for index in 0..count {
+            let exposure = Exposure { index, count };
+            let camera = exposure.camera(camera, lens.as_ref(), self.size);
+            let views = [View::new(&camera)];
+            let mut frame = FrameData::collect(scene, &views, self.max_size, &self.quality, true)?;
+            if let Some(turn) = frame.views[0].uniforms.last_mut() {
+                *turn = exposure.turn();
+            }
+            if let Some(environment) = &scene.environment {
+                let layout = &self.pipelines.surroundings_layout;
+                self.surroundings.set_environment(&self.device, &self.queue, layout, environment);
+                frame.set_environment(environment.intensity, &self.surroundings.soft_light);
+            }
+            let effects = Effects {
+                look: Some(&scene.look).filter(|look| self.quality.film && film::is_used(look)),
+                projection: camera.projection_matrix(),
+                occlusion_radius: frame.occlusion.then_some(scene.occlusion_radius),
+                lens: None,
+                exposure: Some(exposure),
+            };
+            let target = Target {
+                view: &view,
+                attachments: self.attachments.clone(),
+                size: self.size,
+                clear: opaque(scene.background),
+            };
+            self.draw(&frame, &effects, &target);
+        }
+        self.finish(surface_texture)
+    }
+
+    /// Draws to a target. Effects need textures of the size of the output, so they are only for
+    /// that.
+    fn draw(&mut self, frame: &FrameData<'_>, effects: &Effects<'_>, target: &Target<'_>) {
+        let output = target.view;
+        let Effects { look, projection, occlusion_radius, lens, exposure } = *effects;
+        let with_film = look.is_some() || lens.is_some() || exposure.is_some();
+        let plain = Look::new();
+        let look = look.unwrap_or(&plain);
+        let with_light = look.bloom > 0.0 || lens.is_some() || exposure.is_some();
+        let (format, samples) = (self.output.view_format(), self.quality.samples);
+        if with_film && self.film.as_ref().is_none_or(|film| film.light.is_some() != with_light) {
+            self.film = Some(Film::new(&self.device, format, self.size, samples, with_light));
+        }
+        let with_depth = occlusion_radius.is_some() || lens.is_some();
+        if with_depth && self.depth.is_none() {
+            self.depth = Some(depth_target(&self.device, self.size));
+        }
+        let depth = self.depth.clone().filter(|_| with_depth);
+        if let (Some(depth), None, Some(_)) = (&depth, &self.occlusion, occlusion_radius) {
             let samples = self.quality.occlusion_samples;
-            let occlusion = Occlusion::new(&self.device, DEPTH_FORMAT, self.size, samples);
+            let occlusion = Occlusion::new(&self.device, self.size, samples, depth);
             let layout = &self.pipelines.surroundings_layout;
-            self.surroundings.set_occlusion(&self.device, layout, &occlusion);
+            self.surroundings.set_occlusion(&self.device, layout, [&occlusion.open, depth]);
             self.occlusion = Some(occlusion);
+        }
+        if let (Some(film), Some(depth), Some(_)) = (&mut self.film, &depth, lens) {
+            let samples = self.quality.lens_samples;
+            film.prepare_blur(&self.device, format, self.size, samples, depth);
+        }
+        if let (Some(film), Some(_)) = (&mut self.film, exposure)
+            && let (None, Some(picture)) = (&film.photo, film.picture())
+        {
+            film.photo = Some(Photo::new(&self.device, format, self.size, picture));
         }
         for (i, view) in frame.views.iter().enumerate() {
             let (buffer, offset) = (&self.frame_uniforms.buffer, u64::from(view_offset(i)));
@@ -587,12 +697,12 @@ impl Renderer {
             bytemuck::cast_slice(&frame.objects),
         );
         if frame.is_split() {
-            self.pipelines.prepare_background(&self.device, bloom);
+            self.pipelines.prepare_background(&self.device, with_light);
         }
         for draw in frame.views.iter().flat_map(|view| &view.draws) {
             if draw.visible > 0 {
                 self.pipelines.prepare(&self.device, draw.pipeline);
-                if frame.occlusion && draw.pipeline.is_seen() {
+                if with_depth && draw.pipeline.is_seen() {
                     self.pipelines.prepare_shadow(&self.device, draw.depth_pipeline());
                 }
             }
@@ -607,19 +717,24 @@ impl Renderer {
         }
 
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        if frame.sun_shadow.is_some() {
+        // Those of the first picture of a photo will do for the others.
+        let new_shadows = exposure.is_none_or(|exposure| exposure.index == 0);
+        if new_shadows && frame.sun_shadow.is_some() {
             self.draw_shadows(frame, &mut encoder);
         }
-        if !frame.lamp_faces.is_empty() {
+        if new_shadows && !frame.lamp_faces.is_empty() {
             self.draw_lamp_shadows(frame, &mut encoder);
         }
-        if let Some((occlusion, (projection, radius))) = self.occlusion.as_ref().zip(occlusion) {
-            self.draw_depth(frame, &mut encoder, &occlusion.depth);
-            occlusion.draw(&self.queue, &mut encoder, projection, radius);
+        if let Some(depth) = &depth {
+            self.draw_depth(frame, &mut encoder, depth);
+        }
+        if let Some((occlusion, radius)) = self.occlusion.as_ref().zip(occlusion_radius) {
+            let turn = exposure.map_or(0.0, Exposure::turn);
+            occlusion.draw(&self.queue, &mut encoder, projection, radius, turn);
         }
         // The scene goes to the film first, if there is one.
-        let film = self.film.as_ref().zip(look);
-        let view = film.map_or(output, |(film, _)| &film.color);
+        let film = self.film.as_ref().filter(|_| with_film);
+        let view = film.map_or(output, |film| &film.color);
         let (color, resolve_target) = match &target.attachments.multisampled {
             Some(multisampled) => (multisampled, Some(view)),
             None => (view, None),
@@ -639,7 +754,7 @@ impl Renderer {
             })
         };
         let mut attachments = vec![attachment(color, resolve_target)];
-        if let Some(light) = film.and_then(|(film, _)| film.light.as_ref()) {
+        if let Some(light) = film.and_then(|film| film.light.as_ref()) {
             attachments.push(attachment(&light.target, light.resolve_target.as_ref()));
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -663,7 +778,7 @@ impl Renderer {
                 let Viewport { x, y, width, height } = view.viewport.unwrap_or(all);
                 pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
                 pass.set_scissor_rect(x, y, width, height);
-                pass.set_pipeline(&self.pipelines.backgrounds[&bloom]);
+                pass.set_pipeline(&self.pipelines.backgrounds[&with_light]);
                 pass.draw(0..3, 0..1);
             }
             pass.set_bind_group(2, &self.surroundings.bind_group, &[]);
@@ -674,8 +789,16 @@ impl Renderer {
             }
         }
         drop(pass);
-        if let Some((film, look)) = film {
-            film.develop(&self.queue, &mut encoder, look, output);
+        if let Some(film) = film {
+            if let Some((photo, exposure)) = film.photo.as_ref().zip(exposure) {
+                photo.expose(&mut encoder, exposure);
+            }
+            if let Some(((blur, _), lens)) = film.blur.as_ref().zip(lens) {
+                blur.draw(&self.queue, &mut encoder, projection, &lens);
+            }
+            if exposure.is_none_or(|exposure| exposure.index + 1 == exposure.count) {
+                film.develop(&self.queue, &mut encoder, look, lens.is_some(), output);
+            }
         }
         self.queue.submit([encoder.finish()]);
     }
@@ -1006,9 +1129,9 @@ impl Surroundings {
         &mut self,
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
-        occlusion: &Occlusion,
+        open_and_depth: [&wgpu::TextureView; 2],
     ) {
-        self.occlusion = [occlusion.open.clone(), occlusion.depth.clone()];
+        self.occlusion = open_and_depth.map(Clone::clone);
         self.rebind(device, layout);
     }
 
@@ -1102,6 +1225,7 @@ impl Surroundings {
             ..linear.clone()
         });
         let reflection_sampler = device.create_sampler(&linear);
+        let nearest_sampler = crate::nearest_sampler(device);
         let resources = [
             wgpu::BindingResource::TextureView(shadow_map),
             wgpu::BindingResource::Sampler(&shadow_sampler),
@@ -1112,6 +1236,7 @@ impl Surroundings {
             wgpu::BindingResource::TextureView(depth),
             wgpu::BindingResource::TextureView(lamp_shadows),
             wgpu::BindingResource::TextureView(lamp_shadows),
+            wgpu::BindingResource::Sampler(&nearest_sampler),
         ];
         let entries: Vec<_> = (0..)
             .zip(resources)
@@ -1472,7 +1597,7 @@ struct PipelineKey {
     colors: bool,
     /// Planes cut off parts of it.
     clipped: bool,
-    /// Also draws light, for bloom.
+    /// Also draws light, for bloom and lenses.
     bloom: bool,
     /// Light from all around is dimmed by [`Occlusion`].
     occlusion: bool,
@@ -1576,7 +1701,7 @@ struct Pipelines {
     /// For shadows, without and with the material's textures.
     shadow_layouts: [wgpu::PipelineLayout; 2],
     shadows: HashMap<ShadowKey, wgpu::RenderPipeline>,
-    /// What clears one of several views, by whether it also draws light, for bloom.
+    /// What clears one of several views, by whether it also draws light.
     backgrounds: HashMap<bool, wgpu::RenderPipeline>,
     layout: wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
@@ -1684,6 +1809,12 @@ impl Pipelines {
                         count: None,
                     },
                     numbers(8),
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 9,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                        count: None,
+                    },
                 ],
             });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -2003,6 +2134,46 @@ impl Draw<'_> {
     }
 }
 
+/// What to do to the picture beyond drawing the scene.
+#[derive(Clone, Copy, Default)]
+struct Effects<'a> {
+    /// Bloom, vignette and grain.
+    look: Option<&'a Look>,
+    /// Of the camera, for occlusion and the lens.
+    projection: Mat4,
+    occlusion_radius: Option<f32>,
+    /// Blurs what is out of focus.
+    lens: Option<Lens>,
+    /// Which picture of a photo this is. Only the last one goes to the output.
+    exposure: Option<Exposure>,
+}
+
+/// Whether views cover parts of the output, instead of one all of it.
+fn is_split(views: &[View<'_>]) -> bool {
+    views.len() != 1 || views[0].viewport.is_some()
+}
+
+fn opaque(color: Color) -> wgpu::Color {
+    wgpu::Color { r: color.r.into(), g: color.g.into(), b: color.b.into(), a: 1.0 }
+}
+
+/// To draw the depth of what the camera sees to, and read it.
+fn depth_target(device: &wgpu::Device, (width, height): (u32, u32)) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("rust3d depth"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            texture_binding_view_dimension: None,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
 /// A light of the scene, for all views.
 #[derive(Clone, Copy)]
 struct SceneLight {
@@ -2077,7 +2248,7 @@ impl<'a> FrameData<'a> {
         views: &[View<'_>],
         max_texture_size: u32,
         quality: &Quality,
-        bloom: bool,
+        with_light: bool,
     ) -> Result<Self, RenderError> {
         if !(1..=MAX_VIEWS).contains(&views.len()) {
             return Err(RenderError::Views { count: views.len(), max: MAX_VIEWS });
@@ -2187,7 +2358,7 @@ impl<'a> FrameData<'a> {
                         posed: pose.is_some(),
                         colors: has_colors(&mesh.geometry),
                         clipped: !planes.is_empty(),
-                        bloom,
+                        bloom: with_light,
                         occlusion: false,
                         lamp_shadows: false,
                         hemisphere: false,
@@ -2260,7 +2431,7 @@ impl<'a> FrameData<'a> {
             occlusion: false,
             lacks_occlusion: false,
         };
-        let split = views.len() > 1 || views[0].viewport.is_some();
+        let split = is_split(views);
         for (i, look) in views.iter().enumerate() {
             let view = frame.view(
                 i,
@@ -2446,7 +2617,7 @@ impl<'a> FrameData<'a> {
         uniforms.extend(hemisphere.iter().flat_map(|change| change.extend(0.0).to_array()));
         uniforms.extend(fog.map_or([0.0; 8], |fog| fog_uniforms(&fog, view)));
         let background = look.background.unwrap_or(scene.background);
-        uniforms.extend([background.r, background.g, background.b, 1.0]);
+        uniforms.extend([background.r, background.g, background.b, 0.0]);
         debug_assert_eq!(uniforms.len(), FRAME_FLOATS);
         Ok(ViewData {
             uniforms,

@@ -76,7 +76,9 @@ sRGB and stored linear. Light intensities have three.js's meaning.
    variant of the pipeline that also samples the other maps, so simple ones do not pay for them. Those with a light map have their own entry points and one more vertex buffer ([ADR 16](decisions/0016-light-maps.md)). Normal maps need no
    tangents: the shader derives them from how texture coordinates change between pixels. Height maps are another variant ([ADR 19](decisions/0019-relief.md)). An sRGB target format encodes the output.
 6. **Film**, if the scene has a look that needs it: bloom, vignette and grain, in `film.rs` and `film.wgsl`. The scene is then drawn to a
-   texture first and, for bloom, its light before tone mapping to a second one ([ADR 18](decisions/0018-looks.md)).
+   texture first and, for bloom, its light before tone mapping to a second one ([ADR 18](decisions/0018-looks.md)). If the scene has a lens, what is out of
+   focus is blurred before that, in `lens.rs` and `lens.wgsl`, which needs the same depth as occlusion. `render_photo` repeats steps 1 to 5 and averages the
+   pictures, in `photo.rs` and `photo.wgsl` ([ADR 32](decisions/0032-lenses.md)).
 7. **Overlay**, with `render_with_overlay`: shapes, images and text, over the finished picture. `render_overlay` does only this, after filling the
    picture with a colour. Every item is one instance for one shader, in `overlay.rs` and `overlay.wgsl`; `atlas.rs` keeps letters and small images together
    in textures ([ADR 28](decisions/0028-overlays.md), [ADR 29](decisions/0029-swash-for-text.md)). Pictures in it can show other scenes, which `render_live`

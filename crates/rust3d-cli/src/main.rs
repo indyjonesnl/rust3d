@@ -53,6 +53,10 @@ enum Command {
         /// Samples per pixel, instead of those of the quality: 1 or 4
         #[arg(long)]
         samples: Option<u32>,
+        /// Take a photo: the average of this many pictures, such as 200. Slow, but blurs what the
+        /// scene's lens has out of focus as in reality, and smooths edges and soft shadows
+        #[arg(long, value_name = "PICTURES", value_parser = clap::value_parser!(u32).range(1..))]
+        photo: Option<u32>,
         /// Graphics driver: auto, software, or part of an adapter's name
         #[arg(long, default_value = "auto")]
         adapter: AdapterPreference,
@@ -135,14 +139,18 @@ fn main() -> ExitCode {
 /// Runs a command, returning whether the answer is good and what to print.
 fn run(command: Command) -> Result<(bool, Value), Box<dyn Error>> {
     Ok(match command {
-        Command::Render { scene, output, shot, quality, samples, adapter } => {
+        Command::Render { scene, output, shot, quality, samples, photo, adapter } => {
             let quality = Quality { samples: samples.unwrap_or(quality.samples), ..quality };
             let Opened { scene, camera, warnings, .. } = load(&scene, &shot)?;
             let mut renderer = Renderer::builder(shot.width, shot.height)
                 .quality(quality)
                 .adapter(adapter)
                 .build()?;
-            renderer.render_image(&scene, camera.as_ref())?.save_png(&output)?;
+            match photo {
+                Some(pictures) => renderer.render_photo(&scene, camera.as_ref(), pictures)?,
+                None => renderer.render(&scene, camera.as_ref())?,
+            }
+            renderer.read_image()?.save_png(&output)?;
             let mut warnings = report(&scene, camera.as_ref(), warnings).warnings;
             let used = renderer.quality();
             if used != quality {
@@ -169,6 +177,7 @@ fn run(command: Command) -> Result<(bool, Value), Box<dyn Error>> {
                         "relief_samples": used.relief_samples,
                         "occlusion_samples": used.occlusion_samples,
                         "film": used.film,
+                        "lens_samples": used.lens_samples,
                     },
                     "warnings": warnings,
                 }),

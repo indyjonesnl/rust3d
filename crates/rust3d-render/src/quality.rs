@@ -48,6 +48,10 @@ pub struct Quality {
     /// Whether to draw the bloom, vignette and grain of a scene's
     /// [`Look`](rust3d_core::Look). Costs nothing in scenes without those.
     pub film: bool,
+    /// Blurs what a scene's [`Lens`](rust3d_core::Lens) has out of focus: how often to look for
+    /// each pixel, up to 128. More is smoother; 32 shows some grain where things blur a lot.
+    /// Costs nothing with 0, or in scenes without a lens.
+    pub lens_samples: u32,
 }
 
 impl Quality {
@@ -61,6 +65,7 @@ impl Quality {
         relief_samples: 0,
         occlusion_samples: 0,
         film: false,
+        lens_samples: 0,
     };
     /// The default.
     pub const STANDARD: Self = Self {
@@ -72,6 +77,7 @@ impl Quality {
         relief_samples: 32,
         occlusion_samples: 0,
         film: true,
+        lens_samples: 32,
     };
     /// For detailed models on a good GPU.
     pub const HIGH: Self = Self {
@@ -83,6 +89,7 @@ impl Quality {
         relief_samples: 64,
         occlusion_samples: 16,
         film: true,
+        lens_samples: 64,
     };
 
     /// The nearest that a device can do.
@@ -97,6 +104,7 @@ impl Quality {
             relief_samples: self.relief_samples.min(128),
             occlusion_samples: self.occlusion_samples.min(64).next_multiple_of(8),
             film: self.film && can_film,
+            lens_samples: if can_film { self.lens_samples.min(128) } else { 0 },
         }
     }
 }
@@ -148,10 +156,12 @@ mod tests {
             relief_samples: 64,
             occlusion_samples: 16,
             film: true,
+            lens_samples: 64,
         };
         assert_eq!(wanted.limited(8192, true, true), expected);
         assert_eq!(wanted.limited(8192, false, true).anisotropy, 1);
-        assert!(!wanted.limited(8192, true, false).film);
+        let without = wanted.limited(8192, true, false);
+        assert_eq!((without.film, without.lens_samples), (false, 0));
         let nothing = Quality { anisotropy: 0, shadow_size: 0, ..Quality::FAST };
         assert_eq!(nothing.limited(8192, true, true), Quality { shadow_size: 1, ..Quality::FAST });
     }

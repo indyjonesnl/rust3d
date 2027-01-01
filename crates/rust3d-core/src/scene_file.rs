@@ -14,8 +14,8 @@ use crate::{
     AlphaMode, AmbientLight, Animation, BasicMaterial, Bevel, BoxGeometry, BufferGeometry, Camera,
     CapsuleGeometry, Channel, CircleGeometry, ClipPlane, Color, ConeGeometry, Curve, CurveError,
     CylinderGeometry, DirectionalLight, Environment, ExtrudeGeometry, Filter, Fog, Geometry,
-    HemisphereLight, IcosahedronGeometry, LatheGeometry, Light, Look, MapSlot, Material, Mesh,
-    Object3D, ObjectId, ObjectKind, OctahedronGeometry, OrthographicCamera, Outline,
+    HemisphereLight, IcosahedronGeometry, LatheGeometry, Lens, Light, Look, MapSlot, Material,
+    Mesh, Object3D, ObjectId, ObjectKind, OctahedronGeometry, OrthographicCamera, Outline,
     PerspectiveCamera, PlaneGeometry, PointLight, RingGeometry, Scene, ShadowArea, ShapeGeometry,
     SphereGeometry, StandardMaterial, Texture, ToneMapping, TorusGeometry, Transform, Wrap,
 };
@@ -51,6 +51,9 @@ pub struct SceneFile {
     /// Exposure, bloom, vignette and grain.
     #[serde(default)]
     pub look: Look,
+    /// What blurs things that are out of focus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lens: Option<Lens>,
     /// How near things must be to keep light from all around away from each other.
     #[serde(default = "defaults::occlusion_radius")]
     pub occlusion_radius: f32,
@@ -1145,6 +1148,10 @@ impl SceneFile {
         checker.not_negative("look", "bloom", bloom);
         checker.unit("look", "vignette", vignette);
         checker.unit("look", "grain", grain);
+        if let Some(Lens { focus, aperture }) = self.lens {
+            checker.positive("lens", "focus", focus);
+            checker.not_negative("lens", "aperture", aperture);
+        }
         if let Some(Fog { near, far, .. }) = self.fog {
             checker.require(near.is_finite(), "fog", "near", "finite", near);
             checker.require(far.is_finite() && far > near, "fog", "far", "greater than near", far);
@@ -1212,6 +1219,7 @@ impl SceneFile {
         scene.fog = self.fog;
         scene.tone_mapping = self.tone_mapping;
         scene.look = self.look;
+        scene.lens = self.lens;
         scene.occlusion_radius = self.occlusion_radius;
         let mut geometries = HashMap::new();
         let mut pending: Vec<_> = self.objects.iter().rev().map(|o| (o, None)).collect();
@@ -1939,6 +1947,13 @@ mod tests {
         let wrong = look(r#"{"exposure": -1, "bloom": -1, "vignette": 2, "grain": 2}"#);
         assert_eq!(SceneFile::parse(&wrong).unwrap().problems().len(), 4);
         assert!(SceneFile::parse(&look(r#"{"blom": 1}"#)).is_err());
+
+        let lens = |lens: &str| MINIMAL.replacen('{', &format!(r#"{{"lens": {lens}, "#), 1);
+        let file = SceneFile::parse(&lens(r#"{"focus": 3, "aperture": 0.02}"#)).unwrap();
+        assert_eq!(file.build().unwrap().0.lens, Some(Lens::new(3.0, 0.02)));
+        let wrong = lens(r#"{"focus": 0, "aperture": -1}"#);
+        assert_eq!(SceneFile::parse(&wrong).unwrap().problems().len(), 2);
+        assert!(SceneFile::parse(&lens(r#"{"focus": 3}"#)).is_err());
 
         let file = with_objects(
             r##"[{"mesh": {"geometry": {"type": "plane", "size": [1, 1]},

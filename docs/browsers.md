@@ -10,7 +10,7 @@ scripts/web.sh scenes
 python3 -m http.server --directory out/web/scenes
 ```
 
-Then open <http://localhost:8000>: all example scenes, to turn with the mouse. `scripts/web.sh rotating_cube` does
+Then open <http://localhost:8000>: all example scenes, to turn with the mouse. `#castle&quality=high` at the end of the address shows one at its best. `scripts/web.sh rotating_cube` does
 the same for that example. The first run builds `wasm-bindgen`, in the version that `Cargo.lock` asks for, inside `target/`.
 
 CI publishes the same page at <https://indyjonesnl.github.io/rust3d/> after every push to `main` that passes.
@@ -41,7 +41,7 @@ Then no page can draw in 3D there, and rust3d cannot change that. In Firefox's s
 ## Tested
 
 **In CI, on every push**: `scripts/web-test.mjs` opens the scenes page in Chrome with WebGL on the CPU and compares
-all scenes with the approved pictures. At most 0.2% of pixels differ, along edges; 0.4% in `streetlamp`, where relief has edges everywhere. It also turns and zooms with
+all scenes with the approved pictures. At most 0.2% of pixels differ, along edges; 0.4% in `streetlamp`, where relief has edges everywhere. It compares three of them with `rust3d render --quality high` too. It also turns and zooms with
 simulated fingers, and checks that the asteroids, the fair and the park move. After `scripts/web.sh scenes` and `cargo build -p rust3d-cli`, it runs anywhere with Chrome and Node.
 
 **By hand**, on one Linux laptop with an Intel and an NVIDIA GPU:

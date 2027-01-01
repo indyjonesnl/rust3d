@@ -15,6 +15,7 @@ mod color;
 mod environment;
 mod fog;
 mod geometry;
+mod lens;
 mod light;
 mod look;
 mod material;
@@ -40,6 +41,7 @@ pub use geometry::{
     GeometryError, Influences, PlaneGeometry, SphereGeometry, TorusGeometry,
 };
 pub use glam as math;
+pub use lens::Lens;
 pub use light::{AmbientLight, DirectionalLight, HemisphereLight, Light, PointLight, ShadowArea};
 pub use look::Look;
 pub use material::{AlphaMode, BasicMaterial, MapSlot, Material, StandardMaterial};

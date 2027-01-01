@@ -47,4 +47,6 @@ fn every_shader_works_in_webgl() {
     assert!(translate(include_str!("../src/shader.wgsl")) >= 10);
     assert!(translate(include_str!("../src/film.wgsl")) >= 3);
     assert!(translate(include_str!("../src/occlusion.wgsl")) >= 3);
+    assert!(translate(include_str!("../src/lens.wgsl")) >= 3);
+    assert!(translate(include_str!("../src/photo.wgsl")) >= 3);
 }

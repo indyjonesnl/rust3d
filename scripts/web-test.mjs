@@ -28,6 +28,8 @@ await new Promise((done) => server.listen(0, "127.0.0.1", done));
 const profile = mkdtempSync(path.join(os.tmpdir(), "rust3d-web-test-"));
 const flags = ["--headless=new", "--remote-debugging-port=0", "--no-first-run", `--user-data-dir=${profile}`];
 flags.push("--use-angle=swiftshader", "--enable-unsafe-swiftshader");
+// On a Mac, it may wait for the passwords of the system otherwise.
+flags.push("--use-mock-keychain");
 const chrome = spawn(process.env.CHROME ?? "google-chrome", [...flags, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
 const address = await new Promise((done, fail) => {
   let text = "";
@@ -144,6 +146,23 @@ try {
       check("a tap selects an object", name && tapped !== turned, name);
       await call("Emulation.setTouchEmulationEnabled", { enabled: false });
     }
+  }
+
+  // Soft shadows and occlusion, which the approved pictures do not have.
+  for (const scene of ["table", "lens", "streetlamp"]) {
+    const [expected, actual] = ["expected", "actual"].map((kind) => path.join(out, `${scene}-high-${kind}.png`));
+    const size_of = ["--width", "640", "--height", "360"];
+    const file = `examples/scenes/${scene}.json`;
+    const render = spawnSync(rust3d, ["render", file, "-o", expected, "--quality", "high", ...size_of], { encoding: "utf8" });
+    if (render.status !== 0) throw new Error(render.stderr);
+    await size(640, 360);
+    await call("Page.navigate", { url: "about:blank" });
+    await call("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/#${scene}&time=0&quality=high` });
+    await loaded();
+    await size(640, 360 + (await evaluate('document.querySelector("header").offsetHeight')));
+    await picture(actual);
+    const diff = spawnSync(rust3d, ["diff", "--threshold", "8", "--max-fraction", "0.01", expected, actual], { encoding: "utf8" });
+    check(`${scene} at high quality`, diff.status === 0, diff.stdout.replace(/\s+/g, " ") + diff.stderr);
   }
 
   // One moves many objects at once, one moves some of them, and one bends figures.

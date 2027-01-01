@@ -1,6 +1,6 @@
 # Project status
 
-Last updated: 2026-12-31. Milestone 0.1 of the [roadmap](ROADMAP.md) is complete, 0.2 is in
+Last updated: 2027-01-01. Milestone 0.1 of the [roadmap](ROADMAP.md) is complete, 0.2 is in
 progress. Public on GitHub; no crates published.
 
 ## Implemented
@@ -23,6 +23,7 @@ progress. Public on GitHub; no crates published.
   show the same
 - **Tone mapping**: none, Khronos' PBR Neutral, or film (ACES)
 - **Looks**: exposure, bloom from light beyond white, vignette and grain
+- **Lenses**: what is out of focus is blurred, quickly in live scenes, and exactly in photos that average many pictures (`render_photo`, `render --photo`)
 - **Relief**: height maps, for surfaces with depth that shade themselves from every light
 - **Occlusion**: with `Quality::HIGH`, less light from all around in corners and where objects touch
 - **Light maps**: light worked out beforehand, with its own texture coordinates, for soft shadows and bounced light at hardly any cost
@@ -31,7 +32,7 @@ progress. Public on GitHub; no crates published.
 - **Several views**: up to 32 cameras in one frame, each with its own part of the output, background, fog and lights; from Rust
 - **For agents**: JSON scenes, validation, reports, the `rust3d` command
 - **Snapshots**: `rust3d::snapshot` gives Rust programs what `render` and `inspect` give scene files; see [agents.md](agents.md)
-- **Gallery**: `rust3d gallery` draws all scenes, compares them with approved pictures and writes a page; thirteen example scenes
+- **Gallery**: `rust3d gallery` draws all scenes, compares them with approved pictures and writes a page; fourteen example scenes
 - **Picking**: `Camera::ray` and `Scene::raycast`, clicks and taps in windows and browsers, and `rust3d pick` for a pixel
 - **Animation**: position, rotation and scale over time, blended by weight; from Rust, JSON and glTF. `--time` shows any moment
 - **Many objects**: equal meshes are drawn together, and what is out of view is skipped; `examples/asteroids` has 10,000
@@ -53,10 +54,12 @@ Experimental: windows, Android, [browsers](browsers.md), and rendering on VROOOM
 | Skeletons | Rays against a picture of 150 bent tubes, light and shadow of a bent one; Khronos' Fox, CesiumMan and BrainStem looked at by eye at several times |
 | Many objects | 256 squares with their own colours, some out of view; a shadow from out of view; the asteroids before and after: 11 of 921,600 pixels differ |
 | Relief | Where a step shades what is below it, for a directional and a point light; how far depth moves what is seen at an angle; the light on a slope; all against geometry. `streetlamp` looked at by eye. CI draws `streetlamp` in Chrome |
-| Occlusion | Half of the light in a corner, all of it away from it, none taken from lights and light maps; `table`, `castle` and `streetlamp` looked at by eye. Not run in a browser |
+| Occlusion | Half of the light in a corner, all of it away from it, none taken from lights and light maps; `table`, `castle` and `streetlamp` looked at by eye. CI draws it in Chrome |
 | Looks | Exposure, film curve, bloom, vignette and grain against hand-computed values; glow of lamps 20 times as strong, half transparent, and with a light map; `neon` and `still_life` looked at by eye. CI draws `neon` in Chrome |
-| Shadows of lamps | Five boxes around a lamp: every pixel of the wall against rays, in five of the six directions; no surface shadows itself at three qualities, four heights and three angles; the width of an edge against geometry. `streetlamp` looked at by eye. CI draws `streetlamp` in Chrome. Not the soft ones |
-| Soft shadows | The width and shape of an edge at two distances against geometry; surfaces up to 85 degrees from a wide light do not shadow themselves; `table`, `castle` and `still_life` looked at by eye. The shader translates to WebGL 2's language, but has not run in a browser |
+| Depth in WebGL | Soft shadows, occlusion and lenses read depth, which was 0 everywhere in browsers without WebGPU until 2027-01-01. `web-test.mjs` compares `table`, `lens` and `streetlamp` at high quality |
+| Lenses | The width and shape of an edge at two distances, in live scenes and photos, against geometry; what is in focus stays sharp; lamps keep their light; the 13 older scenes are bit for bit the same at `FAST` and `STANDARD`, and at most 2/255 off in 0.01% of pixels at `HIGH`. `lens` and `still_life` looked at by eye |
+| Shadows of lamps | Five boxes around a lamp: every pixel of the wall against rays, in five of the six directions; no surface shadows itself at three qualities, four heights and three angles; the width of an edge against geometry. `streetlamp` looked at by eye. CI draws `streetlamp` in Chrome, also with soft ones |
+| Soft shadows | The width and shape of an edge at two distances against geometry; surfaces up to 85 degrees from a wide light do not shadow themselves; `table`, `castle` and `still_life` looked at by eye. CI draws `table` in Chrome |
 | Light maps and quality | Hand-computed colours; on an M1 Pro, all nine older scenes are bit for bit the same as before. The shader translates to WebGL 2's language, but has not run in a browser since |
 | Overlays | Edges, corners, borders, shadows, clips, fading, images and text against values worked out by hand or numerically; the pictures of the `overlay` example looked at by eye, and text in six fonts. Firefox with WebGL 2 gives exactly the pixels that Metal does |
 | Live pictures | Transparency, colours, edges over light and dark, order, clips, opacity, new content and new sizes against values worked out by hand; the main scene is bit for bit the same with and without them. `overlay-people` looked at by eye. Firefox with WebGL 2 differs from Metal by at most 1/255; shown after a window was replaced on macOS |
@@ -87,13 +90,14 @@ Experimental: windows, Android, [browsers](browsers.md), and rendering on VROOOM
 ## Known issues
 
 - Overlays have no right-to-left text, coloured emoji or fallback between fonts, and fade groups item by item.
-- Live pictures have no bloom, vignette, grain or occlusion, and flicker when shown much smaller than they are.
+- Live pictures have no bloom, vignette, grain, occlusion or lens, and flicker when shown much smaller than they are.
 - Overlays are not in JSON scenes, and `inspect` does not see them.
 - The first frame with hundreds of new icons takes long, about 0.2 s for 300 of 256 pixels on an M1 Pro.
 - Relief does not change outlines, and its shadows fall only on itself.
 - Soft shadows of several lamps are slow, about 8 ms each on an M1 Pro ([ADR 21](decisions/0021-lamp-shadows.md)). Shadow maps of lamps are drawn again in every frame, also when nothing moves.
 - Occlusion is left out when a frame has several views; `Renderer::frame_quality` tells.
 - Occlusion knows only what is in the picture, so it can change at the borders when the camera moves.
+- The blur of a lens goes by what is solid, so transparent things blur as much as what is behind them. It is left out when a frame has several views.
 - Grain stands still when things move.
 - Soft shadows of thin objects under very wide lights show grain, and highlights ignore how wide a light is.
 - Bright areas clip to white unless a scene sets `tone_mapping`, and metals look dark unless it has an `environment`.
@@ -130,8 +134,8 @@ Experimental: windows, Android, [browsers](browsers.md), and rendering on VROOOM
 
 ## Next tasks
 
-Towards pictures that look real, each as a choice in `Quality`: depth of field;
-reflections of nearby objects. `still_life` shows what they should replace.
+Towards pictures that look real, each as a choice in `Quality`:
+reflections of nearby objects, glass that bends light, and light that shines through fruit and leaves. `still_life` shows what they should replace.
 
 1. **Spotlights and morph targets**, the most common things that glTF import still leaves out.
 2. **Environments from `.hdr` files**, and showing them as the background.

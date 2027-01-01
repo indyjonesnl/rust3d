@@ -6,11 +6,11 @@
 //! ```
 //!
 //! There are no files: shapes and textures are made by code. rust3d can use light maps but
-//! not make them, and has no depth of field, so this example brings those along:
+//! not make them, so this example brings that along:
 //!
 //! - `light.rs` follows light through the room and `bake.rs` makes light maps of it.
-//! - rust3d draws those, with reflections of the room and glints of the sun.
-//! - `photo.rs` averages many pictures, each through another point of a lens.
+//! - rust3d draws those, with reflections of the room and glints of the sun, and takes a photo
+//!   of it through a lens.
 //!
 //! `--quick` does all of it roughly. `--view` opens a window to look around in.
 
@@ -18,7 +18,6 @@ mod bake;
 mod grid;
 mod light;
 mod noise;
-mod photo;
 mod things;
 
 use std::time::Instant;
@@ -56,10 +55,11 @@ fn main() -> rust3d::Result<()> {
     }
 
     let start = Instant::now();
-    let mut renderer = Renderer::builder(width, height).quality(Quality::HIGH).build()?;
-    let shot =
-        photo::Shot { camera, aperture: 0.0075, focus: 1.30, frames: if quick { 24 } else { 160 } };
-    shot.take(&mut renderer, &scene)?.save_png(path)?;
+    // Each picture is aimed a little differently, which smooths edges too.
+    let quality = Quality { samples: 1, ..Quality::HIGH };
+    let mut renderer = Renderer::builder(width, height).quality(quality).build()?;
+    renderer.render_photo(&scene, &camera, if quick { 24 } else { 160 })?;
+    renderer.read_image()?.save_png(path)?;
     println!("photo: {:.1} s on {}", start.elapsed().as_secs_f32(), renderer.adapter().name);
     println!("wrote {path}");
     Ok(())
@@ -77,6 +77,7 @@ fn still_life(paths: u32) -> rust3d::Result<Scene> {
     // Everything is small and close together.
     scene.occlusion_radius = 0.1;
     scene.look = Look::new().exposure(0.66).bloom(0.03).vignette(0.275).grain(0.01);
+    scene.lens = Some(Lens::new(1.30, 0.015));
     scene.environment = Some(bake::reflections(&room, paths * 2));
     bake::add_sun(&mut scene);
     for thing in &things {

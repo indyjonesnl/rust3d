@@ -6,7 +6,7 @@ use std::{
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
 use crate::{
-    Aabb, Animation, ClipPlane, Color, Environment, Fog, Geometry, Light, Look, Material,
+    Aabb, Animation, ClipPlane, Color, Environment, Fog, Geometry, Lens, Light, Look, Material,
     ToneMapping, Transform,
 };
 
@@ -286,6 +286,8 @@ pub struct Scene {
     pub tone_mapping: ToneMapping,
     /// Exposure, bloom, vignette and grain.
     pub look: Look,
+    /// What blurs things that are out of focus, if anything.
+    pub lens: Option<Lens>,
     /// How near things must be to keep light from all around away from each other, as in
     /// corners and under objects. In the units of the scene; the default is 0.5, for scenes
     /// in metres. With 0 they never do. Renderers can be told to leave this out.
@@ -305,6 +307,7 @@ impl Default for Scene {
             fog: None,
             tone_mapping: ToneMapping::default(),
             look: Look::default(),
+            lens: None,
             occlusion_radius: 0.5,
             animations: Vec::new(),
             slots: Vec::new(),

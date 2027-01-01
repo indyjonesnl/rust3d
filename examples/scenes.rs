@@ -2,7 +2,8 @@
 //!
 //!     cargo run --example scenes -- fair
 //!
-//! `fair&time=3` shows the scene as it is after 3 seconds, without moving.
+//! `fair&time=3` shows the scene as it is after 3 seconds, without moving, and
+//! `fair&quality=high` has everything that makes it look better.
 //!
 //! Also runs in a browser: `scripts/web.sh scenes` makes a page with all of them.
 //! There, programs cannot read files, so this also shows how to give scene files
@@ -30,6 +31,7 @@ const FILES: &[(&str, &[u8])] = files![
     "castle.json",
     "city.json",
     "fair.json",
+    "lens.json",
     "materials.json",
     "models.json",
     "neon.json",
@@ -81,15 +83,21 @@ impl Loader for BuiltIn {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let wanted = wanted().unwrap_or_else(|| "castle".to_owned());
-    let (name, time) = match wanted.split_once("&time=") {
-        Some((name, time)) => (name, Some(time.parse::<f32>()?)),
-        None => (wanted.as_str(), None),
-    };
+    let mut options = wanted.split('&');
+    let name = options.next().unwrap_or_default();
+    let (mut time, mut quality) = (None, Quality::default());
+    for option in options {
+        match option.split_once('=') {
+            Some(("time", value)) => time = Some(value.parse::<f32>()?),
+            Some(("quality", value)) => quality = value.parse()?,
+            _ => return Err(format!("unknown option {option}").into()),
+        }
+    }
     let (scene, camera, target) = open(name)?;
     let mut controls = OrbitControls::new(target);
     let mut fitted = false;
     let mut selected: Option<(ObjectId, Material)> = None;
-    rust3d::window::run(name, scene, camera, move |scene, camera, frame| {
+    rust3d::window::run_with_quality(name, quality, scene, camera, move |scene, camera, frame| {
         // The scenes are made for wide pictures. Step back on upright phones.
         if !std::mem::replace(&mut fitted, true) {
             let projection = camera.projection_matrix();

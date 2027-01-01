@@ -102,3 +102,10 @@ Then: scenes in overlays. `Renderer::render_live` draws a scene into a `LivePict
 
 Then: overlays are an option, the feature `overlay` of `rust3d` and `rust3d-render`. `Renderer::frame_quality` tells when a frame left out occlusion, and a
 warning is logged. glTF models keep their vertex colours.
+
+Then: lenses. `Scene::lens` and `Lens` (`lens` in JSON) blur what is out of focus, as well as `Quality::lens_samples` says; not with `Quality::FAST`.
+`Renderer::render_photo` and `rust3d render --photo` average many pictures for an exact one. `Scene`, `SceneFile`, `SceneReport` and `Quality` have a new
+field. New example scene: `lens`.
+
+Fixed: in browsers without WebGPU, soft shadows and occlusion were wrong, because depth could not be read there. The page with scenes takes
+`&quality=high`.

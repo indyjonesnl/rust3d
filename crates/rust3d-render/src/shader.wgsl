@@ -69,7 +69,7 @@ struct Frame {
     fog: vec4f,
     // A plane: its distance to a point is 0 where the fog starts and 1 where it hides everything.
     fog_depth: vec4f,
-    // rgb
+    // rgb, and how far to turn `first_direction`, in turns
     background: vec4f,
 }
 
@@ -119,6 +119,9 @@ struct Object {
 // x, -x, y, -y, z and -z. The second is the same, to read distances from.
 @group(2) @binding(7) var lamp_shadows: texture_depth_2d;
 @group(2) @binding(8) var lamp_distances: texture_2d<f32>;
+// Takes one pixel of the three that hold distances. WebGL reads depth only through a sampler:
+// see `nearest_sampler` in `lib.rs`.
+@group(2) @binding(9) var nearest_sampler: sampler;
 
 // In the order of MapSlot::ALL. White if there is no texture.
 @group(3) @binding(0) var color_map: texture_2d<f32>;
@@ -592,7 +595,7 @@ const GOLDEN_TURN = mat2x2f(-0.7373688, 0.6754903, -0.6754903, -0.7373688);
 // Where that starts. Different for each pixel, because grain is less visible than steps
 // (Jimenez, 2014).
 fn first_direction(pixel: vec2f) -> vec2f {
-    let turn = 2.0 * PI * fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715))));
+    let turn = 2.0 * PI * fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715)))) + 2.0 * PI * frame.background.w;
     return vec2f(cos(turn), sin(turn));
 }
 
@@ -634,8 +637,7 @@ fn soft_shadow(world: vec3f, n: vec3f, pixel: vec2f) -> f32 {
         let offset = direction * sqrt((f32(i) + 0.5) / count) * widest;
         direction = golden * direction;
         // The outermost texels are empty.
-        let texel = clamp((uv + offset) * size, vec2f(0.0), size - 1.0);
-        let depth = textureLoad(shadow_distances, vec2i(texel), 0).r;
+        let depth = textureSampleLevel(shadow_distances, nearest_sampler, uv + offset, 0.0).r;
         let distance = p.z + dot(slope, offset) - depth;
         if depth < 1.0 && distance > 0.0 {
             distances += distance;
@@ -748,7 +750,7 @@ fn lamp_shadow(row: u32, lamp_at: vec3f, world: vec3f, n: vec3f, pixel: vec2f) -
         let v = p + (right * direction.x + up * direction.y) * away;
         direction = GOLDEN_TURN * direction;
         let place = lamp_place(row, v);
-        let depth = textureLoad(lamp_distances, vec2i(place.xy * vec2f(textureDimensions(lamp_distances))), 0).r;
+        let depth = textureSampleLevel(lamp_distances, nearest_sampler, place.xy, 0.0).r;
         // How far along the way from the light the caster is.
         let found = lamp.x / (1.0 - depth * (lamp.y - lamp.x) / lamp.y) / place.z;
         // Only what is between the surface and some of the light counts.
@@ -947,13 +949,18 @@ fn distance_of(depth: f32) -> f32 {
     return -(d.x * depth + d.y) / (d.z * depth + d.w);
 }
 
+fn seen_depth(pixel: vec2i) -> f32 {
+    let at = (vec2f(pixel) + 0.5) / vec2f(textureDimensions(depths));
+    return textureSampleLevel(depths, nearest_sampler, at, 0.0).r;
+}
+
 // How much light from all around reaches the surface at a pixel. At edges, a pixel shows
 // several surfaces but `openness` knows only one, so the others ask their neighbours.
 fn open_at(clip: vec4f) -> f32 {
     let last = vec2i(textureDimensions(depths)) - 1;
     let pixel = clamp(vec2i(clip.xy), vec2i(0), last);
     let distance = distance_of(clip.z);
-    if abs(distance_of(textureLoad(depths, pixel, 0).r) - distance) < 0.002 * distance {
+    if abs(distance_of(seen_depth(pixel)) - distance) < 0.002 * distance {
         return textureLoad(openness, pixel, 0).r;
     }
     var nearest = 0.02 * distance;
@@ -961,7 +968,7 @@ fn open_at(clip: vec4f) -> f32 {
     for (var i = 0; i < 4; i++) {
         let side = vec2i(select(0, 1 - i, i % 2 == 0), select(0, 2 - i, i % 2 == 1));
         let other = clamp(pixel + side, vec2i(0), last);
-        let apart = abs(distance_of(textureLoad(depths, other, 0).r) - distance);
+        let apart = abs(distance_of(seen_depth(other)) - distance);
         if apart < nearest {
             nearest = apart;
             open = textureLoad(openness, other, 0).r;

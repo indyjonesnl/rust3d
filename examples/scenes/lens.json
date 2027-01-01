@@ -1,0 +1,812 @@
+{
+  "version": 1,
+  "background": "#06080f",
+  "environment": {
+    "type": "sky",
+    "sky": "#26304f",
+    "horizon": "#4a3a3a",
+    "ground": "#14110f"
+  },
+  "tone_mapping": "film",
+  "look": {
+    "exposure": 1.1,
+    "bloom": 0.02,
+    "vignette": 0.25
+  },
+  "occlusion_radius": 0.1,
+  "lens": {
+    "focus": 1.15,
+    "aperture": 0.05
+  },
+  "camera": {
+    "type": "perspective",
+    "fov": 28,
+    "position": [0.12, 0.3, 1.13],
+    "look_at": [0.06, 0.12, 0]
+  },
+  "objects": [
+    {
+      "name": "table",
+      "position": [0, -0.03, -0.2],
+      "mesh": {
+        "geometry": {
+          "type": "box",
+          "size": [1.6, 0.06, 1.9]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#7a4a2c",
+          "roughness": 0.45
+        }
+      }
+    },
+    {
+      "name": "ground",
+      "position": [0, -0.8, -6],
+      "rotation": [-90, 0, 0],
+      "mesh": {
+        "geometry": {
+          "type": "plane",
+          "size": [30, 22]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#2c3038",
+          "roughness": 0.9
+        }
+      }
+    },
+    {
+      "name": "pawn 1",
+      "position": [-0.17, 0, 0.52],
+      "mesh": {
+        "geometry": {
+          "type": "lathe",
+          "points": [
+            [0, 0],
+            [0.06, 0],
+            [0.06, 0.015],
+            [0.045, 0.03],
+            [0.028, 0.05],
+            [0.02, 0.09],
+            [0.034, 0.1],
+            [0.034, 0.108],
+            [0.016, 0.116],
+            [0, 0.116]
+          ],
+          "segments": 48
+        },
+        "material": {
+          "type": "standard",
+          "color": "#d8d2c4",
+          "roughness": 0.25
+        }
+      },
+      "children": [
+        {
+          "name": "head",
+          "position": [0, 0.142, 0],
+          "mesh": {
+            "geometry": {
+              "type": "sphere",
+              "radius": 0.034,
+              "segments": [48, 24]
+            },
+            "material": {
+              "type": "standard",
+              "color": "#d8d2c4",
+              "roughness": 0.25
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "pawn 2",
+      "position": [-0.1, 0, 0.26],
+      "mesh": {
+        "geometry": {
+          "type": "lathe",
+          "points": [
+            [0, 0],
+            [0.06, 0],
+            [0.06, 0.015],
+            [0.045, 0.03],
+            [0.028, 0.05],
+            [0.02, 0.09],
+            [0.034, 0.1],
+            [0.034, 0.108],
+            [0.016, 0.116],
+            [0, 0.116]
+          ],
+          "segments": 48
+        },
+        "material": {
+          "type": "standard",
+          "color": "#c23b2e",
+          "roughness": 0.25
+        }
+      },
+      "children": [
+        {
+          "name": "head",
+          "position": [0, 0.142, 0],
+          "mesh": {
+            "geometry": {
+              "type": "sphere",
+              "radius": 0.034,
+              "segments": [48, 24]
+            },
+            "material": {
+              "type": "standard",
+              "color": "#c23b2e",
+              "roughness": 0.25
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "pawn 3",
+      "position": [0, 0, 0],
+      "mesh": {
+        "geometry": {
+          "type": "lathe",
+          "points": [
+            [0, 0],
+            [0.06, 0],
+            [0.06, 0.015],
+            [0.045, 0.03],
+            [0.028, 0.05],
+            [0.02, 0.09],
+            [0.034, 0.1],
+            [0.034, 0.108],
+            [0.016, 0.116],
+            [0, 0.116]
+          ],
+          "segments": 48
+        },
+        "material": {
+          "type": "standard",
+          "color": "#d8d2c4",
+          "roughness": 0.25
+        }
+      },
+      "children": [
+        {
+          "name": "head",
+          "position": [0, 0.142, 0],
+          "mesh": {
+            "geometry": {
+              "type": "sphere",
+              "radius": 0.034,
+              "segments": [48, 24]
+            },
+            "material": {
+              "type": "standard",
+              "color": "#d8d2c4",
+              "roughness": 0.25
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "pawn 4",
+      "position": [0.1, 0, -0.28],
+      "mesh": {
+        "geometry": {
+          "type": "lathe",
+          "points": [
+            [0, 0],
+            [0.06, 0],
+            [0.06, 0.015],
+            [0.045, 0.03],
+            [0.028, 0.05],
+            [0.02, 0.09],
+            [0.034, 0.1],
+            [0.034, 0.108],
+            [0.016, 0.116],
+            [0, 0.116]
+          ],
+          "segments": 48
+        },
+        "material": {
+          "type": "standard",
+          "color": "#e0a030",
+          "roughness": 0.25
+        }
+      },
+      "children": [
+        {
+          "name": "head",
+          "position": [0, 0.142, 0],
+          "mesh": {
+            "geometry": {
+              "type": "sphere",
+              "radius": 0.034,
+              "segments": [48, 24]
+            },
+            "material": {
+              "type": "standard",
+              "color": "#e0a030",
+              "roughness": 0.25
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "pawn 5",
+      "position": [0.21, 0, -0.58],
+      "mesh": {
+        "geometry": {
+          "type": "lathe",
+          "points": [
+            [0, 0],
+            [0.06, 0],
+            [0.06, 0.015],
+            [0.045, 0.03],
+            [0.028, 0.05],
+            [0.02, 0.09],
+            [0.034, 0.1],
+            [0.034, 0.108],
+            [0.016, 0.116],
+            [0, 0.116]
+          ],
+          "segments": 48
+        },
+        "material": {
+          "type": "standard",
+          "color": "#d8d2c4",
+          "roughness": 0.25
+        }
+      },
+      "children": [
+        {
+          "name": "head",
+          "position": [0, 0.142, 0],
+          "mesh": {
+            "geometry": {
+              "type": "sphere",
+              "radius": 0.034,
+              "segments": [48, 24]
+            },
+            "material": {
+              "type": "standard",
+              "color": "#d8d2c4",
+              "roughness": 0.25
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "pawn 6",
+      "position": [0.33, 0, -0.9],
+      "mesh": {
+        "geometry": {
+          "type": "lathe",
+          "points": [
+            [0, 0],
+            [0.06, 0],
+            [0.06, 0.015],
+            [0.045, 0.03],
+            [0.028, 0.05],
+            [0.02, 0.09],
+            [0.034, 0.1],
+            [0.034, 0.108],
+            [0.016, 0.116],
+            [0, 0.116]
+          ],
+          "segments": 48
+        },
+        "material": {
+          "type": "standard",
+          "color": "#3f7f8f",
+          "roughness": 0.25
+        }
+      },
+      "children": [
+        {
+          "name": "head",
+          "position": [0, 0.142, 0],
+          "mesh": {
+            "geometry": {
+              "type": "sphere",
+              "radius": 0.034,
+              "segments": [48, 24]
+            },
+            "material": {
+              "type": "standard",
+              "color": "#3f7f8f",
+              "roughness": 0.25
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "moon",
+      "position": [3, 5, 2],
+      "look_at": [0, 0, 0],
+      "light": {
+        "type": "directional",
+        "color": "#aac4ff",
+        "intensity": 1.1,
+        "cast_shadow": true,
+        "angular_size": 3
+      }
+    },
+    {
+      "name": "bulb",
+      "position": [-0.9, 1.1, 0.5],
+      "light": {
+        "type": "point",
+        "color": "#ffc88a",
+        "intensity": 5,
+        "cast_shadow": true,
+        "radius": 0.05
+      }
+    },
+    {
+      "name": "lamp 1",
+      "position": [-2.028, 0.425, -4],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#ff9a3c",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 2",
+      "position": [-1.583, 0.383, -4],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#ff5a30",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 3",
+      "position": [-1.139, 0.354, -4],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#5aa0ff",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 4",
+      "position": [-0.694, 0.336, -4],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#ffc46a",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 5",
+      "position": [-0.25, 0.33, -4],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#ffb050",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 6",
+      "position": [0.194, 0.336, -4],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#ff9a3c",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 7",
+      "position": [0.639, 0.354, -4],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#ff5a30",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 8",
+      "position": [1.083, 0.383, -4],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#5aa0ff",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 9",
+      "position": [1.528, 0.425, -4],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#ffc46a",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 10",
+      "position": [-2.322, 0.599, -5.3],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#ffc46a",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 11",
+      "position": [-1.767, 0.561, -5.3],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#ffb050",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 12",
+      "position": [-1.211, 0.536, -5.3],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#ff9a3c",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 13",
+      "position": [-0.656, 0.522, -5.3],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#ff5a30",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 14",
+      "position": [-0.1, 0.521, -5.3],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#5aa0ff",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 15",
+      "position": [0.456, 0.531, -5.3],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#ffc46a",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 16",
+      "position": [1.011, 0.553, -5.3],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#ffb050",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 17",
+      "position": [1.567, 0.587, -5.3],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#ff9a3c",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 18",
+      "position": [2.122, 0.633, -5.3],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#ff5a30",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 19",
+      "position": [-3.017, 0.895, -6.6],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#ff5a30",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 20",
+      "position": [-2.35, 0.853, -6.6],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#5aa0ff",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 21",
+      "position": [-1.683, 0.824, -6.6],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#ffc46a",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 22",
+      "position": [-1.017, 0.806, -6.6],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#ffb050",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 23",
+      "position": [-0.35, 0.8, -6.6],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#ff9a3c",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 24",
+      "position": [0.317, 0.806, -6.6],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#ff5a30",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 25",
+      "position": [0.983, 0.824, -6.6],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#5aa0ff",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 26",
+      "position": [1.65, 0.853, -6.6],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#ffc46a",
+          "emissive_intensity": 5
+        }
+      }
+    },
+    {
+      "name": "lamp 27",
+      "position": [2.317, 0.895, -6.6],
+      "mesh": {
+        "geometry": {
+          "type": "sphere",
+          "radius": 0.03,
+          "segments": [16, 10]
+        },
+        "material": {
+          "type": "standard",
+          "color": "#000000",
+          "emissive": "#ffb050",
+          "emissive_intensity": 5
+        }
+      }
+    }
+  ]
+}

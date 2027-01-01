@@ -37,6 +37,7 @@ Units are metres and degrees. +Y is up. Colours are `"#rrggbb"` or `"#rgb"`.
 | `fog` | none | Hides what is far away; see below |
 | `tone_mapping` | `"none"` | `"neutral"` compresses highlights instead of cutting them off at white. `"film"` has more contrast and turns bright colours white. `basic` materials and the background do not change |
 | `look` | none | What a camera does to the picture; see below |
+| `lens` | none | Blurs what is out of focus; see below |
 | `occlusion_radius` | 0.5 | How near things must be to keep light from all around away from each other, as in corners. Only with `--quality high`; 0 turns it off |
 | `objects` | `[]` | |
 
@@ -56,6 +57,16 @@ Materials with `"fog": false` stay clear.
 | `grain` | 0 | How much pixels differ at random, up to 1; film has about 0.01 |
 
 `--quality fast` leaves out all but `exposure`. [examples/scenes/neon.json](../examples/scenes/neon.json) uses all of them.
+
+## Lens
+
+`{ "focus": 3, "aperture": 0.02 }`; both are **required**. What is `focus` metres in front of the camera is sharp, and things blur more the
+farther they are from that. `aperture` is how wide the opening is that light comes in through, in metres: about 0.003 for a phone, 0.03 to 0.06 for a
+portrait lens, and more for a strong effect in large scenes. Only `perspective` cameras have one, and `--quality fast` leaves it out.
+
+`render` is quick about it and blurs at most 5% of the picture's height. `render --photo 200` averages 200 pictures instead, each through another point
+of the lens. That is slow but right, and smooths the grain of soft shadows too; add `--samples 1` to make it faster. Example:
+[examples/scenes/lens.json](../examples/scenes/lens.json).
 
 ## Environment
 

@@ -8,8 +8,6 @@ const SETTINGS_FLOATS: usize = 16 + 4;
 /// Works out how much light from all around reaches each pixel. Made for one size.
 #[derive(Debug)]
 pub(crate) struct Occlusion {
-    /// To draw the depth of the scene to.
-    pub depth: wgpu::TextureView,
     /// The result.
     pub open: wgpu::TextureView,
     rough: wgpu::TextureView,
@@ -21,9 +19,9 @@ pub(crate) struct Occlusion {
 impl Occlusion {
     pub fn new(
         device: &wgpu::Device,
-        depth_format: wgpu::TextureFormat,
         (width, height): (u32, u32),
         samples: u32,
+        depth: &wgpu::TextureView,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::include_wgsl!("occlusion.wgsl"));
         let target = |format| {
@@ -42,13 +40,14 @@ impl Occlusion {
                 })
                 .create_view(&Default::default())
         };
-        let (depth, rough, open) = (target(depth_format), target(FORMAT), target(FORMAT));
+        let (rough, open) = (target(FORMAT), target(FORMAT));
         let settings = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rust3d occlusion"),
             size: (SETTINGS_FLOATS * size_of::<f32>()) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let sampler = crate::nearest_sampler(device);
         let pass = |entry_point, inputs: &[&wgpu::TextureView]| {
             let mut entries = vec![wgpu::BindGroupLayoutEntry {
                 binding: 0,
@@ -76,6 +75,14 @@ impl Occlusion {
                 let resource = wgpu::BindingResource::TextureView(view);
                 resources.push(wgpu::BindGroupEntry { binding, resource });
             }
+            entries.push(wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                count: None,
+            });
+            let resource = wgpu::BindingResource::Sampler(&sampler);
+            resources.push(wgpu::BindGroupEntry { binding: 3, resource });
             let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("rust3d occlusion"),
                 entries: &entries,
@@ -116,23 +123,23 @@ impl Occlusion {
             });
             (pipeline, bind_group)
         };
-        let passes =
-            [pass("fragment_rough", &[&depth]), pass("fragment_smooth", &[&depth, &rough])];
-        Self { depth, open, rough, settings, passes }
+        let passes = [pass("fragment_rough", &[depth]), pass("fragment_smooth", &[depth, &rough])];
+        Self { open, rough, settings, passes }
     }
 
-    /// Fills `open`, once the scene's depth is in `depth`.
+    /// Fills `open`, once the scene's depth is there. `turn` changes where to look.
     pub fn draw(
         &self,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         projection: Mat4,
         radius: f32,
+        turn: f32,
     ) {
         let perspective = if projection.w_axis.w == 0.0 { 1.0 } else { 0.0 };
         let mut settings = [0.0; SETTINGS_FLOATS];
         settings[..16].copy_from_slice(&projection.inverse().to_cols_array());
-        settings[16..19].copy_from_slice(&[radius, projection.y_axis.y / 2.0, perspective]);
+        settings[16..].copy_from_slice(&[radius, projection.y_axis.y / 2.0, perspective, turn]);
         queue.write_buffer(&self.settings, 0, bytemuck::cast_slice(&settings));
         for ((pipeline, inputs), view) in self.passes.iter().zip([&self.rough, &self.open]) {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

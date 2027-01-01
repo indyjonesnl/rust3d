@@ -10,7 +10,7 @@ use glam::{Mat4, Vec3, Vec4};
 use serde::Serialize;
 
 use crate::{
-    Aabb, AlphaMode, Animation, Camera, Color, Filter, Fog, Light, Look, MapSlot, Material,
+    Aabb, AlphaMode, Animation, Camera, Color, Filter, Fog, Lens, Light, Look, MapSlot, Material,
     ObjectKind, Scene, Texture, ToneMapping, Wrap,
 };
 
@@ -28,6 +28,9 @@ pub struct SceneReport {
     pub tone_mapping: ToneMapping,
     /// Exposure, bloom, vignette and grain.
     pub look: Look,
+    /// What blurs things that are out of focus, if anything.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lens: Option<Lens>,
     /// How near things must be to keep light from all around away from each other.
     pub occlusion_radius: f32,
     /// Totals over the whole scene.
@@ -309,6 +312,7 @@ impl SceneReport {
             fog: scene.fog,
             tone_mapping: scene.tone_mapping,
             look: scene.look,
+            lens: scene.lens,
             occlusion_radius: scene.occlusion_radius,
             totals: Totals::default(),
             bounds: None,

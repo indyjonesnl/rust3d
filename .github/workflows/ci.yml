@@ -41,6 +41,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      # To draw what the page is compared with at high quality.
+      - name: Install a software Vulkan driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers
       - run: scripts/web.sh scenes
       - run: cargo build --locked -p rust3d-cli
       - run: node scripts/web-test.mjs

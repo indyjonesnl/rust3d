@@ -11,7 +11,8 @@ override SAMPLES = 16u;
 struct Settings {
     view_from_clip: mat4x4f,
     // x: how far away things still count, y: how large one unit at distance 1 is, in heights
-    // of the picture, z: 1 if things get smaller with distance.
+    // of the picture, z: 1 if things get smaller with distance,
+    // w: how much farther to turn the directions, as part of the angle between them.
     reach: vec4f,
 }
 
@@ -19,6 +20,13 @@ struct Settings {
 @group(0) @binding(1) var depths: texture_2d<f32>;
 // Only for `fragment_smooth`.
 @group(0) @binding(2) var rough: texture_2d<f32>;
+// Takes one pixel. WebGL reads depth only through a sampler: see `nearest_sampler` in `lib.rs`.
+@group(0) @binding(3) var nearest: sampler;
+
+fn depth_at(pixel: vec2i) -> f32 {
+    let at = (vec2f(pixel) + 0.5) / vec2f(textureDimensions(depths));
+    return textureSampleLevel(depths, nearest, at, 0.0).r;
+}
 
 // One triangle that covers the whole picture.
 @vertex
@@ -34,7 +42,7 @@ fn unproject(at: vec2f, depth: f32) -> vec3f {
 
 // Where the surface in a pixel is, as seen from the camera.
 fn place(pixel: vec2i) -> vec3f {
-    return unproject(vec2f(pixel) + 0.5, textureLoad(depths, pixel, 0).r);
+    return unproject(vec2f(pixel) + 0.5, depth_at(pixel));
 }
 
 // How badly the two pixels on one side fit on one surface with this one. Depth changes
@@ -46,8 +54,8 @@ fn misfit(pixel: vec2i, step: vec2i) -> f32 {
         let near = pixel + step;
         return select(1.0, 2.0, any(near < vec2i(0)) || any(near >= size));
     }
-    let near_depth = textureLoad(depths, pixel + step, 0).r;
-    return abs(2.0 * near_depth - textureLoad(depths, far, 0).r - textureLoad(depths, pixel, 0).r);
+    let near_depth = depth_at(pixel + step);
+    return abs(2.0 * near_depth - depth_at(far) - depth_at(pixel));
 }
 
 // The way to the next pixel along the surface.
@@ -61,7 +69,7 @@ fn along(pixel: vec2i, centre: vec3f, step: vec2i) -> vec3f {
 @fragment
 fn fragment_rough(@builtin(position) at: vec4f) -> @location(0) vec4f {
     let pixel = vec2i(at.xy);
-    let depth = textureLoad(depths, pixel, 0).r;
+    let depth = depth_at(pixel);
     if depth >= 1.0 {
         return vec4f(1.0);
     }
@@ -83,7 +91,7 @@ fn fragment_rough(@builtin(position) at: vec4f) -> @location(0) vec4f {
     let slices = max(SAMPLES / (2u * STEPS), 1u);
     var open = 0.0;
     for (var slice = 0u; slice < slices; slice++) {
-        let angle = (f32(slice) + turn) * PI / f32(slices);
+        let angle = (f32(slice) + turn + settings.reach.w) * PI / f32(slices);
         let direction = vec2f(cos(angle), sin(angle));
         // The normal within the plane through the direction and the camera.
         let across = vec3f(direction, 0.0) - v * dot(vec3f(direction, 0.0), v);

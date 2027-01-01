@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use rust3d_core::{Camera, Scene};
 use rust3d_overlay::LivePicture;
 
-use super::{FrameData, Renderer, Target, check_size};
+use super::{Effects, FrameData, Renderer, Target, check_size};
 use crate::{Quality, RenderError, View};
 
 impl Renderer {
@@ -33,7 +33,8 @@ impl Renderer {
     /// Where there are no objects, the picture is transparent, whatever the background of the
     /// scene. Edges are as smooth as [`Quality::samples`] says. Lights, shadows, environments,
     /// fog, exposure and tone mapping work as in [`render`](Self::render). Bloom, vignette,
-    /// grain and [occlusion](Quality::occlusion_samples) are left out.
+    /// grain, [occlusion](Quality::occlusion_samples) and the blur of a
+    /// [lens](Quality::lens_samples) are left out.
     ///
     /// Scenes do not get in each other's way: what one uploaded stays until the program drops
     /// it. The picture's memory is freed after its last handle is dropped, also those in
@@ -50,7 +51,7 @@ impl Renderer {
     ) -> Result<(), RenderError> {
         let size = live.size();
         check_size(size.0, size.1, self.max_size)?;
-        let quality = Quality { occlusion_samples: 0, ..self.quality };
+        let quality = Quality { occlusion_samples: 0, lens_samples: 0, ..self.quality };
         let views = [View::new(camera)];
         let mut frame = FrameData::collect(scene, &views, self.max_size, &quality, false)?;
         if let Some(environment) = &scene.environment {
@@ -70,7 +71,7 @@ impl Renderer {
         };
         // Those of the last frame, which this is not.
         let draw_calls = self.draw_calls.load(Ordering::Relaxed);
-        self.draw(&frame, None, None, &target);
+        self.draw(&frame, &Effects::default(), &target);
         self.draw_calls.store(draw_calls, Ordering::Relaxed);
         self.finish(None)
     }

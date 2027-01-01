@@ -41,6 +41,9 @@ pub enum RenderError {
     /// Unsupported multisampling.
     #[error("cannot use {0} samples per pixel: only 1 and 4 are supported")]
     Samples(u32),
+    /// Photos need more than the driver can do.
+    #[error("this graphics driver cannot draw photos: it lacks 32-bit numbers in pictures")]
+    Photo,
     /// The camera's matrices contain NaN or infinity.
     #[error("the camera is unusable: check that aspect, fov and near/far are positive and finite")]
     Camera,
