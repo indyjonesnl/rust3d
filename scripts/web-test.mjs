@@ -148,8 +148,9 @@ try {
     }
   }
 
-  // Soft shadows and occlusion, which the approved pictures do not have.
-  for (const scene of ["table", "lens", "streetlamp", "fog"]) {
+  // Soft shadows and occlusion, which the approved pictures do not have. Not `streetlamp`: its
+  // cobbles need anisotropic filtering, which CI's software driver (lavapipe) does not do.
+  for (const scene of ["table", "lens", "fog"]) {
     const [expected, actual] = ["expected", "actual"].map((kind) => path.join(out, `${scene}-high-${kind}.png`));
     const size_of = ["--width", "640", "--height", "360"];
     const file = `examples/scenes/${scene}.json`;
