@@ -42,7 +42,9 @@ pub use geometry::{
 };
 pub use glam as math;
 pub use lens::Lens;
-pub use light::{AmbientLight, DirectionalLight, HemisphereLight, Light, PointLight, ShadowArea};
+pub use light::{
+    AmbientLight, DirectionalLight, HemisphereLight, Light, PointLight, ShadowArea, SpotLight,
+};
 pub use look::Look;
 pub use material::{AlphaMode, BasicMaterial, MapSlot, Material, StandardMaterial};
 pub use orbit::OrbitControls;

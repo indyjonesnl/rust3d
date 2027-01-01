@@ -36,7 +36,7 @@ with shapes, images and text, as an option.
 
 ## Later
 
-Spotlights, compressed glTF, physical material extensions, custom shaders, post-processing, particles,
+Compressed glTF, physical material extensions, custom shaders, post-processing, particles,
 transform controls. Physics as an example of integration rather than a feature.
 
 ## Not planned

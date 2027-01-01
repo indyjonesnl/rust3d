@@ -2,6 +2,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    f32::consts::FRAC_PI_2,
     fs, io,
     path::Path,
 };
@@ -20,7 +21,7 @@ use gltf::{
 use rust3d_core::{
     AlphaMode, Animation, BasicMaterial, BufferGeometry, Channel, Color, Curve, CurveError,
     CurveValue, DirectionalLight, Filter, Geometry, GeometryError, Joint, Light, Material, Mesh,
-    Object3D, ObjectId, PointLight, Scene, StandardMaterial, Texture, Transform, Wrap,
+    Object3D, ObjectId, PointLight, Scene, SpotLight, StandardMaterial, Texture, Transform, Wrap,
     math::{Mat4, Quat, Vec3, Vec4},
 };
 
@@ -59,7 +60,7 @@ const MAX_ZEROS: usize = 1 << 24;
 /// Loaded are the node hierarchy, triangles, materials with their textures,
 /// directional and point lights, and animations of nodes. Of animations that move
 /// the same nodes, the first plays; choose another with [`Scene::play`]. Skins follow
-/// their skeletons. Not yet loaded are morph targets, spotlights and cameras; [`warnings`](Self::warnings) tells which of
+/// their skeletons. Not yet loaded are morph targets and cameras; [`warnings`](Self::warnings) tells which of
 /// those that change the picture a file has.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -402,15 +403,17 @@ impl Importer<'_> {
         if let Some(light) = node.light() {
             let [r, g, b] = light.color();
             let (color, intensity) = (Color::linear(r, g, b), light.intensity());
-            let light: Option<Light> = match light.kind() {
-                LightKind::Directional => Some(DirectionalLight::new(color, intensity).into()),
-                LightKind::Point => Some(PointLight::new(color, intensity).into()),
-                LightKind::Spot { .. } => None,
+            let light: Light = match light.kind() {
+                LightKind::Directional => DirectionalLight::new(color, intensity).into(),
+                LightKind::Point => PointLight::new(color, intensity).into(),
+                LightKind::Spot { inner_cone_angle, outer_cone_angle } => {
+                    let outer = outer_cone_angle.clamp(1e-3, FRAC_PI_2);
+                    let penumbra = (1.0 - inner_cone_angle / outer).clamp(0.0, 1.0);
+                    let light = SpotLight::new(color, intensity);
+                    light.angle(outer.to_degrees()).penumbra(penumbra).into()
+                }
             };
-            match light {
-                Some(light) => objects.push(light.into()),
-                None => self.warn("spotlights are left out"),
-            }
+            objects.push(light.into());
         }
         Ok(objects)
     }

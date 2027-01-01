@@ -178,6 +178,7 @@ fn run(command: Command) -> Result<(bool, Value), Box<dyn Error>> {
                         "occlusion_samples": used.occlusion_samples,
                         "film": used.film,
                         "lens_samples": used.lens_samples,
+                        "fog_samples": used.fog_samples,
                     },
                     "warnings": warnings,
                 }),

@@ -149,7 +149,7 @@ try {
   }
 
   // Soft shadows and occlusion, which the approved pictures do not have.
-  for (const scene of ["table", "lens", "streetlamp"]) {
+  for (const scene of ["table", "lens", "streetlamp", "fog"]) {
     const [expected, actual] = ["expected", "actual"].map((kind) => path.join(out, `${scene}-high-${kind}.png`));
     const size_of = ["--width", "640", "--height", "360"];
     const file = `examples/scenes/${scene}.json`;

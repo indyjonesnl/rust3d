@@ -15,12 +15,14 @@ override RELIEF = false;
 override RELIEF_SAMPLES = 0u;
 // Whether `openness` has been worked out.
 override OCCLUSION = false;
-// Whether point lights cast shadows.
+// Whether point lights or spotlights cast shadows.
 override LAMP_SHADOWS = false;
 // Whether there are hemisphere lights.
 override HEMISPHERE = false;
 // Whether there is fog.
 override FOG = false;
+// How often to look along the view for fog that lamps light up.
+override FOG_SAMPLES = 0u;
 // Whether the colour is added to what is there.
 override ADDITIVE = false;
 // Whether to draw what the camera sees instead of the shadow map.
@@ -38,6 +40,9 @@ struct Light {
     // rgb, and two things in one number: 1 if light maps contain its light on matte surfaces,
     // plus twice the row of its shadows in `lamp_shadows`, from 1, if it has any.
     color: vec4f,
+    // The cone of a spotlight: how bright it is in a direction from the light is the product
+    // with xyz, plus w, from 0 to 1 and then smoothed. 0, 0, 0 and 1 for other lights.
+    cone: vec4f,
 }
 
 struct Frame {
@@ -65,6 +70,8 @@ struct Frame {
     lamps: array<vec4f, MAX_LAMP_SHADOWS>,
     // How ambient light changes with the normal, for each of its directions: hemisphere lights.
     hemisphere: array<vec4f, 3>,
+    // From clip space back to the world.
+    world_from_clip: mat4x4f,
     // rgb
     fog: vec4f,
     // A plane: its distance to a point is 0 where the fog starts and 1 where it hides everything.
@@ -115,7 +122,7 @@ struct Object {
 // How much light from all around reaches each pixel, and the depth of what is there.
 @group(2) @binding(5) var openness: texture_2d<f32>;
 @group(2) @binding(6) var depths: texture_2d<f32>;
-// The shadow maps of point lights: a row for each, with six squares for the directions
+// The shadow maps of point lights and spotlights: a row for each, with six squares for the directions
 // x, -x, y, -y, z and -z. The second is the same, to read distances from.
 @group(2) @binding(7) var lamp_shadows: texture_depth_2d;
 @group(2) @binding(8) var lamp_distances: texture_2d<f32>;
@@ -1072,8 +1079,9 @@ fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f, tint: vec
         let light = frame.lights[i];
         let to_light = light.position.xyz - world * light.position.w;
         let distance_squared = dot(to_light, to_light);
-        let falloff = select(1.0, 1.0 / max(distance_squared, 0.01), light.position.w > 0.5);
         let l = to_light / sqrt(max(distance_squared, 1e-12));
+        let cone = smoothstep(0.0, 1.0, light.cone.w - dot(light.cone.xyz, l));
+        let falloff = cone * select(1.0, 1.0 / max(distance_squared, 0.01), light.position.w > 0.5);
         var visible = 1.0;
         let flags = u32(light.color.w);
         // The geometry without bumps.
@@ -1091,7 +1099,7 @@ fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f, tint: vec
                 visible = soft_shadow(entry, smooth_n, in.clip.xy);
             }
         }
-        if LAMP_SHADOWS && flags >= 2u && dot(n, l) > 0.0 {
+        if LAMP_SHADOWS && flags >= 2u && dot(n, l) > 0.0 && cone > 0.0 {
             visible = lamp_shadow(flags / 2u - 1u, light.position.xyz, entry, smooth_n, in.clip.xy);
         }
         if RELIEF && RELIEF_SAMPLES > 0u && dot(n, l) > 0.0 {
@@ -1112,4 +1120,135 @@ fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f, tint: vec
         radiance = compress_highlights(radiance);
     }
     return fogged(Shaded(vec4f(radiance, alpha), light), in.world);
+}
+
+// The place behind a pixel, from -1 to 1 and y up, at a depth.
+fn unproject(pixel: vec2f, depth: f32) -> vec3f {
+    let world = frame.world_from_clip * vec4f(pixel, depth, 1.0);
+    return world.xyz / world.w;
+}
+
+// Whether light of a lamp gets to a place in the air.
+fn lamp_reaches(row: u32, v: vec3f) -> f32 {
+    let place = lamp_place(row, v);
+    let depth = lamp_depth(frame.lamps[row], place.z);
+    return textureSampleCompareLevel(lamp_shadows, shadow_sampler, place.xy, depth);
+}
+
+// The part of a line that is in the cone of a spotlight, as its start and end: a quadratic
+// equation. `o` is where the line starts, from the light.
+fn part_in_cone(cone: vec4f, o: vec3f, v: vec3f, end: f32) -> vec2f {
+    let steepness = length(cone.xyz);
+    if steepness == 0.0 {
+        return vec2f(0.0, end);
+    }
+    let forward = cone.xyz / steepness;
+    let edge = -cone.w / steepness;
+    let along = dot(v, forward);
+    let ahead = dot(o, forward);
+    let a = along * along - edge * edge;
+    let b = ahead * along - edge * edge * dot(o, v);
+    let c = ahead * ahead - edge * edge * dot(o, o);
+    let root = b * b - a * c;
+    if abs(a) < 1e-5 {
+        return vec2f(0.0, end);
+    }
+    if root <= 0.0 {
+        // It passes by, or there is no more than a point.
+        return select(vec2f(0.0), vec2f(0.0, end), a > 0.0 && ahead > 0.0);
+    }
+    let one = (-b - sqrt(root)) / a;
+    let other = (-b + sqrt(root)) / a;
+    let near = min(one, other);
+    let far = max(one, other);
+    var part = vec2f(near, far);
+    if a > 0.0 {
+        // It stays inside on one side. On the other, it is in the cone behind the light.
+        part = select(vec2f(0.0, near), vec2f(far, end), along > 0.0);
+    } else if ahead + along * (near + far) * 0.5 < 0.0 {
+        return vec2f(0.0);
+    }
+    return clamp(part, vec2f(0.0), vec2f(end));
+}
+
+// The light that fog sends to the camera from lamps, on the way to what a pixel shows.
+fn light_in_fog(clip: vec2f) -> vec3f {
+    let size = vec2f(textureDimensions(depths));
+    let pixel = (clip / size * 2.0 - 1.0) * vec2f(1.0, -1.0);
+    let depth = textureSampleLevel(depths, nearest_sampler, clip / size, 0.0).r;
+    let start = unproject(pixel, 0.0);
+    let way = unproject(pixel, depth) - start;
+    let end = length(way);
+    let v = way / max(end, 1e-9);
+    let scatter = frame.fog.w;
+    // Neighbours look at other places, which turns steps into grain.
+    let turn = first_direction(clip);
+    let offset = fract(atan2(turn.y, turn.x) / (2.0 * PI) + 1.0);
+
+    var sum = vec3f(0.0);
+    for (var i = 0u; i < u32(frame.counts.x); i++) {
+        let light = frame.lights[i];
+        if light.position.w < 0.5 {
+            continue;
+        }
+        let to_light = light.position.xyz - start;
+        let within = part_in_cone(light.cone, -to_light, v, end);
+        if within.y <= within.x {
+            continue;
+        }
+        // The nearest that the line of sight gets to the lamp, and how far along it that is.
+        let nearest = dot(to_light, v);
+        // As on surfaces, light gets no brighter within 0.1.
+        let aside = sqrt(max(dot(to_light, to_light) - nearest * nearest, 0.01));
+        // Equal angles as seen from the lamp get equal light (Kulla and Fajardo, 2012).
+        let first = atan((within.x - nearest) / aside);
+        let all = atan((within.y - nearest) / aside) - first;
+        let row = u32(light.color.w) / 2u;
+        var part = 0.0;
+        for (var j = 0u; j < FOG_SAMPLES; j++) {
+            let angle = first + all * (f32(j) + offset) / f32(FOG_SAMPLES);
+            let along = clamp(nearest + aside * tan(angle), 0.0, end);
+            let place = start + v * along;
+            let from_light = place - light.position.xyz;
+            let distance = length(from_light);
+            let l = from_light / max(distance, 1e-6);
+            let cone = smoothstep(0.0, 1.0, light.cone.w + dot(light.cone.xyz, l));
+            if cone <= 0.0 {
+                continue;
+            }
+            // Henyey and Greenstein's formula for where light goes, with g = 0.5.
+            let phase = 0.75 / (4.0 * PI * pow(1.25 + dot(l, v), 1.5));
+            var arrives = cone * phase * exp(-scatter * distance);
+            // The rest of the fog hides this as it does surfaces.
+            arrives *= 1.0 - smoothstep(0.0, 1.0, dot(frame.fog_depth, vec4f(place, 1.0)));
+            if LAMP_SHADOWS && row > 0u && distance > frame.lamps[row - 1u].x {
+                arrives *= lamp_reaches(row - 1u, from_light);
+            }
+            part += arrives;
+        }
+        sum += light.color.rgb * part * all / (f32(FOG_SAMPLES) * aside);
+    }
+    return sum * scatter;
+}
+
+fn shade_fog(clip: vec2f) -> Shaded {
+    let light = min(light_in_fog(clip) * frame.environment.w, vec3f(100.0));
+    var color = light;
+    if frame.environment.z > 1.5 {
+        color = film(light);
+    } else if frame.environment.z > 0.5 {
+        color = compress_highlights(light);
+    }
+    color = saturate(color);
+    return Shaded(vec4f(color, max(color.r, max(color.g, color.b))), vec4f(light, 0.0));
+}
+
+@fragment
+fn fragment_light_in_fog(@builtin(position) clip: vec4f) -> Shaded {
+    return shade_fog(clip.xy);
+}
+
+@fragment
+fn fragment_light_in_fog_without_light(@builtin(position) clip: vec4f) -> @location(0) vec4f {
+    return shade_fog(clip.xy).color;
 }

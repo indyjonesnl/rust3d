@@ -107,5 +107,12 @@ Then: lenses. `Scene::lens` and `Lens` (`lens` in JSON) blur what is out of focu
 `Renderer::render_photo` and `rust3d render --photo` average many pictures for an exact one. `Scene`, `SceneFile`, `SceneReport` and `Quality` have a new
 field. New example scene: `lens`.
 
+Then: a new example scene, `fog`: cars with glass windows on a foggy road. `scripts/make-car.py` makes the cars, and `scripts/make-roadside.py` the trees, grass and asphalt.
+
+Then: spotlights. `SpotLight` and `Light::Spot` (`"type": "spot"` in JSON), also from glTF, with shadows. They count as point lights for
+the four that can cast shadows. `LightReport` has new fields.
+
+Then: fog that lamps light up. `Fog::scatter` (`scatter` in JSON) and `Quality::fog_samples`, which are new fields; not with `Quality::FAST`.
+
 Fixed: in browsers without WebGPU, soft shadows and occlusion were wrong, because depth could not be read there. The page with scenes takes
 `&quality=high`.

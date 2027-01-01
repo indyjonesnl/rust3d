@@ -33,7 +33,7 @@ impl Renderer {
     /// Where there are no objects, the picture is transparent, whatever the background of the
     /// scene. Edges are as smooth as [`Quality::samples`] says. Lights, shadows, environments,
     /// fog, exposure and tone mapping work as in [`render`](Self::render). Bloom, vignette,
-    /// grain, [occlusion](Quality::occlusion_samples) and the blur of a
+    /// grain, [occlusion](Quality::occlusion_samples), [lit fog](Quality::fog_samples) and the blur of a
     /// [lens](Quality::lens_samples) are left out.
     ///
     /// Scenes do not get in each other's way: what one uploaded stays until the program drops
@@ -51,7 +51,8 @@ impl Renderer {
     ) -> Result<(), RenderError> {
         let size = live.size();
         check_size(size.0, size.1, self.max_size)?;
-        let quality = Quality { occlusion_samples: 0, lens_samples: 0, ..self.quality };
+        let quality =
+            Quality { occlusion_samples: 0, lens_samples: 0, fog_samples: 0, ..self.quality };
         let views = [View::new(camera)];
         let mut frame = FrameData::collect(scene, &views, self.max_size, &quality, false)?;
         if let Some(environment) = &scene.environment {

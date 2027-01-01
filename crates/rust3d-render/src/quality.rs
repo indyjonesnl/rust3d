@@ -32,7 +32,7 @@ pub struct Quality {
     /// [`PointLight::radius`](rust3d_core::PointLight::radius()).
     pub shadow_samples: u32,
     /// Width and height in pixels of the shadow map for each of the six directions around a
-    /// [point light](rust3d_core::PointLight::cast_shadow()). Costs nothing if none casts shadows.
+    /// [point light](rust3d_core::PointLight::cast_shadow()). Spotlights use it too. Costs nothing if none casts shadows.
     pub lamp_shadow_size: u32,
     /// How often to look for each pixel of a surface with a
     /// [`height_map`](rust3d_core::StandardMaterial::height_map()), up to 128, and again for
@@ -52,6 +52,10 @@ pub struct Quality {
     /// each pixel, up to 128. More is smoother; 32 shows some grain where things blur a lot.
     /// Costs nothing with 0, or in scenes without a lens.
     pub lens_samples: u32,
+    /// Lets lamps light up fog with [`Fog::scatter`](rust3d_core::Fog::scatter()): how often to look
+    /// along the view for each pixel and lamp, up to 64. Few show grain at the edges of beams and
+    /// shadows in them. Costs nothing with 0, or in scenes without such fog or lamps.
+    pub fog_samples: u32,
 }
 
 impl Quality {
@@ -66,6 +70,7 @@ impl Quality {
         occlusion_samples: 0,
         film: false,
         lens_samples: 0,
+        fog_samples: 0,
     };
     /// The default.
     pub const STANDARD: Self = Self {
@@ -78,6 +83,7 @@ impl Quality {
         occlusion_samples: 0,
         film: true,
         lens_samples: 32,
+        fog_samples: 12,
     };
     /// For detailed models on a good GPU.
     pub const HIGH: Self = Self {
@@ -90,6 +96,7 @@ impl Quality {
         occlusion_samples: 16,
         film: true,
         lens_samples: 64,
+        fog_samples: 24,
     };
 
     /// The nearest that a device can do.
@@ -105,6 +112,7 @@ impl Quality {
             occlusion_samples: self.occlusion_samples.min(64).next_multiple_of(8),
             film: self.film && can_film,
             lens_samples: if can_film { self.lens_samples.min(128) } else { 0 },
+            fog_samples: self.fog_samples.min(64),
         }
     }
 }
@@ -157,6 +165,7 @@ mod tests {
             occlusion_samples: 16,
             film: true,
             lens_samples: 64,
+            fog_samples: 24,
         };
         assert_eq!(wanted.limited(8192, true, true), expected);
         assert_eq!(wanted.limited(8192, false, true).anisotropy, 1);

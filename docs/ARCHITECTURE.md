@@ -68,7 +68,8 @@ sRGB and stored linear. Light intensities have three.js's meaning.
 3. **Shadows**, if a light casts them: draw the distance from the light to opaque meshes into a
    shadow map, whose size `Quality` sets, fitted to their bounds. Meshes with an alpha cutoff also look at their colour map there. There is nothing else to configure, unlike in three.js. Lookups are moved a
    little along the surface normal, and depths are biased by slope, so that surfaces do not shadow themselves. Soft shadows are a variant of the pipeline ([ADR 17](decisions/0017-soft-shadows.md)).
-   Point lights share another texture, with a row of six squares for each ([ADR 21](decisions/0021-lamp-shadows.md)).
+   Point lights and spotlights share another texture, with a row of six squares for each ([ADR 21](decisions/0021-lamp-shadows.md), [ADR 33](decisions/0033-spotlights.md)). Lamps can also light up fog, in a pass right after the scene
+   ([ADR 34](decisions/0034-lit-fog.md)).
 4. **Occlusion**, if `Quality` asks for it and there is light from all around: draw the depth of what the camera sees, and work out from
    that how much of such light reaches each pixel, in `occlusion.rs` and `occlusion.wgsl` ([ADR 20](decisions/0020-occlusion.md)).
 5. **Draw** in one render pass with 4x multisampling and a depth buffer. There is one

@@ -45,7 +45,11 @@ Units are metres and degrees. +Y is up. Colours are `"#rrggbb"` or `"#rgb"`.
 
 `{ "color": "#a8e0f7", "near": 20, "far": 80 }`; all three are **required**. Up to `near` metres in front of the camera there is none, from `far` on
 there is nothing else, and in between it sets in and ends smoothly, as three.js's `Fog` does. It does not cover the background, so give both the same colour.
-Materials with `"fog": false` stay clear.
+Materials with `"fog": false` stay clear. Leave it on for glass: in front of things that fade away, windows that stay clear look like dark panes.
+
+With `"scatter": 0.05`, `point` and `spot` lights light up the fog itself: lamps glow, headlights get beams, and what blocks a light with `cast_shadow` leaves
+a dark shaft. It is the part of the light that each metre of fog sends elsewhere, 0 by default; 0.01 is a haze and 0.1 is thick. This fog is equally thick everywhere, whatever
+`near` is. `--quality fast` leaves it out. Example: [examples/scenes/fog.json](../examples/scenes/fog.json).
 
 ## Look
 
@@ -260,23 +264,23 @@ so `inspect` lists them as `duck/beak`. Repeating a model is cheap, because copi
 If the model has animations, the first plays, and so do those after it that move other parts. `"play": "Run"` chooses another
 by name; `inspect` lists them.
 
-Supported are meshes made of triangles, vertex colours, all material maps above, transparency, directional and point lights, animated nodes, skeletons, and the
+Supported are meshes made of triangles, vertex colours, all material maps above, transparency, directional lights, point lights and spotlights, animated nodes, skeletons, and the
 extensions for unlit materials, stronger emission, moved textures and compact vertices.
 
 **Not supported**, with a warning: morph targets (faces keep their original expression), more than four joints for a vertex, the opacity of vertex
-colours, spotlights, points and lines, occlusion strength, maps of one material that are placed differently, and other
+colours, points and lines, occlusion strength, maps of one material that are placed differently, and other
 extensions. Cameras are skipped silently. Files compressed with Draco, meshopt or KTX2 are refused.
 
 ### Light
 
-`type` is `ambient`, `hemisphere` (from the sky and the ground), `directional` (shines along local -Z; aim it with `look_at`) or `point`. All have
+`type` is `ambient`, `hemisphere` (from the sky and the ground), `directional` (shines along local -Z; aim it with `look_at`), `point` or `spot` (a cone along local -Z). All have
 `intensity` (**required**) and `color` (`"#ffffff"`). As in three.js, an ambient intensity of about 3.14
 shows surfaces in their own colour.
 
 A `hemisphere` light has `color` for the light from above and `ground_color` (`"#ffffff"`) for the light from below; surfaces get a mix of
 these that follows from which way they face. Above is the object's own +Y. Like ambient light, it casts no shadows and does not reach surfaces with a light map.
 
-`directional` and `point` lights can have `baked` (`false`): their light is in the [light maps](#light-maps) already.
+`directional`, `point` and `spot` lights can have `baked` (`false`): their light is in the [light maps](#light-maps) already.
 
 A `directional` light can also have `cast_shadow` (`false`). Only one of these in a scene can. Opaque meshes then
 block it; transparent and wireframe ones do not. The shadow map covers everything opaque, so a very large floor
@@ -290,6 +294,9 @@ blurrier with distance from what casts them, the more so the wider the light: tr
 
 A `point` light can have `cast_shadow` (`false`) too, and up to four in a scene can. Give the glass or shade around it `"cast_shadow": false` in its `mesh`, or no light
 gets out. Its `radius` (`0.05`) is the size of the bulb in metres: with `--quality high`, a larger one makes blurrier shadows. What is nearer to the light than that casts none.
+
+A `spot` light has all that a `point` light has. Its `angle` (`60`) goes from the middle of the cone to its edge, in degrees up to 90, and `penumbra` (`0`) is how much of
+the cone fades towards the edge, up to 1. `point` and `spot` lights with shadows count together: four in a scene. Put a lamp just outside of what holds it: a headlight behind a bumper is in its shadow.
 
 ## The command
 
@@ -309,7 +316,7 @@ has no lights, a lamp and the `studio` environment. `-` reads a scene from stand
 they determine the aspect ratio. Use the same `--time` too, if the scene moves.
 
 `render` and `view` take `--quality`: `fast`, `standard` or `high`. Quality is not part of a scene, because it depends on the
-machine that draws. `high` keeps textures sharp at shallow angles, and makes shadows finer and softer with distance. `fast` leaves out bloom, vignette and grain.
+machine that draws. `high` keeps textures sharp at shallow angles, and makes shadows finer and softer with distance. `fast` leaves out bloom, vignette, grain and the light of lamps in fog.
 
 ### Reports
 

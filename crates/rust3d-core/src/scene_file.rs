@@ -17,7 +17,8 @@ use crate::{
     HemisphereLight, IcosahedronGeometry, LatheGeometry, Lens, Light, Look, MapSlot, Material,
     Mesh, Object3D, ObjectId, ObjectKind, OctahedronGeometry, OrthographicCamera, Outline,
     PerspectiveCamera, PlaneGeometry, PointLight, RingGeometry, Scene, ShadowArea, ShapeGeometry,
-    SphereGeometry, StandardMaterial, Texture, ToneMapping, TorusGeometry, Transform, Wrap,
+    SphereGeometry, SpotLight, StandardMaterial, Texture, ToneMapping, TorusGeometry, Transform,
+    Wrap,
 };
 
 /// The only format version there is so far.
@@ -566,6 +567,22 @@ pub enum LightSpec {
         #[serde(default)]
         baked: bool,
     },
+    /// See [`SpotLight`].
+    Spot {
+        #[serde(default = "defaults::white")]
+        color: Color,
+        intensity: f32,
+        #[serde(default = "defaults::spot_angle")]
+        angle: f32,
+        #[serde(default)]
+        penumbra: f32,
+        #[serde(default)]
+        cast_shadow: bool,
+        #[serde(default = "defaults::bulb_radius")]
+        radius: f32,
+        #[serde(default)]
+        baked: bool,
+    },
 }
 
 mod defaults {
@@ -582,6 +599,9 @@ mod defaults {
     }
     pub fn bulb_radius() -> f32 {
         crate::light::BULB_RADIUS
+    }
+    pub fn spot_angle() -> f32 {
+        crate::light::SPOT_ANGLE
     }
     pub fn fov() -> f32 {
         50.0
@@ -859,7 +879,8 @@ impl Checker<'_> {
             let (LightSpec::Ambient { intensity, .. }
             | LightSpec::Hemisphere { intensity, .. }
             | LightSpec::Directional { intensity, .. }
-            | LightSpec::Point { intensity, .. }) = *light;
+            | LightSpec::Point { intensity, .. }
+            | LightSpec::Spot { intensity, .. }) = *light;
             self.not_negative(&format!("{path}.light"), "intensity", intensity);
             if let LightSpec::Directional { angular_size, shadow_area, .. } = *light {
                 if let Some(ShadowAreaSpec { center, half_size }) = shadow_area {
@@ -875,8 +896,14 @@ impl Checker<'_> {
                     angular_size,
                 );
             }
-            if let LightSpec::Point { radius, .. } = *light {
+            if let LightSpec::Point { radius, .. } | LightSpec::Spot { radius, .. } = *light {
                 self.not_negative(&format!("{path}.light"), "radius", radius);
+            }
+            if let LightSpec::Spot { angle, penumbra, .. } = *light {
+                let path = format!("{path}.light");
+                let ok = angle > 0.0 && angle <= 90.0;
+                self.require(ok, &path, "angle", "more than 0 and up to 90 degrees", angle);
+                self.unit(&path, "penumbra", penumbra);
             }
         }
         if let Some(model) = &object.model {
@@ -1152,7 +1179,8 @@ impl SceneFile {
             checker.positive("lens", "focus", focus);
             checker.not_negative("lens", "aperture", aperture);
         }
-        if let Some(Fog { near, far, .. }) = self.fog {
+        if let Some(Fog { near, far, scatter, .. }) = self.fog {
+            checker.not_negative("fog", "scatter", scatter);
             checker.require(near.is_finite(), "fog", "near", "finite", near);
             checker.require(far.is_finite() && far > near, "fog", "far", "greater than near", far);
         }
@@ -1529,6 +1557,9 @@ impl LightSpec {
             }
             Self::Point { color, intensity, cast_shadow, radius, baked } => {
                 PointLight { color, intensity, cast_shadow, radius, baked }.into()
+            }
+            Self::Spot { color, intensity, angle, penumbra, cast_shadow, radius, baked } => {
+                SpotLight { color, intensity, angle, penumbra, cast_shadow, radius, baked }.into()
             }
         }
     }
@@ -1928,6 +1959,11 @@ mod tests {
         assert_eq!(scene.fog, Some(Fog::new(Color::WHITE, 5.0, 20.0)));
         let wrong = fog(r##"{"color": "#fff", "near": 5, "far": 5}"##);
         assert_eq!(wrong.problems()[0].path, "fog.far");
+        let lit = fog(r##"{"color": "#fff", "near": 5, "far": 20, "scatter": 0.1}"##);
+        let expected = Fog::new(Color::WHITE, 5.0, 20.0).scatter(0.1);
+        assert_eq!(lit.build().unwrap().0.fog, Some(expected));
+        let wrong = fog(r##"{"color": "#fff", "near": 5, "far": 20, "scatter": -1}"##);
+        assert_eq!(wrong.problems()[0].path, "fog.scatter");
 
         let file = with_objects(
             r##"[{"mesh": {"geometry": {"type": "plane", "size": [1, 1]},
@@ -2036,6 +2072,25 @@ mod tests {
         assert!(scene[*wall].mesh().unwrap().cast_shadow);
         let problems = with_objects(&format!(r#"[{{{lamp}, "radius": -1}}}}]"#)).problems();
         assert_eq!(problems[0].path, "objects[0].light.radius");
+    }
+
+    #[test]
+    fn spotlights_are_read() {
+        let file = with_objects(
+            r##"[{"light": {"type": "spot", "color": "#f00", "intensity": 2, "angle": 20,
+                    "penumbra": 0.5, "cast_shadow": true, "radius": 0.1, "baked": true}},
+                {"light": {"type": "spot", "intensity": 1}},
+                {"light": {"type": "spot", "intensity": 1, "angle": 0, "penumbra": 2, "radius": -1}},
+                {"light": {"type": "spot", "intensity": 1, "angle": 91}}]"##,
+        );
+        let built: Vec<_> =
+            file.objects.iter().map(|o| o.light.as_ref().unwrap().build()).collect();
+        let all = SpotLight::new(0xff0000, 2.0).angle(20.0).penumbra(0.5).cast_shadow(true);
+        assert_eq!(built[0], all.radius(0.1).baked(true).into());
+        assert_eq!(built[1], SpotLight::new(0xffffff, 1.0).into());
+        let problems: Vec<_> = file.problems().into_iter().map(|p| p.path).collect();
+        let expected = ["2].light.radius", "2].light.angle", "2].light.penumbra", "3].light.angle"];
+        assert_eq!(problems, expected.map(|end| format!("objects[{end}")));
     }
 
     #[test]

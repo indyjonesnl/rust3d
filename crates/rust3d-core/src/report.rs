@@ -258,7 +258,7 @@ pub struct ScreenRect {
 /// A light.
 #[derive(Clone, Debug, Serialize)]
 pub struct LightReport {
-    /// `ambient`, `hemisphere`, `directional` or `point`.
+    /// `ambient`, `hemisphere`, `directional`, `point` or `spot`.
     #[serde(rename = "type")]
     pub kind: &'static str,
     /// Colour.
@@ -268,7 +268,8 @@ pub struct LightReport {
     pub ground_color: Option<Color>,
     /// Intensity.
     pub intensity: f32,
-    /// World-space unit vector the light travels along, if directional.
+    /// World-space unit vector along which a directional light or the middle of a spotlight
+    /// travels.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub direction: Option<Vec3Array>,
     /// Whether meshes block the light.
@@ -279,9 +280,15 @@ pub struct LightReport {
     /// The only place where a directional light casts shadows.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shadow_area: Option<crate::scene_file::ShadowAreaSpec>,
-    /// How large the bulb of a point light is, in metres from its centre.
+    /// How large the bulb of a point light or spotlight is, in metres from its centre.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub radius: Option<f32>,
+    /// From the middle of a spotlight to its edge, in degrees.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub angle: Option<f32>,
+    /// How much of a spotlight fades towards its edge, from 0 to 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub penumbra: Option<f32>,
     /// Whether light maps contain the light already.
     pub baked: bool,
 }
@@ -431,14 +438,20 @@ impl SceneReport {
                     let (kind, direction) = match light {
                         Light::Ambient(_) => ("ambient", None),
                         Light::Hemisphere(_) => ("hemisphere", None),
-                        Light::Directional(_) => {
-                            let direction = visit.world.transform_vector3(Vec3::NEG_Z);
-                            ("directional", Some(direction.normalize_or_zero().to_array()))
-                        }
+                        Light::Directional(_) => ("directional", Some(Vec3::NEG_Z)),
                         Light::Point(_) => ("point", None),
+                        Light::Spot(_) => ("spot", Some(Vec3::NEG_Z)),
+                    };
+                    let direction = direction.map(|along| {
+                        visit.world.transform_vector3(along).normalize_or_zero().to_array()
+                    });
+                    let (angle, penumbra) = match light {
+                        Light::Spot(l) => (Some(l.angle), Some(l.penumbra)),
+                        _ => (None, None),
                     };
                     let radius = match light {
                         Light::Point(l) => Some(l.radius),
+                        Light::Spot(l) => Some(l.radius),
                         _ => None,
                     };
                     let angular_size = match light {
@@ -463,6 +476,8 @@ impl SceneReport {
                         angular_size,
                         shadow_area,
                         radius,
+                        angle,
+                        penumbra,
                         baked: light.is_baked(),
                     });
                     "light"
@@ -583,6 +598,17 @@ mod tests {
         assert_eq!(codes(&scene), ["out-of-view", "no-light"]);
         scene[id].visible = false;
         assert_eq!(codes(&scene), ["nothing-visible"]);
+    }
+
+    #[test]
+    fn spotlights_are_described() {
+        let mut scene = Scene::new();
+        let light = SpotLight::new(Color::WHITE, 1.0).angle(20.0).penumbra(0.5);
+        scene.add(light.at(1.0, 0.0, 0.0).looking_at(1.0, -2.0, 0.0));
+        let report = SceneReport::new(&scene, &camera());
+        let light = report.objects[0].light.as_ref().unwrap();
+        assert_eq!((light.kind, light.angle, light.penumbra), ("spot", Some(20.0), Some(0.5)));
+        assert!(Vec3::from(light.direction.unwrap()).abs_diff_eq(Vec3::NEG_Y, 1e-6));
     }
 
     #[test]

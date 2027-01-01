@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    f32::consts::FRAC_PI_2,
     sync::{
         Arc, Mutex, PoisonError, Weak,
         atomic::{AtomicU32, Ordering},
@@ -36,10 +37,11 @@ pub use window::AndroidWindow;
 #[cfg(target_family = "wasm")]
 pub use window::Canvas;
 
-/// Most directional and point lights a scene can have. Must match the shader.
+/// Most directional lights, point lights and spotlights a scene can have together. Must match
+/// the shader.
 pub const MAX_LIGHTS: usize = 16;
 
-/// Most point lights that can cast shadows. Must match the shader.
+/// Most point lights and spotlights that can cast shadows. Must match the shader.
 pub const MAX_LAMP_SHADOWS: usize = 4;
 
 /// Most views in one frame.
@@ -49,9 +51,9 @@ const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 /// `Frame` in the shader, in floats.
-const FRAME_FLOATS: usize = LAMPS + MAX_LAMP_SHADOWS * 4 + 3 * 4 + 4 + 4 + 4;
+const FRAME_FLOATS: usize = LAMPS + MAX_LAMP_SHADOWS * 4 + 3 * 4 + 16 + 4 + 4 + 4;
 /// Where `lamps` starts in `Frame`.
-const LAMPS: usize = 16 + 4 + 4 + 4 + 16 + 4 + 9 * 4 + MAX_LIGHTS * 8 + 4;
+const LAMPS: usize = 16 + 4 + 4 + 4 + 16 + 4 + 9 * 4 + MAX_LIGHTS * 12 + 4;
 /// Room for one `Frame`, in floats: a multiple of 256 bytes, as `OBJECT_STRIDE`.
 const FRAME_STRIDE: usize = FRAME_FLOATS.next_multiple_of(64);
 /// How many `Frame`s there is room for: the first view, each direction around each lamp, and
@@ -486,7 +488,7 @@ impl Renderer {
         });
         let light = lens.is_some() && !split || film && scene.look.bloom > 0.0;
         let mut frame = FrameData::collect(scene, views, self.max_size, &self.quality, light)?;
-        self.note_quality(frame.lacks_occlusion, lens.is_some() && split);
+        self.note_quality(frame.lacks_occlusion, lens.is_some() && split, frame.lacks_lit_fog);
         if let Some(environment) = &scene.environment {
             let layout = &self.pipelines.surroundings_layout;
             self.surroundings.set_environment(&self.device, &self.queue, layout, environment);
@@ -514,7 +516,7 @@ impl Renderer {
     }
 
     /// Remembers what a frame leaves out, and warns when that starts.
-    fn note_quality(&mut self, lacks_occlusion: bool, lacks_lens: bool) {
+    fn note_quality(&mut self, lacks_occlusion: bool, lacks_lens: bool, lacks_lit_fog: bool) {
         let mut drawn = self.quality;
         if lacks_occlusion {
             drawn.occlusion_samples = 0;
@@ -526,6 +528,12 @@ impl Renderer {
             drawn.lens_samples = 0;
             if self.frame_quality.lens_samples != 0 {
                 log::warn!("the blur of the lens is left out of frames with several views");
+            }
+        }
+        if lacks_lit_fog {
+            drawn.fog_samples = 0;
+            if self.frame_quality.fog_samples != 0 {
+                log::warn!("the light of lamps in fog is left out of frames with several views");
             }
         }
         self.frame_quality = drawn;
@@ -609,7 +617,7 @@ impl Renderer {
             return Err(RenderError::Photo);
         }
         self.draw_calls.store(0, Ordering::Relaxed);
-        self.note_quality(false, false);
+        self.note_quality(false, false, false);
         let Some((surface_texture, view)) = self.acquire()? else { return self.check() };
         let lens = scene.lens.filter(|lens| lens::is_used(lens, &camera.projection_matrix()));
         let count = pictures.max(1);
@@ -657,9 +665,12 @@ impl Renderer {
         if with_film && self.film.as_ref().is_none_or(|film| film.light.is_some() != with_light) {
             self.film = Some(Film::new(&self.device, format, self.size, samples, with_light));
         }
-        let with_depth = occlusion_radius.is_some() || lens.is_some();
+        let with_depth = occlusion_radius.is_some() || lens.is_some() || frame.lit_fog;
         if with_depth && self.depth.is_none() {
-            self.depth = Some(depth_target(&self.device, self.size));
+            let depth = depth_target(&self.device, self.size);
+            let layout = &self.pipelines.surroundings_layout;
+            self.surroundings.set_depth(&self.device, layout, &depth);
+            self.depth = Some(depth);
         }
         let depth = self.depth.clone().filter(|_| with_depth);
         if let (Some(depth), None, Some(_)) = (&depth, &self.occlusion, occlusion_radius) {
@@ -683,6 +694,7 @@ impl Renderer {
             self.queue.write_buffer(buffer, offset, bytemuck::cast_slice(&view.uniforms));
         }
         for (i, face) in frame.lamp_faces.iter().enumerate() {
+            let Some(face) = face else { continue };
             let mut uniforms = frame.views[0].uniforms.clone();
             uniforms[SHADOW_FROM_WORLD..][..16].copy_from_slice(&face.to_cols_array());
             let offset = ((1 + i) * FRAME_STRIDE * size_of::<f32>()) as u64;
@@ -698,6 +710,10 @@ impl Renderer {
         );
         if frame.is_split() {
             self.pipelines.prepare_background(&self.device, with_light);
+        }
+        let fog_key = (with_light, !frame.lamp_faces.is_empty());
+        if frame.lit_fog {
+            self.pipelines.prepare_lit_fog(&self.device, fog_key);
         }
         for draw in frame.views.iter().flat_map(|view| &view.draws) {
             if draw.visible > 0 {
@@ -788,6 +804,12 @@ impl Renderer {
                 self.draw_meshes(&mut pass, draw, draw.visible);
             }
         }
+        if frame.lit_fog {
+            pass.set_pipeline(&self.pipelines.lit_fog[&fog_key]);
+            pass.set_bind_group(0, &self.frame_uniforms.bind_group, &[view_offset(0)]);
+            pass.set_bind_group(2, &self.surroundings.bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
         drop(pass);
         if let Some(film) = film {
             if let Some((photo, exposure)) = film.photo.as_ref().zip(exposure) {
@@ -877,8 +899,8 @@ impl Renderer {
         }
     }
 
-    /// Fills the shadow map of the point lights: a row for each, with what is in each of the
-    /// six directions around it.
+    /// Fills the shadow map of point lights and spotlights: a row for each, with what is in each
+    /// of the six directions around it, as far as it shines there.
     fn draw_lamp_shadows(&mut self, frame: &FrameData<'_>, encoder: &mut wgpu::CommandEncoder) {
         let layout = &self.pipelines.surroundings_layout;
         let size = self.quality.lamp_shadow_size;
@@ -896,7 +918,8 @@ impl Renderer {
             }),
             ..Default::default()
         });
-        for (i, &face) in (0..).zip(&frame.lamp_faces) {
+        for (i, face) in (0..).zip(&frame.lamp_faces) {
+            let Some(face) = *face else { continue };
             let (x, y) = (i % 6 * size, i / 6 * size);
             pass.set_viewport(x as f32, y as f32, size as f32, size as f32, 0.0, 1.0);
             pass.set_scissor_rect(x, y, size, size);
@@ -1132,6 +1155,16 @@ impl Surroundings {
         open_and_depth: [&wgpu::TextureView; 2],
     ) {
         self.occlusion = open_and_depth.map(Clone::clone);
+        self.rebind(device, layout);
+    }
+
+    fn set_depth(
+        &mut self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        depth: &wgpu::TextureView,
+    ) {
+        self.occlusion[1] = depth.clone();
         self.rebind(device, layout);
     }
 
@@ -1378,7 +1411,7 @@ struct LampFit {
     far: f32,
 }
 
-/// Fits the shadow map of a point light around everything that casts shadows. Must match
+/// Fits the shadow map of a point light or spotlight around everything that casts shadows. Must match
 /// `lamp_place` and `lamp_depth` in the shader.
 fn fit_lamp(position: Vec3, radius: f32, casters: &[Aabb], size: u32) -> Option<LampFit> {
     let farthest =
@@ -1412,6 +1445,29 @@ fn fit_lamp(position: Vec3, radius: f32, casters: &[Aabb], size: u32) -> Option<
         rows.transpose() * Mat4::from_translation(-position)
     });
     Some(LampFit { faces, near, far })
+}
+
+/// Whether a cone of light may reach one of the faces of `fit_lamp`: `way` is its middle, and
+/// `angle` from there to its edge, in radians.
+fn reaches_face(face: usize, way: Vec3, angle: f32) -> bool {
+    if angle >= FRAC_PI_2 {
+        return true;
+    }
+    let side = if face % 2 == 0 { 1.0 } else { -1.0 };
+    let mut forward = Vec3::ZERO;
+    forward[face / 2] = side;
+    // The corners of the face are farthest from its middle: one along each axis.
+    let corner = (1.0 / 3f32.sqrt()).acos();
+    if way.angle_between(forward) > angle + corner {
+        return false;
+    }
+    // What the face sees is between four planes at 45 degrees. The cone is outside if it is
+    // entirely behind one of them.
+    [1, 2].into_iter().flat_map(|next| [(next, 1.0), (next, -1.0)]).all(|(next, sign)| {
+        let mut inwards = forward;
+        inwards[(face / 2 + next) % 3] = sign;
+        way.dot(inwards.normalize()) >= -angle.sin()
+    })
 }
 
 /// A uniform buffer bound at a dynamic offset.
@@ -1703,6 +1759,9 @@ struct Pipelines {
     shadows: HashMap<ShadowKey, wgpu::RenderPipeline>,
     /// What clears one of several views, by whether it also draws light.
     backgrounds: HashMap<bool, wgpu::RenderPipeline>,
+    /// What adds the light of lamps in fog, by whether it also draws light and whether lamps cast
+    /// shadows.
+    lit_fog: HashMap<(bool, bool), wgpu::RenderPipeline>,
     layout: wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
     quality: Quality,
@@ -1846,6 +1905,7 @@ impl Pipelines {
             shadow_layouts,
             shadows: HashMap::new(),
             backgrounds: HashMap::new(),
+            lit_fog: HashMap::new(),
             layout,
             format,
             quality,
@@ -1898,6 +1958,73 @@ impl Pipelines {
                     compilation_options: Default::default(),
                     targets: &[*format, film::LIGHT_FORMAT].map(|format| Some(format.into()))
                         [..if bloom { 2 } else { 1 }],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
+    }
+
+    fn prepare_lit_fog(&mut self, device: &wgpu::Device, key: (bool, bool)) {
+        let Self { shader, frame_layout, surroundings_layout, format, quality, lit_fog, .. } = self;
+        let (with_light, lamp_shadows) = key;
+        lit_fog.entry(key).or_insert_with(|| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("rust3d lit fog"),
+                bind_group_layouts: &[Some(frame_layout), None, Some(surroundings_layout)],
+                immediate_size: 0,
+            });
+            // On the screen, things get no brighter than white, so the alpha that this pass writes
+            // is how much of them to take away first: none for light. WebGL needs the same blending
+            // for both.
+            let add = |src_factor, dst_factor| wgpu::BlendComponent {
+                src_factor,
+                dst_factor,
+                operation: wgpu::BlendOperation::Add,
+            };
+            let blend = wgpu::BlendState {
+                color: add(wgpu::BlendFactor::One, wgpu::BlendFactor::OneMinusSrcAlpha),
+                alpha: add(wgpu::BlendFactor::Zero, wgpu::BlendFactor::One),
+            };
+            let targets = [*format, film::LIGHT_FORMAT].map(|format| {
+                let write_mask = wgpu::ColorWrites::ALL;
+                Some(wgpu::ColorTargetState { format, blend: Some(blend), write_mask })
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("rust3d lit fog"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some("vertex_background"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: quality.samples,
+                    ..Default::default()
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: shader,
+                    entry_point: Some(match with_light {
+                        true => "fragment_light_in_fog",
+                        false => "fragment_light_in_fog_without_light",
+                    }),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &[
+                            ("FOG_SAMPLES", f64::from(quality.fog_samples)),
+                            ("LAMP_SHADOWS", f64::from(u8::from(lamp_shadows))),
+                        ],
+                        ..Default::default()
+                    },
+                    targets: &targets[..if with_light { 2 } else { 1 }],
                 }),
                 multiview_mask: None,
                 cache: None,
@@ -2192,18 +2319,38 @@ impl SceneLight {
     /// As `Light::position` in the shader.
     fn position(&self) -> Vec4 {
         match self.light {
-            Light::Point(_) => self.world.w_axis.truncate().extend(1.0),
+            Light::Point(_) | Light::Spot(_) => self.world.w_axis.truncate().extend(1.0),
             // The light travels along -Z, so +Z leads back to it.
             _ => self.world.transform_vector3(Vec3::Z).normalize_or_zero().extend(0.0),
         }
     }
 
-    /// The radius of a point light that casts shadows.
+    /// The radius of a point light or spotlight that casts shadows.
     fn lamp_radius(&self) -> Option<f32> {
         match self.light {
             Light::Point(l) if l.cast_shadow => Some(l.radius.max(0.0)),
+            Light::Spot(l) if l.cast_shadow => Some(l.radius.max(0.0)),
             _ => None,
         }
+    }
+
+    /// The way a spotlight shines, and the angle from there to its edge in radians.
+    fn cone(&self) -> Option<(Vec3, f32)> {
+        let Light::Spot(l) = self.light else { return None };
+        let forward = self.world.transform_vector3(Vec3::NEG_Z).normalize_or_zero();
+        Some((forward, l.angle.clamp(0.0, 90.0).to_radians()))
+    }
+
+    /// As `Light::cone` in the shader.
+    fn packed_cone(&self) -> Vec4 {
+        let (Light::Spot(l), Some((forward, angle))) = (self.light, self.cone()) else {
+            return Vec4::W;
+        };
+        let edge = angle.cos();
+        let full = (angle * (1.0 - l.penumbra.clamp(0.0, 1.0))).cos();
+        // Even a sharp edge needs some width.
+        let steepness = 1.0 / (full - edge).max(1e-4);
+        (forward * steepness).extend(-edge * steepness)
     }
 }
 
@@ -2234,12 +2381,16 @@ struct FrameData<'a> {
     joints: Vec<f32>,
     /// To the clip space of the directional light's shadow map, if there is one.
     sun_shadow: Option<Mat4>,
-    /// To the clip space of each part of the point lights' shadow map: six for each light.
-    lamp_faces: Vec<Mat4>,
+    /// To the clip space of each part of the lamps' shadow map: six for each light.
+    /// Nothing for directions in which a spotlight does not shine.
+    lamp_faces: Vec<Option<Mat4>>,
     /// Whether light from all around is dimmed by [`Occlusion`].
     occlusion: bool,
     /// Whether it would be, if there were only one view.
     lacks_occlusion: bool,
+    /// The same for fog that lamps light up.
+    lit_fog: bool,
+    lacks_lit_fog: bool,
 }
 
 impl<'a> FrameData<'a> {
@@ -2412,13 +2563,19 @@ impl<'a> FrameData<'a> {
             return Err(RenderError::TooManyLampShadows { count, max: MAX_LAMP_SHADOWS });
         }
         let mut lamp_faces = Vec::new();
+        // How far beside a place the shader looks for soft shadows, and for a smooth edge.
+        let blur = if quality.shadow_samples > 0 { 0.4f32.atan() } else { 0.02 };
         let mut lamp_uniforms: Vec<[f32; 4]> = Vec::new();
         for lamp in &mut lights {
             let Some(radius) = lamp.lamp_radius() else { continue };
             let position = lamp.position().truncate();
             if let Some(fit) = fit_lamp(position, radius, &casters, quality.lamp_shadow_size) {
                 lamp_uniforms.push([fit.near, fit.far, radius, 0.0]);
-                lamp_faces.extend(fit.faces);
+                let cone = lamp.cone();
+                lamp_faces.extend((0..).zip(fit.faces).map(|(i, face)| {
+                    let shines = cone.is_none_or(|(way, angle)| reaches_face(i, way, angle + blur));
+                    shines.then_some(face)
+                }));
                 lamp.lamp_row = lamp_uniforms.len();
             }
         }
@@ -2430,6 +2587,8 @@ impl<'a> FrameData<'a> {
             lamp_faces,
             occlusion: false,
             lacks_occlusion: false,
+            lit_fog: false,
+            lacks_lit_fog: false,
         };
         let split = is_split(views);
         for (i, look) in views.iter().enumerate() {
@@ -2475,7 +2634,7 @@ impl<'a> FrameData<'a> {
         let mut ambient = Vec3::ZERO;
         // How ambient light changes along x, y and z of the normal.
         let mut hemisphere = [Vec3::ZERO; 3];
-        let mut lights: Vec<[f32; 8]> = Vec::new();
+        let mut lights: Vec<[f32; 12]> = Vec::new();
         let mut shadow = None;
         for source in scene_lights.iter().filter(|light| shown(light.hidden)) {
             let light = look.light_of(source.object, source.light);
@@ -2502,14 +2661,17 @@ impl<'a> FrameData<'a> {
                 Light::Directional(l) if l.cast_shadow && source.has_map => {
                     shadow = sun_fit.map(|fit| (lights.len(), fit, l.angular_size));
                 }
-                Light::Point(l) if l.cast_shadow => lamp_row = source.lamp_row,
+                Light::Point(_) | Light::Spot(_) if light.casts_shadow() => {
+                    lamp_row = source.lamp_row;
+                }
                 _ => {}
             }
-            let mut packed = [0.0; 8];
+            let mut packed = [0.0; 12];
             packed[..4].copy_from_slice(&source.position().to_array());
             packed[4..7].copy_from_slice(&color.to_array());
             // Which row of the shadow map is this light's, from 1.
             packed[7] = f32::from(u8::from(light.is_baked())) + 2.0 * lamp_row as f32;
+            packed[8..].copy_from_slice(&source.packed_cone().to_array());
             lights.push(packed);
         }
         if lights.len() > MAX_LIGHTS {
@@ -2543,6 +2705,12 @@ impl<'a> FrameData<'a> {
             (a, b) => a.cmp(&b),
         });
         let fog = look.fog.unwrap_or(scene.fog);
+        // Only lamps have a position, and only those with any light matter.
+        let lit_fog = quality.fog_samples > 0
+            && fog.is_some_and(|fog| fog.scatter > 0.0)
+            && lights.iter().any(|light| light[3] > 0.5 && light[4..7] != [0.0; 3]);
+        self.lit_fog |= lit_fog && !split;
+        self.lacks_lit_fog |= lit_fog && split;
         let mut draws = Vec::new();
         let together = placed.chunk_by(|a, b| a.item.group == b.item.group);
         for placed in together.flat_map(|placed| placed.chunks(MAX_INSTANCES)) {
@@ -2615,6 +2783,7 @@ impl<'a> FrameData<'a> {
         uniforms.extend(lamp_uniforms.as_flattened());
         uniforms.resize(LAMPS + MAX_LAMP_SHADOWS * 4, 0.0);
         uniforms.extend(hemisphere.iter().flat_map(|change| change.extend(0.0).to_array()));
+        uniforms.extend(clip_from_world.inverse().to_cols_array());
         uniforms.extend(fog.map_or([0.0; 8], |fog| fog_uniforms(&fog, view)));
         let background = look.background.unwrap_or(scene.background);
         uniforms.extend([background.r, background.g, background.b, 0.0]);
@@ -2671,7 +2840,7 @@ fn fog_uniforms(fog: &Fog, view: Mat4) -> [f32; 8] {
     let mut depth = -view.row(2);
     depth.w -= fog.near;
     let [x, y, z, w] = (depth / (fog.far - fog.near).max(1e-6)).to_array();
-    [fog.color.r, fog.color.g, fog.color.b, 0.0, x, y, z, w]
+    [fog.color.r, fog.color.g, fog.color.b, fog.scatter.max(0.0), x, y, z, w]
 }
 
 /// Whether any of a box can be in the picture. When in doubt, yes.
@@ -2924,6 +3093,20 @@ mod tests {
     #[test]
     fn shared_edges_are_listed_once() {
         assert_eq!(edges(&[0, 1, 2, 2, 1, 3]).len(), 5);
+    }
+
+    #[test]
+    fn cones_reach_the_faces_that_see_some_of_them() {
+        // All faces, along x, -x, y, -y, z and -z. Straight along z, the sides start at 45
+        // degrees. Halfway between x and z, they do at 0, and y and -y at 45 or more.
+        let faces = |way: Vec3, angle: f32| -> Vec<usize> {
+            let reached = |face: &usize| reaches_face(*face, way.normalize(), angle.to_radians());
+            (0..6).filter(reached).collect()
+        };
+        assert_eq!(faces(Vec3::Z, 44.0), [4]);
+        assert_eq!(faces(Vec3::NEG_Z, 46.0), [0, 1, 2, 3, 5]);
+        assert_eq!(faces(Vec3::new(1.0, 0.0, 1.0), 5.0), [0, 4]);
+        assert_eq!(faces(Vec3::Z, 90.0), [0, 1, 2, 3, 4, 5]);
     }
 
     #[test]

@@ -1457,6 +1457,93 @@ fn lamps_cast_shadows_in_all_directions() {
 }
 
 #[test]
+fn spotlights_are_point_lights_within_a_cone() {
+    // Aimed at the wall at an angle, so that the light on it is not round.
+    let (from, target) = (Vec3::new(-0.4, 0.1, 0.8), Vec3::new(0.2, 0.0, 0.0));
+    let point = PointLight::new(0xffffff, 1.0);
+    let all = render(&wall_with_lamp(point, from));
+    for penumbra in [0.0, 0.5] {
+        let mut scene = wall_with_lamp(PointLight::new(0xffffff, 0.0), from);
+        let spot = SpotLight::new(0xffffff, 1.0).angle(20.0).penumbra(penumbra);
+        scene.add(spot.at(from.x, from.y, from.z).looking_at(target.x, target.y, target.z));
+        let image = render(&scene);
+        // With half of it as penumbra, it fades between 10 and 20 degrees.
+        let (edge, full) = (20f32.to_radians().cos(), (20.0 * (1.0 - penumbra)).to_radians().cos());
+        let ambient = 0.5 / PI;
+        let (mut inside, mut between, mut outside) = (0, 0, 0);
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let world = |i: u32| (i as f32 + 0.5) / 32.0 - 1.0;
+                let wall = Vec3::new(world(x), -world(y), 0.0);
+                let cosine = (wall - from).normalize().dot((target - from).normalize());
+                let pixel = image.pixel(x, y).unwrap();
+                let whole = all.pixel(x, y).unwrap();
+                if cosine > full + 2e-4 {
+                    assert_eq!(pixel, whole, "at {wall}");
+                    inside += 1;
+                } else if cosine < edge - 2e-4 {
+                    assert_close(pixel, Color::linear(ambient, ambient, ambient));
+                    outside += 1;
+                } else if penumbra > 0.0 {
+                    let t = ((cosine - edge) / (full - edge)).clamp(0.0, 1.0);
+                    let part = t * t * (3.0 - 2.0 * t);
+                    let expected = ambient + (grey(whole) - ambient) * part;
+                    assert!((grey(pixel) - expected).abs() < 0.01, "at {wall}");
+                    between += 1;
+                }
+            }
+        }
+        assert!(inside > 100 && outside > 1000, "{inside} inside, {outside} outside");
+        assert!(penumbra == 0.0 || between > 200, "{between} between");
+    }
+}
+
+#[test]
+fn spotlights_cast_the_shadows_of_point_lights() {
+    // In each of several ways, so that the cone is in one or more parts of the shadow map.
+    let boxes = [Vec3::new(0.25, 0.1, 0.15), Vec3::new(-0.3, -0.2, 0.15), Vec3::new(0.0, 0.0, 0.3)];
+    let from = Vec3::new(0.05, 0.02, 0.6);
+    for quality in [Quality::STANDARD, Quality::HIGH] {
+        for target in [Vec3::ZERO, Vec3::new(0.7, 0.1, 0.0), Vec3::new(-0.9, -0.8, 0.0)] {
+            let draw = |spot: bool, cast_shadow: bool| {
+                let mut scene = Scene::new();
+                scene.add(Mesh::new(PlaneGeometry::new(2.0, 2.0), StandardMaterial::new()));
+                for at in boxes {
+                    let block = Mesh::new(BoxGeometry::new(0.1, 0.1, 0.1), BasicMaterial::new());
+                    scene.add(block.at(at.x, at.y, at.z));
+                }
+                if spot {
+                    let light = SpotLight::new(0xffffff, 1.0).angle(30.0).cast_shadow(cast_shadow);
+                    let light = light.at(from.x, from.y, from.z);
+                    scene.add(light.looking_at(target.x, target.y, target.z));
+                } else {
+                    let light = PointLight::new(0xffffff, 1.0).cast_shadow(cast_shadow);
+                    scene.add(light.at(from.x, from.y, from.z));
+                }
+                render_with(quality, &scene)
+            };
+            let (spot, point, open) = (draw(true, true), draw(false, true), draw(false, false));
+            let (mut lit, mut dark) = (0, 0);
+            for y in 0..SIZE {
+                for x in 0..SIZE {
+                    let world = |i: u32| (i as f32 + 0.5) / 32.0 - 1.0;
+                    let wall = Vec3::new(world(x), -world(y), 0.0);
+                    let cosine = (wall - from).normalize().dot((target - from).normalize());
+                    // Boxes are nearer to the light, so they may be in the cone where the wall
+                    // is not, but they have no shading.
+                    if cosine > 30f32.to_radians().cos() + 1e-3 {
+                        let pixel = spot.pixel(x, y);
+                        assert_eq!(pixel, point.pixel(x, y), "at {wall}, towards {target}");
+                        if pixel == open.pixel(x, y) { lit += 1 } else { dark += 1 }
+                    }
+                }
+            }
+            assert!(lit > 50 && dark > 20, "{lit} lit, {dark} dark, towards {target}");
+        }
+    }
+}
+
+#[test]
 fn lamps_do_not_make_surfaces_shadow_themselves() {
     for quality in [Quality::FAST, Quality::STANDARD, Quality::HIGH] {
         for height in [0.02, 0.1, 0.4, 2.0] {

@@ -17,6 +17,8 @@ pub enum Light {
     Directional(DirectionalLight),
     /// Light radiating from a point.
     Point(PointLight),
+    /// A cone of light, as from a headlight or a torch.
+    Spot(SpotLight),
 }
 
 /// Light that reaches every surface equally, whatever its orientation.
@@ -102,10 +104,34 @@ pub struct PointLight {
     pub baked: bool,
 }
 
+/// A cone of light from the object's position along its local -Z axis, with inverse-square
+/// falloff: headlights, torches, stage lights.
+///
+/// Place it with `.at(..)` and aim it with `.looking_at(..)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpotLight {
+    /// Light colour.
+    pub color: Color,
+    /// Luminous intensity: the brightness in the middle at a distance of one metre.
+    pub intensity: f32,
+    /// From the middle of the cone to its edge, in degrees. See [`Self::angle`].
+    pub angle: f32,
+    /// How much of the cone fades towards its edge. See [`Self::penumbra`].
+    pub penumbra: f32,
+    /// Whether opaque meshes block this light. See [`Self::cast_shadow`].
+    pub cast_shadow: bool,
+    /// How large the bulb is, in metres from its centre. See [`PointLight::radius`].
+    pub radius: f32,
+    /// Whether light maps contain this light already. See [`Self::baked`].
+    pub baked: bool,
+}
+
 /// How wide the sun looks from the earth, in degrees.
 pub(crate) const SUN_SIZE: f32 = 0.53;
 /// How large a bulb is, in metres from its centre.
 pub(crate) const BULB_RADIUS: f32 = 0.05;
+/// From the middle of a spotlight to its edge, in degrees, as in three.js.
+pub(crate) const SPOT_ANGLE: f32 = 60.0;
 
 macro_rules! light {
     ($type:ident, $variant:ident $(, $field:ident: $default:expr)*) => {
@@ -128,6 +154,8 @@ light!(AmbientLight, Ambient);
 light!(DirectionalLight, Directional, cast_shadow: false, angular_size: SUN_SIZE, baked: false,
     shadow_area: None);
 light!(PointLight, Point, cast_shadow: false, radius: BULB_RADIUS, baked: false);
+light!(SpotLight, Spot, angle: SPOT_ANGLE, penumbra: 0.0, cast_shadow: false,
+    radius: BULB_RADIUS, baked: false);
 
 macro_rules! baked {
     ($type:ident) => {
@@ -149,6 +177,7 @@ macro_rules! baked {
 
 baked!(DirectionalLight);
 baked!(PointLight);
+baked!(SpotLight);
 
 impl DirectionalLight {
     /// Sets whether opaque meshes block this light. The shadowed volume is fitted to the scene.
@@ -209,6 +238,41 @@ impl PointLight {
     }
 }
 
+impl SpotLight {
+    /// Sets the angle from the middle of the cone to its edge, in degrees up to 90. The default
+    /// is 60. The cone is twice as wide.
+    #[must_use]
+    pub fn angle(mut self, degrees: f32) -> Self {
+        self.angle = degrees;
+        self
+    }
+
+    /// Sets how much of the cone fades towards its edge: 0, the default, for a sharp edge, up to
+    /// 1 for light that fades from the middle on.
+    #[must_use]
+    pub fn penumbra(mut self, part: f32) -> Self {
+        self.penumbra = part;
+        self
+    }
+
+    /// Sets whether opaque meshes block this light. It counts as one of the four
+    /// [point lights](PointLight::cast_shadow()) that can do so, but costs less, because the
+    /// scene is drawn only in the directions in which it shines.
+    #[must_use]
+    pub fn cast_shadow(mut self, cast_shadow: bool) -> Self {
+        self.cast_shadow = cast_shadow;
+        self
+    }
+
+    /// Sets how large the bulb is, in metres from its centre, as
+    /// [`PointLight::radius`](PointLight::radius()) does.
+    #[must_use]
+    pub fn radius(mut self, radius: f32) -> Self {
+        self.radius = radius;
+        self
+    }
+}
+
 impl Light {
     /// Whether opaque meshes block this light.
     pub fn casts_shadow(&self) -> bool {
@@ -216,6 +280,7 @@ impl Light {
             Self::Ambient(_) | Self::Hemisphere(_) => false,
             Self::Directional(l) => l.cast_shadow,
             Self::Point(l) => l.cast_shadow,
+            Self::Spot(l) => l.cast_shadow,
         }
     }
 
@@ -226,6 +291,7 @@ impl Light {
             Self::Hemisphere(l) => (l.color, l.intensity),
             Self::Directional(l) => (l.color, l.intensity),
             Self::Point(l) => (l.color, l.intensity),
+            Self::Spot(l) => (l.color, l.intensity),
         }
     }
 
@@ -236,6 +302,7 @@ impl Light {
             Self::Ambient(_) | Self::Hemisphere(_) => false,
             Self::Directional(l) => l.baked,
             Self::Point(l) => l.baked,
+            Self::Spot(l) => l.baked,
         }
     }
 }

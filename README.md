@@ -145,12 +145,12 @@ programs are in [docs/rendering-backends.md](docs/rendering-backends.md).
 
 | | |
 | --- | --- |
-| **Works, tested** | Scene graph; box, sphere, plane, cylinder, cone, torus, disc, ring, capsule, polyhedra, turned and extruded outlines and custom geometry; unlit and metallic-roughness materials; textures from PNG, JPEG or code for colour, roughness, metalness, normals, occlusion and emission; opacity and alpha cutoff; glTF models; animation of position, rotation and scale, from code, JSON or glTF; characters with skeletons; wireframe; ambient, directional and point lights; shadows from one directional and four point lights, sharp or soft; perspective and orthographic cameras; offscreen rendering; PNG; JSON scenes; scene reports; reflections and soft light from a studio, a sky or a function; tone mapping; bloom, vignette and grain; blur of what is out of focus, live and in photos; light maps; relief from height maps; darkening where objects touch; quality presets for speed or detail; image comparison; gallery page; flat shapes, images and text over a scene or alone, with the `overlay` feature; orbit controls; picking objects by click, tap or pixel |
+| **Works, tested** | Scene graph; box, sphere, plane, cylinder, cone, torus, disc, ring, capsule, polyhedra, turned and extruded outlines and custom geometry; unlit and metallic-roughness materials; textures from PNG, JPEG or code for colour, roughness, metalness, normals, occlusion and emission; opacity and alpha cutoff; glTF models; animation of position, rotation and scale, from code, JSON or glTF; characters with skeletons; wireframe; ambient, directional, point and spot lights; shadows from one directional light and four point lights or spotlights, sharp or soft; perspective and orthographic cameras; offscreen rendering; PNG; JSON scenes; scene reports; reflections and soft light from a studio, a sky or a function; tone mapping; bloom, vignette and grain; blur of what is out of focus, live and in photos; fog that lamps light up; light maps; relief from height maps; darkening where objects touch; quality presets for speed or detail; image comparison; gallery page; flat shapes, images and text over a scene or alone, with the `overlay` feature; orbit controls; picking objects by click, tap or pixel |
 | **Experimental** | Browsers with WebGPU or WebGL 2 (tested in Chrome and Firefox on Linux); windows and `rust3d view` (tested on Linux only); VROOOM, which is weeks old |
-| **Planned, not started** | Morph targets, spotlights, environments from files. See the [roadmap](docs/ROADMAP.md) |
+| **Planned, not started** | Morph targets, environments from files. See the [roadmap](docs/ROADMAP.md) |
 
-Known limitations: at most 16 directional and point lights, of which one directional and four point lights can
-cast shadows, and objects do not reflect each other. Metal needs a
+Known limitations: at most 16 directional lights, point lights and spotlights, of which one directional light and four of the
+others can cast shadows, and objects do not reflect each other. Metal needs a
 `Scene::environment` to not look dark, and bright areas clip unless `Scene::tone_mapping` is set,
 both as in three.js. For glTF, see what is
 [not supported](docs/scene-format.md#models).

@@ -72,7 +72,9 @@ pub enum RenderError {
         name: String,
     },
     /// More lights than the shader supports.
-    #[error("the scene has {count} directional and point lights, but at most {max} are supported")]
+    #[error(
+        "the scene has {count} directional lights, point lights and spotlights, but at most {max} are supported"
+    )]
     TooManyLights {
         /// Lights in the scene.
         count: usize,
@@ -105,9 +107,9 @@ pub enum RenderError {
         /// Lights that cast shadows.
         count: usize,
     },
-    /// More shadow-casting point lights than supported.
+    /// More shadow-casting point lights and spotlights than supported.
     #[error(
-        "{count} point lights cast shadows, but at most {max} can: turn off `cast_shadow` on the others"
+        "{count} point lights and spotlights cast shadows, but at most {max} can: turn off `cast_shadow` on the others"
     )]
     TooManyLampShadows {
         /// Point lights that cast shadows.

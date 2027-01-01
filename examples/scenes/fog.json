@@ -1,0 +1,995 @@
+{
+ "version": 1,
+ "background": "#75828c",
+ "fog": {
+  "color": "#75828c",
+  "near": 4,
+  "far": 38,
+  "scatter": 0.05
+ },
+ "tone_mapping": "film",
+ "look": {
+  "bloom": 0.06,
+  "vignette": 0.2
+ },
+ "environment": {
+  "type": "sky",
+  "sky": "#93a3b0",
+  "horizon": "#75828c",
+  "ground": "#2b2f32",
+  "intensity": 0.5
+ },
+ "camera": {
+  "type": "perspective",
+  "fov": 36,
+  "position": [-2.6, 2, 7.4],
+  "look_at": [1, 0.55, -2.5]
+ },
+ "objects": [
+  {
+   "name": "car",
+   "position": [1.75, 0, -2.4],
+   "children": [
+    {
+     "name": "car",
+     "model": "models/car-blue.glb"
+    },
+    {
+     "name": "headlight",
+     "position": [0.715, 0.575, 2.06],
+     "look_at": [1.15, 0, 10.06],
+     "light": {
+      "type": "spot",
+      "color": "#ffe9c8",
+      "intensity": 110,
+      "angle": 25,
+      "penumbra": 1,
+      "cast_shadow": true,
+      "radius": 0.05
+     }
+    },
+    {
+     "name": "headlight",
+     "position": [-0.715, 0.575, 2.06],
+     "look_at": [-1.15, 0, 10.06],
+     "light": {
+      "type": "spot",
+      "color": "#ffe9c8",
+      "intensity": 110,
+      "angle": 25,
+      "penumbra": 1,
+      "cast_shadow": true,
+      "radius": 0.05
+     }
+    }
+   ]
+  },
+  {
+   "name": "second car",
+   "position": [1.75, 0, -10.4],
+   "children": [
+    {
+     "name": "car",
+     "model": "models/car-red.glb"
+    },
+    {
+     "name": "headlight",
+     "position": [0.715, 0.575, 2.06],
+     "look_at": [1.15, 0, 10.06],
+     "light": {
+      "type": "spot",
+      "color": "#ffe9c8",
+      "intensity": 110,
+      "angle": 25,
+      "penumbra": 1,
+      "cast_shadow": true,
+      "radius": 0.05
+     }
+    },
+    {
+     "name": "headlight",
+     "position": [-0.715, 0.575, 2.06],
+     "look_at": [-1.15, 0, 10.06],
+     "light": {
+      "type": "spot",
+      "color": "#ffe9c8",
+      "intensity": 110,
+      "angle": 25,
+      "penumbra": 1,
+      "cast_shadow": true,
+      "radius": 0.05
+     }
+    }
+   ]
+  },
+  {
+   "name": "third car",
+   "position": [1.75, 0, -21],
+   "children": [
+    {
+     "name": "car",
+     "model": "models/car-blue.glb"
+    }
+   ]
+  },
+  {
+   "name": "leaving car",
+   "position": [-1.75, 0, -15],
+   "rotation": [0, 180, 0],
+   "children": [
+    {
+     "name": "car",
+     "model": "models/car-red.glb"
+    }
+   ]
+  },
+  {
+   "name": "grass",
+   "position": [0, -0.06, -30],
+   "rotation": [-90, 0, 0],
+   "mesh": {
+    "cast_shadow": false,
+    "geometry": {
+     "type": "plane",
+     "size": [160, 120]
+    },
+    "material": {
+     "type": "standard",
+     "color": "#2b2a20",
+     "roughness": 0.9
+    }
+   }
+  },
+  {
+   "name": "road",
+   "position": [0, 0, -30],
+   "rotation": [-90, 0, 0],
+   "mesh": {
+    "cast_shadow": false,
+    "geometry": {
+     "type": "plane",
+     "size": [7.4, 120]
+    },
+    "material": {
+     "type": "standard",
+     "color": "#6d7074",
+     "roughness": 0.95,
+     "normal_map": {
+      "image": "textures/asphalt-normal.png",
+      "repeat": [2.47, 40]
+     },
+     "normal_scale": 0.45,
+     "color_map": {
+      "image": "textures/asphalt-color.png",
+      "repeat": [2.47, 40]
+     }
+    }
+   }
+  },
+  {
+   "name": "edge line",
+   "position": [-3.35, 0.006, -30],
+   "rotation": [-90, 0, 0],
+   "mesh": {
+    "cast_shadow": false,
+    "geometry": {
+     "type": "plane",
+     "size": [0.13, 120]
+    },
+    "material": {
+     "type": "standard",
+     "color": "#dcdcd4",
+     "roughness": 0.8,
+     "color_map": {
+      "image": "textures/asphalt-color.png",
+      "repeat": [0.043, 40]
+     },
+     "normal_map": {
+      "image": "textures/asphalt-normal.png",
+      "repeat": [0.043, 40]
+     },
+     "normal_scale": 0.45
+    }
+   }
+  },
+  {
+   "name": "edge line",
+   "position": [3.35, 0.006, -30],
+   "rotation": [-90, 0, 0],
+   "mesh": {
+    "cast_shadow": false,
+    "geometry": {
+     "type": "plane",
+     "size": [0.13, 120]
+    },
+    "material": {
+     "type": "standard",
+     "color": "#dcdcd4",
+     "roughness": 0.8,
+     "color_map": {
+      "image": "textures/asphalt-color.png",
+      "repeat": [0.043, 40]
+     },
+     "normal_map": {
+      "image": "textures/asphalt-normal.png",
+      "repeat": [0.043, 40]
+     },
+     "normal_scale": 0.45
+    }
+   }
+  },
+  {
+   "name": "dash",
+   "position": [0, 0.006, 0],
+   "rotation": [-90, 0, 0],
+   "mesh": {
+    "cast_shadow": false,
+    "geometry": {
+     "type": "plane",
+     "size": [0.13, 2.6]
+    },
+    "material": {
+     "type": "standard",
+     "color": "#c9cac4",
+     "roughness": 0.6
+    }
+   }
+  },
+  {
+   "name": "dash",
+   "position": [0, 0.006, -6],
+   "rotation": [-90, 0, 0],
+   "mesh": {
+    "cast_shadow": false,
+    "geometry": {
+     "type": "plane",
+     "size": [0.13, 2.6]
+    },
+    "material": {
+     "type": "standard",
+     "color": "#c9cac4",
+     "roughness": 0.6
+    }
+   }
+  },
+  {
+   "name": "dash",
+   "position": [0, 0.006, -12],
+   "rotation": [-90, 0, 0],
+   "mesh": {
+    "cast_shadow": false,
+    "geometry": {
+     "type": "plane",
+     "size": [0.13, 2.6]
+    },
+    "material": {
+     "type": "standard",
+     "color": "#c9cac4",
+     "roughness": 0.6
+    }
+   }
+  },
+  {
+   "name": "dash",
+   "position": [0, 0.006, -18],
+   "rotation": [-90, 0, 0],
+   "mesh": {
+    "cast_shadow": false,
+    "geometry": {
+     "type": "plane",
+     "size": [0.13, 2.6]
+    },
+    "material": {
+     "type": "standard",
+     "color": "#c9cac4",
+     "roughness": 0.6
+    }
+   }
+  },
+  {
+   "name": "dash",
+   "position": [0, 0.006, -24],
+   "rotation": [-90, 0, 0],
+   "mesh": {
+    "cast_shadow": false,
+    "geometry": {
+     "type": "plane",
+     "size": [0.13, 2.6]
+    },
+    "material": {
+     "type": "standard",
+     "color": "#c9cac4",
+     "roughness": 0.6
+    }
+   }
+  },
+  {
+   "name": "dash",
+   "position": [0, 0.006, -30],
+   "rotation": [-90, 0, 0],
+   "mesh": {
+    "cast_shadow": false,
+    "geometry": {
+     "type": "plane",
+     "size": [0.13, 2.6]
+    },
+    "material": {
+     "type": "standard",
+     "color": "#c9cac4",
+     "roughness": 0.6
+    }
+   }
+  },
+  {
+   "name": "lamp post",
+   "position": [-4.6, 0, -7],
+   "children": [
+    {
+     "name": "pole",
+     "position": [0, 2.9, 0],
+     "mesh": {
+      "geometry": {
+       "type": "cylinder",
+       "radius_top": 0.05,
+       "radius_bottom": 0.09,
+       "height": 5.8,
+       "segments": 16
+      },
+      "material": {
+       "type": "standard",
+       "color": "#3f464a",
+       "roughness": 0.6
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "lamp post",
+   "position": [4.6, 0, -15],
+   "children": [
+    {
+     "name": "pole",
+     "position": [0, 2.9, 0],
+     "mesh": {
+      "geometry": {
+       "type": "cylinder",
+       "radius_top": 0.05,
+       "radius_bottom": 0.09,
+       "height": 5.8,
+       "segments": 16
+      },
+      "material": {
+       "type": "standard",
+       "color": "#3f464a",
+       "roughness": 0.6
+      }
+     }
+    },
+    {
+     "name": "arm",
+     "position": [-0.6, 5.75, 0],
+     "mesh": {
+      "geometry": {
+       "type": "box",
+       "size": [1.3, 0.07, 0.07]
+      },
+      "material": {
+       "type": "standard",
+       "color": "#3f464a",
+       "roughness": 0.6
+      }
+     }
+    },
+    {
+     "name": "lamp",
+     "position": [-1.2, 5.68, 0],
+     "mesh": {
+      "geometry": {
+       "type": "box",
+       "size": [0.5, 0.06, 0.2]
+      },
+      "material": {
+       "type": "standard",
+       "color": "#ffffff",
+       "emissive": "#ffd9a0",
+       "emissive_intensity": 5
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "lamp post",
+   "position": [-4.6, 0, -23],
+   "children": [
+    {
+     "name": "pole",
+     "position": [0, 2.9, 0],
+     "mesh": {
+      "geometry": {
+       "type": "cylinder",
+       "radius_top": 0.05,
+       "radius_bottom": 0.09,
+       "height": 5.8,
+       "segments": 16
+      },
+      "material": {
+       "type": "standard",
+       "color": "#3f464a",
+       "roughness": 0.6
+      }
+     }
+    },
+    {
+     "name": "arm",
+     "position": [0.6, 5.75, 0],
+     "mesh": {
+      "geometry": {
+       "type": "box",
+       "size": [1.3, 0.07, 0.07]
+      },
+      "material": {
+       "type": "standard",
+       "color": "#3f464a",
+       "roughness": 0.6
+      }
+     }
+    },
+    {
+     "name": "lamp",
+     "position": [1.2, 5.68, 0],
+     "mesh": {
+      "geometry": {
+       "type": "box",
+       "size": [0.5, 0.06, 0.2]
+      },
+      "material": {
+       "type": "standard",
+       "color": "#ffffff",
+       "emissive": "#ffd9a0",
+       "emissive_intensity": 5
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "lamp post",
+   "position": [4.6, 0, -31],
+   "children": [
+    {
+     "name": "pole",
+     "position": [0, 2.9, 0],
+     "mesh": {
+      "geometry": {
+       "type": "cylinder",
+       "radius_top": 0.05,
+       "radius_bottom": 0.09,
+       "height": 5.8,
+       "segments": 16
+      },
+      "material": {
+       "type": "standard",
+       "color": "#3f464a",
+       "roughness": 0.6
+      }
+     }
+    },
+    {
+     "name": "arm",
+     "position": [-0.6, 5.75, 0],
+     "mesh": {
+      "geometry": {
+       "type": "box",
+       "size": [1.3, 0.07, 0.07]
+      },
+      "material": {
+       "type": "standard",
+       "color": "#3f464a",
+       "roughness": 0.6
+      }
+     }
+    },
+    {
+     "name": "lamp",
+     "position": [-1.2, 5.68, 0],
+     "mesh": {
+      "geometry": {
+       "type": "box",
+       "size": [0.5, 0.06, 0.2]
+      },
+      "material": {
+       "type": "standard",
+       "color": "#ffffff",
+       "emissive": "#ffd9a0",
+       "emissive_intensity": 5
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "spruce",
+   "position": [10.93, 0, -5.64],
+   "rotation": [0, 271, 0],
+   "scale": [1.18, 1.18, 1.18],
+   "model": "models/spruce.glb"
+  },
+  {
+   "name": "spruce",
+   "position": [8.89, 0, -8.88],
+   "rotation": [0, 255, 0],
+   "scale": [1.05, 1.05, 1.05],
+   "model": "models/spruce.glb"
+  },
+  {
+   "name": "spruce",
+   "position": [12.85, 0, -12.13],
+   "rotation": [0, 185, 0],
+   "scale": [0.98, 0.98, 0.98],
+   "model": "models/spruce.glb"
+  },
+  {
+   "name": "spruce",
+   "position": [13.56, 0, -15.22],
+   "rotation": [0, 121, 0],
+   "scale": [1.09, 1.09, 1.09],
+   "model": "models/spruce.glb"
+  },
+  {
+   "name": "spruce",
+   "position": [9.26, 0, -17.59],
+   "rotation": [0, 201, 0],
+   "scale": [1.19, 1.19, 1.19],
+   "model": "models/spruce.glb"
+  },
+  {
+   "name": "spruce",
+   "position": [10.76, 0, -20.89],
+   "rotation": [0, 69, 0],
+   "scale": [1.16, 1.16, 1.16],
+   "model": "models/spruce.glb"
+  },
+  {
+   "name": "spruce",
+   "position": [-7.58, 0, -22.96],
+   "rotation": [0, 124, 0],
+   "scale": [1, 1, 1],
+   "model": "models/spruce.glb"
+  },
+  {
+   "name": "spruce",
+   "position": [13.67, 0, -24.15],
+   "rotation": [0, 60, 0],
+   "scale": [1.01, 1.01, 1.01],
+   "model": "models/spruce.glb"
+  },
+  {
+   "name": "spruce",
+   "position": [-9.19, 0, -25.31],
+   "rotation": [0, 153, 0],
+   "scale": [1.04, 1.04, 1.04],
+   "model": "models/spruce.glb"
+  },
+  {
+   "name": "spruce",
+   "position": [10.92, 0, -26.75],
+   "rotation": [0, 84, 0],
+   "scale": [1.18, 1.18, 1.18],
+   "model": "models/spruce.glb"
+  },
+  {
+   "name": "spruce",
+   "position": [-10.4, 0, -29.16],
+   "rotation": [0, 229, 0],
+   "scale": [1.07, 1.07, 1.07],
+   "model": "models/spruce.glb"
+  },
+  {
+   "name": "spruce",
+   "position": [10.81, 0, -30.3],
+   "rotation": [0, 248, 0],
+   "scale": [0.96, 0.96, 0.96],
+   "model": "models/spruce.glb"
+  },
+  {
+   "name": "spruce",
+   "position": [-9.98, 0, -32.31],
+   "rotation": [0, 90, 0],
+   "scale": [1.27, 1.27, 1.27],
+   "model": "models/spruce.glb"
+  },
+  {
+   "name": "spruce",
+   "position": [9.65, 0, -33.33],
+   "rotation": [0, 141, 0],
+   "scale": [1.07, 1.07, 1.07],
+   "model": "models/spruce.glb"
+  },
+  {
+   "name": "spruce",
+   "position": [-8.74, 0, -38.59],
+   "rotation": [0, 52, 0],
+   "scale": [1.28, 1.28, 1.28],
+   "model": "models/spruce.glb"
+  },
+  {
+   "name": "spruce",
+   "position": [-13.43, 0, -41.53],
+   "rotation": [0, 327, 0],
+   "scale": [1.03, 1.03, 1.03],
+   "model": "models/spruce.glb"
+  },
+  {
+   "name": "hazy sky",
+   "position": [7, 11, -3],
+   "look_at": [0, 0, 0],
+   "light": {
+    "type": "directional",
+    "color": "#dfe9f2",
+    "intensity": 1.9,
+    "cast_shadow": true,
+    "angular_size": 28,
+    "shadow_area": {
+     "center": [0, 0, -8],
+     "half_size": 16
+    }
+   }
+  },
+  {
+   "name": "grass",
+   "position": [4.87, -0.06, 3.28],
+   "rotation": [0, 270, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [-4.88, -0.06, 1.3],
+   "rotation": [0, 180, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [4.89, -0.06, 1.39],
+   "rotation": [0, 270, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [6.74, -0.06, 1.25],
+   "rotation": [0, 180, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [-4.82, -0.06, -0.68],
+   "rotation": [0, 180, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [4.91, -0.06, -0.48],
+   "rotation": [0, 270, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [6.74, -0.06, -0.66],
+   "rotation": [0, 0, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [8.71, -0.06, -0.68],
+   "rotation": [0, 180, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [-4.75, -0.06, -2.58],
+   "rotation": [0, 0, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [4.94, -0.06, -2.32],
+   "rotation": [0, 90, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [6.8, -0.06, -2.32],
+   "rotation": [0, 0, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [8.74, -0.06, -2.37],
+   "rotation": [0, 270, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [10.6, -0.06, -2.33],
+   "rotation": [0, 0, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [-4.89, -0.06, -4.25],
+   "rotation": [0, 90, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [4.77, -0.06, -4.5],
+   "rotation": [0, 0, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [6.73, -0.06, -4.22],
+   "rotation": [0, 0, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [8.58, -0.06, -4.35],
+   "rotation": [0, 0, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [10.59, -0.06, -4.28],
+   "rotation": [0, 0, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [-4.88, -0.06, -6.27],
+   "rotation": [0, 90, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [4.76, -0.06, -6.2],
+   "rotation": [0, 90, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [6.67, -0.06, -6.28],
+   "rotation": [0, 180, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [8.6, -0.06, -6.31],
+   "rotation": [0, 90, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [10.56, -0.06, -6.4],
+   "rotation": [0, 0, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [-4.91, -0.06, -8.21],
+   "rotation": [0, 270, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [-6.68, -0.06, -8.24],
+   "rotation": [0, 0, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [4.89, -0.06, -8.13],
+   "rotation": [0, 180, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [6.66, -0.06, -8.03],
+   "rotation": [0, 90, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [8.59, -0.06, -8.11],
+   "rotation": [0, 90, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [10.57, -0.06, -8.3],
+   "rotation": [0, 180, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [-4.89, -0.06, -10.17],
+   "rotation": [0, 90, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [-6.77, -0.06, -10.11],
+   "rotation": [0, 90, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [4.82, -0.06, -10.06],
+   "rotation": [0, 180, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [6.79, -0.06, -10.12],
+   "rotation": [0, 270, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [8.57, -0.06, -10.13],
+   "rotation": [0, 180, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [10.56, -0.06, -10.08],
+   "rotation": [0, 0, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [-4.82, -0.06, -12.09],
+   "rotation": [0, 270, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [-6.66, -0.06, -11.8],
+   "rotation": [0, 270, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [4.78, -0.06, -12.08],
+   "rotation": [0, 0, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [6.65, -0.06, -11.84],
+   "rotation": [0, 180, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [-4.87, -0.06, -13.97],
+   "rotation": [0, 90, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [-6.73, -0.06, -13.99],
+   "rotation": [0, 0, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [4.86, -0.06, -13.96],
+   "rotation": [0, 90, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [6.73, -0.06, -13.75],
+   "rotation": [0, 0, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [-4.76, -0.06, -15.88],
+   "rotation": [0, 90, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [-6.84, -0.06, -15.67],
+   "rotation": [0, 180, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [4.94, -0.06, -15.8],
+   "rotation": [0, 90, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [6.73, -0.06, -15.63],
+   "rotation": [0, 270, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [-4.77, -0.06, -17.68],
+   "rotation": [0, 270, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [-6.66, -0.06, -17.51],
+   "rotation": [0, 270, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [4.79, -0.06, -17.77],
+   "rotation": [0, 180, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [6.85, -0.06, -17.8],
+   "rotation": [0, 270, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [-4.78, -0.06, -19.46],
+   "rotation": [0, 270, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [-6.71, -0.06, -19.65],
+   "rotation": [0, 180, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [4.77, -0.06, -19.65],
+   "rotation": [0, 90, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [6.84, -0.06, -19.56],
+   "rotation": [0, 270, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [-4.82, -0.06, -21.55],
+   "rotation": [0, 90, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [-6.85, -0.06, -21.56],
+   "rotation": [0, 180, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [4.85, -0.06, -21.42],
+   "rotation": [0, 270, 0],
+   "model": "models/grass.glb"
+  },
+  {
+   "name": "grass",
+   "position": [6.78, -0.06, -21.37],
+   "rotation": [0, 270, 0],
+   "model": "models/grass.glb"
+  }
+ ]
+}

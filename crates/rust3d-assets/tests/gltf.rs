@@ -85,7 +85,8 @@ fn a_square_arrives_intact() {
 fn nodes_keep_their_hierarchy_and_transforms() {
     let json = r#"{"asset": {"version": "2.0"}, "extensionsUsed": ["KHR_lights_punctual"],
         "extensions": {"KHR_lights_punctual": {"lights": [
-            {"type": "point", "intensity": 7, "color": [1, 0.5, 0]}, {"type": "spot", "spot": {}}]}},
+            {"type": "point", "intensity": 7, "color": [1, 0.5, 0]}, {"type": "spot",
+                "spot": {"innerConeAngle": 0.1, "outerConeAngle": 0.4}}]}},
         "scenes": [{"nodes": [2, 0]}], "nodes": [
         {"name": "arm", "translation": [1, 2, 3], "rotation": [0, 0, 0.70710678, 0.70710678], "children": [1]},
         {"name": "hand", "matrix": [2,0,0,0, 0,2,0,0, 0,0,2,0, 5,0,0,1]},
@@ -101,7 +102,12 @@ fn nodes_keep_their_hierarchy_and_transforms() {
     assert!(hand.transform_point3(Vec3::X).abs_diff_eq(expected, 1e-5));
     let light = scene[scene.find("lamp").unwrap()].light().unwrap();
     assert_eq!(light.color_and_intensity(), (Color::linear(1.0, 0.5, 0.0), 7.0));
-    assert_eq!(model.warnings, ["spotlights are left out"]);
+    let Some(Light::Spot(spot)) = scene[scene.find("spot").unwrap()].light() else {
+        panic!("not a spotlight")
+    };
+    // 0.4 radians are 22.918 degrees.
+    assert!((spot.angle - 22.918).abs() < 1e-3 && (spot.penumbra - 0.75).abs() < 1e-6);
+    assert_eq!(model.warnings, [""; 0]);
 }
 
 #[test]

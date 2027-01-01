@@ -14,11 +14,11 @@ progress. Public on GitHub; no crates published.
   repeated, clamped or mirrored; blended, cut out or opaque
 - **glTF**: hierarchy, meshes, vertex colours, materials, lights; from Rust, in JSON scenes, and directly in every command. Limits are in
   [scene-format.md](scene-format.md#models)
-- **Lights**: ambient, hemisphere, directional, point; at most 16 directional and point lights together
-- **Shadows**: from one directional light, fitted to the scene or to a place you choose, and up to four point lights; with `Quality::HIGH` softer with distance, as wide as the light
+- **Lights**: ambient, hemisphere, directional, point, spot; at most 16 of the last three together
+- **Shadows**: from one directional light, fitted to the scene or to a place you choose, and up to four point lights and spotlights; with `Quality::HIGH` softer with distance, as wide as the light
 - **Glows**: materials that add their colour to what is behind them, and a choice of what hides what
 - **Clip planes**: up to four per mesh, in the world, that cut off parts of it and of its shadow
-- **Fog**: by distance along the view, as in three.js; materials can opt out
+- **Fog**: by distance along the view, as in three.js; materials can opt out; point lights and spotlights can light it up, with beams and shadows in them (`Fog::scatter`)
 - **Environments**: reflections and soft light from a studio, a sky, or a function; prepared on the CPU, so all drivers
   show the same
 - **Tone mapping**: none, Khronos' PBR Neutral, or film (ACES)
@@ -32,7 +32,7 @@ progress. Public on GitHub; no crates published.
 - **Several views**: up to 32 cameras in one frame, each with its own part of the output, background, fog and lights; from Rust
 - **For agents**: JSON scenes, validation, reports, the `rust3d` command
 - **Snapshots**: `rust3d::snapshot` gives Rust programs what `render` and `inspect` give scene files; see [agents.md](agents.md)
-- **Gallery**: `rust3d gallery` draws all scenes, compares them with approved pictures and writes a page; fourteen example scenes
+- **Gallery**: `rust3d gallery` draws all scenes, compares them with approved pictures and writes a page; fifteen example scenes
 - **Picking**: `Camera::ray` and `Scene::raycast`, clicks and taps in windows and browsers, and `rust3d pick` for a pixel
 - **Animation**: position, rotation and scale over time, blended by weight; from Rust, JSON and glTF. `--time` shows any moment
 - **Many objects**: equal meshes are drawn together, and what is out of view is skipped; `examples/asteroids` has 10,000
@@ -56,9 +56,10 @@ Experimental: windows, Android, [browsers](browsers.md), and rendering on VROOOM
 | Relief | Where a step shades what is below it, for a directional and a point light; how far depth moves what is seen at an angle; the light on a slope; all against geometry. `streetlamp` looked at by eye. CI draws `streetlamp` in Chrome |
 | Occlusion | Half of the light in a corner, all of it away from it, none taken from lights and light maps; `table`, `castle` and `streetlamp` looked at by eye. CI draws it in Chrome |
 | Looks | Exposure, film curve, bloom, vignette and grain against hand-computed values; glow of lamps 20 times as strong, half transparent, and with a light map; `neon` and `still_life` looked at by eye. CI draws `neon` in Chrome |
-| Depth in WebGL | Soft shadows, occlusion and lenses read depth, which was 0 everywhere in browsers without WebGPU until 2027-01-01. `web-test.mjs` compares `table`, `lens` and `streetlamp` at high quality |
+| Depth in WebGL | Soft shadows, occlusion and lenses read depth, which was 0 everywhere in browsers without WebGPU until 2027-01-01. `web-test.mjs` compares `table`, `lens`, `streetlamp` and `fog` at high quality |
 | Lenses | The width and shape of an edge at two distances, in live scenes and photos, against geometry; what is in focus stays sharp; lamps keep their light; the 13 older scenes are bit for bit the same at `FAST` and `STANDARD`, and at most 2/255 off in 0.01% of pixels at `HIGH`. `lens` and `still_life` looked at by eye |
 | Shadows of lamps | Five boxes around a lamp: every pixel of the wall against rays, in five of the six directions; no surface shadows itself at three qualities, four heights and three angles; the width of an edge against geometry. `streetlamp` looked at by eye. CI draws `streetlamp` in Chrome, also with soft ones |
+| Spotlights | Every pixel of a wall in, at the edge of and outside a slanted cone against a point light; its shadows are the same as a point light's at two qualities and three angles; the 14 older scenes are bit for bit the same. `fog` looked at by eye, also from above |
 | Soft shadows | The width and shape of an edge at two distances against geometry; surfaces up to 85 degrees from a wide light do not shadow themselves; `table`, `castle` and `still_life` looked at by eye. CI draws `table` in Chrome |
 | Light maps and quality | Hand-computed colours; on an M1 Pro, all nine older scenes are bit for bit the same as before. The shader translates to WebGL 2's language, but has not run in a browser since |
 | Overlays | Edges, corners, borders, shadows, clips, fading, images and text against values worked out by hand or numerically; the pictures of the `overlay` example looked at by eye, and text in six fonts. Firefox with WebGL 2 gives exactly the pixels that Metal does |
@@ -67,7 +68,8 @@ Experimental: windows, Android, [browsers](browsers.md), and rendering on VROOOM
 | Android | Compiles for `aarch64-linux-android`, also with `android-activity`. **Not run on a phone** |
 | Vertex colours | Hand-computed colours, lit and unlit; white ones change nothing with textures, light maps, relief, bloom, joints and shadows. Tints per object, in one draw. From glTF as bytes, 16-bit numbers and floats |
 | Hemisphere light | Hand-computed colours at five angles, turned, and several together |
-| Fog | Hand-computed colours at four distances seen at an angle, lit with tone mapping and unlit |
+| Fog | Hand-computed colours at four distances seen at an angle, lit with tone mapping and unlit; glass in front of a solid, halfway and at the end of the fog. `fog`, with cars whose windows fade with them, looked at by eye |
+| Lit fog | The glow around a point light and in the cone of a spotlight at five places against an integral, with and without something behind it and bloom; a wall leaves the fog behind it dark; the 14 older scenes are bit for bit the same. `fog` looked at by eye |
 | Additive materials | Hand-computed sums in any order, with bloom, behind opaque things and in fog; what depth hides, opaque and transparent |
 | Clip planes | Every pixel of three cut squares; shadows of cut meshes, also with a skeleton and with holes; picking |
 | Several views | Every pixel of two views; an inset over something nearer; lights changed and shadows shared; one view is the same as none, bit for bit; split pictures looked at by eye |
@@ -137,7 +139,7 @@ Experimental: windows, Android, [browsers](browsers.md), and rendering on VROOOM
 Towards pictures that look real, each as a choice in `Quality`:
 reflections of nearby objects, glass that bends light, and light that shines through fruit and leaves. `still_life` shows what they should replace.
 
-1. **Spotlights and morph targets**, the most common things that glTF import still leaves out.
+1. **Morph targets**, the most common thing that glTF import still leaves out.
 2. **Environments from `.hdr` files**, and showing them as the background.
 3. **Browsers, continued**: iPhones, Safari, other systems.
 

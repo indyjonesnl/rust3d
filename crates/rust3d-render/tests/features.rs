@@ -306,6 +306,147 @@ fn additive_surfaces_fade_away_in_fog() {
 }
 
 #[test]
+fn glass_fades_in_fog_like_what_is_behind_it() {
+    let fog = Color::linear(0.5, 0.6, 0.8);
+    let (paint, tint) = (Color::linear(0.8, 0.1, 0.0), Color::linear(0.0, 0.1, 0.1));
+    // At 5 from the camera the solid is halfway through the fog. The glass at 4.5 is a quarter
+    // of the way, where smoothstep gives 0.25 * 0.25 * (3 - 2 * 0.25) = 0.15625.
+    let mix = |a: f32, b: f32, t: f32| a * (1.0 - t) + b * t;
+    let seen = |paint, tint, fog| mix(mix(paint, fog, 0.5), mix(tint, fog, 0.15625), 0.5);
+    let near = Color::linear(
+        seen(paint.r, tint.r, fog.r),
+        seen(paint.g, tint.g, fog.g),
+        seen(paint.b, tint.b, fog.b),
+    );
+    for bloom in [0.0, 1e-6] {
+        for lit in [false, true] {
+            let material = |color: Color, opacity: f32| -> Material {
+                if lit {
+                    StandardMaterial::new().color(color).opacity(opacity).into()
+                } else {
+                    BasicMaterial::new().color(color).opacity(opacity).into()
+                }
+            };
+            // Farther away than the fog ends, neither may be seen.
+            for (z, expected) in [(0.0, near), (-2.0, fog)] {
+                let mut scene = Scene::new();
+                scene.look.bloom = bloom;
+                scene.background = fog;
+                scene.fog = Some(Fog::new(fog, 4.0, 6.0));
+                scene.add(AmbientLight::new(0xffffff, PI));
+                scene.add(square(material(paint, 1.0)).at(0.0, 0.0, z));
+                scene.add(square(material(tint, 0.5)).at(0.0, 0.0, z + 0.5));
+                assert_close(centre(&scene), expected);
+            }
+        }
+    }
+}
+
+/// The light that fog with `Fog::scatter` sends along +Z, from -5 to `end`, when a lamp of
+/// brightness 1 is at the origin and `arrives` tells how much of it gets to each place.
+fn light_in_fog(aside: [f32; 2], end: f32, scatter: f32, arrives: impl Fn(Vec3) -> f32) -> f32 {
+    let steps = 20_000;
+    let length = end + 5.0;
+    let sum = (0..steps).map(|i| {
+        let z = (i as f32 + 0.5) / steps as f32 * length - 5.0;
+        let place = Vec3::new(aside[0], aside[1], -z);
+        let distance = place.length();
+        // The camera looks along -Z. Light that goes straight on to it travels along +Z.
+        let cosine = place.z / distance;
+        let phase = 0.75 / (4.0 * PI * (1.25 - cosine).powf(1.5));
+        arrives(place) * phase * (-scatter * distance).exp() / (distance * distance)
+    });
+    sum.sum::<f32>() * length / steps as f32 * scatter
+}
+
+#[test]
+fn lamps_light_up_fog_around_them() {
+    let scatter = 0.1;
+    // The camera's near plane is at 4.9 and its far one at -5. Nothing hides the fog itself.
+    for (solid, spot, bloom) in
+        [(false, false, 0.0), (true, false, 0.0), (false, true, 0.0), (false, false, 1e-6)]
+    {
+        let mut scene = Scene::new();
+        scene.look.bloom = bloom;
+        scene.fog = Some(Fog::new(Color::BLACK, 100.0, 200.0).scatter(scatter));
+        if solid {
+            // Behind the lamp: less fog is seen. It reflects nothing.
+            let black = BasicMaterial::new().color(0x000000);
+            scene.add(Mesh::new(PlaneGeometry::new(4.0, 4.0), black).at(0.0, 0.0, -0.5));
+        }
+        if spot {
+            // Towards the right, with an edge at 30 degrees.
+            let light = SpotLight::new(0xffffff, 3.0).angle(30.0);
+            scene.add(light.at(0.0, 0.0, 0.0).looking_at(1.0, 0.0, 0.0));
+        } else {
+            scene.add(PointLight::new(0xffffff, 3.0));
+        }
+        let quality = Quality { fog_samples: 64, ..Quality::STANDARD };
+        let mut renderer = Renderer::builder(SIZE, SIZE).quality(quality).build().unwrap();
+        let image = renderer.render_image(&scene, &camera()).unwrap();
+        for (x, y) in [(44, 32), (60, 20), (10, 50), (32, 8), (50, 33)] {
+            let world = |i: u32| (i as f32 + 0.5) / 32.0 - 1.0;
+            let aside = [world(x), -world(y)];
+            let in_cone = |place: Vec3| {
+                let inside = place.x / place.length() > 30f32.to_radians().cos();
+                f32::from(u8::from(!spot || inside))
+            };
+            // Counted from the camera on: the near plane is at z = 4.9, which is -4.9 here.
+            let end = if solid { 0.5 } else { 5.0 };
+            let expected = 3.0 * light_in_fog(aside, end, scatter, in_cone);
+            let actual = image.pixel(x, y).unwrap();
+            let [want, ..] = Color::linear(expected, expected, expected).to_srgb8();
+            assert!(
+                actual[..3].iter().all(|a| a.abs_diff(want) <= 4),
+                "solid {solid}, spot {spot}, bloom {bloom}: {actual:?}, not {want} at {aside:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn things_cast_shadows_in_fog() {
+    // A lamp to the left, and a wall right of it that stops its light in the right half.
+    let scene = |cast_shadow| {
+        let mut scene = Scene::new();
+        scene.fog = Some(Fog::new(Color::BLACK, 100.0, 200.0).scatter(0.2));
+        scene.add(PointLight::new(0xffffff, 3.0).cast_shadow(cast_shadow).at(-0.5, 0.0, 0.0));
+        let wall =
+            Mesh::new(BoxGeometry::new(0.05, 8.0, 8.0), BasicMaterial::new().color(0x000000));
+        scene.add(wall);
+        scene
+    };
+    let (shaded, open) = (render(&scene(true)), render(&scene(false)));
+    for y in [5, 32, 50] {
+        for x in [2, 20, 28] {
+            assert_eq!(shaded.pixel(x, y), open.pixel(x, y));
+        }
+        for x in [36, 45, 60] {
+            assert_eq!(shaded.pixel(x, y), Some([0, 0, 0, 255]));
+            assert!(open.pixel(x, y).unwrap()[0] > 20);
+        }
+    }
+}
+
+#[test]
+fn a_frame_tells_when_it_leaves_out_lit_fog() {
+    let camera = camera();
+    let halves = HALVES.map(|half| View::new(&camera).viewport(half));
+    let mut renderer = Renderer::builder(128, 64).build().unwrap();
+    let mut scene = Scene::new();
+    scene.add(PointLight::new(0xffffff, 1.0));
+    scene.fog = Some(Fog::new(0xffffff, 1.0, 9.0));
+    renderer.render_views(&scene, &halves).unwrap();
+    assert_eq!(renderer.frame_quality(), Quality::STANDARD);
+    scene.fog = Some(Fog::new(0xffffff, 1.0, 9.0).scatter(0.1));
+    renderer.render_views(&scene, &halves).unwrap();
+    let without = Quality { fog_samples: 0, ..Quality::STANDARD };
+    assert_eq!(renderer.frame_quality(), without);
+    renderer.render(&scene, &camera).unwrap();
+    assert_eq!(renderer.frame_quality(), Quality::STANDARD);
+}
+
+#[test]
 fn depth_write_decides_what_is_hidden_later() {
     // Opaque meshes are drawn in the order in which they were added.
     let scene = |front: BasicMaterial, back: BasicMaterial| {
