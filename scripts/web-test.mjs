@@ -113,6 +113,8 @@ try {
     await call("Page.navigate", { url: "about:blank" });
     await call("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/#${path.parse(scene).name}&time=0` });
     await loaded();
+    const shown = await evaluate('document.querySelector("nav a[aria-current]")?.textContent');
+    if (shown !== path.parse(scene).name) throw new Error(`${scene}: the page shows ${shown}. Add it to examples/web/scenes.html`);
     await size(width, height + (await evaluate('document.querySelector("header").offsetHeight')));
     const actual = path.join(out, scene);
     const before = await picture(actual);

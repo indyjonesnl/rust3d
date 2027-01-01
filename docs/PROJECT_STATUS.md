@@ -90,7 +90,6 @@ Experimental: windows, Android, [browsers](browsers.md), and rendering on VROOOM
 - Live pictures have no bloom, vignette, grain or occlusion, and flicker when shown much smaller than they are.
 - Overlays are not in JSON scenes, and `inspect` does not see them.
 - The first frame with hundreds of new icons takes long, about 0.2 s for 300 of 256 pixels on an M1 Pro.
-- The approved picture of `village` was drawn on an M1 Pro, the others on a CPU. If CI finds too many differences, approve the picture that CI draws.
 - Relief does not change outlines, and its shadows fall only on itself.
 - Soft shadows of several lamps are slow, about 8 ms each on an M1 Pro ([ADR 21](decisions/0021-lamp-shadows.md)). Shadow maps of lamps are drawn again in every frame, also when nothing moves.
 - Occlusion is left out when a frame has several views; `Renderer::frame_quality` tells.
