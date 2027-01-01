@@ -6,17 +6,41 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = []
+# Shapes, images and text over scenes or alone.
+overlay = ["dep:rust3d-overlay"]
+
 [dependencies]
 bytemuck.workspace = true
 log.workspace = true
+raw-window-handle.workspace = true
 rust3d-assets.workspace = true
 rust3d-core.workspace = true
+rust3d-overlay = { workspace = true, optional = true }
 thiserror.workspace = true
 wgpu.workspace = true
 
 # Browsers do not let programs wait, so there everything is asynchronous.
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 pollster.workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+web-sys.workspace = true
+
+[dev-dependencies]
+naga.workspace = true
+
+[[test]]
+name = "live"
+required-features = ["overlay"]
+
+[[test]]
+name = "overlay"
+required-features = ["overlay"]
 
 [lints]
 workspace = true

@@ -65,3 +65,40 @@ New example scene: `streetlamp`.
 Then: shadows from point lights, up to four. `PointLight::cast_shadow` and `radius`, `Quality::lamp_shadow_size`, and `Mesh::cast_shadow` for what should
 not block light, such as the glass of a lamp; all but the quality in JSON too. Shadows of other objects now follow relief. `PointLight` and `Mesh` have new fields,
 so make them with `new`. Scenes that do not ask for it draw what they did.
+
+Then: overlays, for menus, labels and icons. `Overlay`, `Text` and `Font` in the new `rust3d-overlay` crate (`rust3d::overlay`),
+`Renderer::render_with_overlay` and `render_overlay`. New example: `overlay`.
+
+Then: windows that come and go. `Renderer::attach_window` and `detach_window`, `AndroidWindow`, `Canvas`, `RendererBuilder::present_mode`, and pictures
+of any frame with `capture`, `capture_async` and `read_image_async`. A lost window is now `RenderError::WindowLost`.
+
+Then: vertex colours. `BufferGeometry::colors` (`colors` in JSON), `Geometry::merge`, and copies of shapes with `translated`, `rotated`, `scaled`,
+`transformed` and `colored`.
+
+Then: tints. `Mesh::tint` colours the parts of a mesh that `BufferGeometry::tint_mask` or `Geometry::tintable` mark, differently for each object (`tint` and
+`tint_mask` in JSON). `Mesh` has a new field.
+
+Then: hemisphere lights, soft light from the sky and the ground: `HemisphereLight`, `hemisphere` in JSON.
+
+Then: fog. `Scene::fog` (`fog` in JSON), and `fog(false)` for materials that stay clear. `Scene`, both materials, `SceneFile` and `SceneReport` have a new field.
+
+Then: `AlphaMode::Add` (`"add"` in JSON) for glows, and `depth_write` for materials. `AlphaMode` has a new variant, and both materials have a new field.
+
+Then: clip planes. `Mesh::clip_planes` and `ClipPlane` (`clip_planes` in JSON) cut off parts of a mesh, and of its shadow. `Mesh` has a new field.
+
+Then: several views in one frame. `Renderer::render_views` takes a list of `View`s, each with a camera, a `Viewport`, objects to hide, and its own
+background, fog, and lights. They share shadow maps. `render_views_with_overlay` puts an overlay in front of them.
+
+Then: more shapes. `CircleGeometry`, `RingGeometry`, `CapsuleGeometry`, `OctahedronGeometry`, `IcosahedronGeometry`, `LatheGeometry`, and from an
+`Outline` with holes `ShapeGeometry` and `ExtrudeGeometry`; all in JSON too.
+
+Then: `DirectionalLight::shadow_area` (`shadow_area` in JSON) keeps shadows sharp in large scenes. `Renderer::draw_calls` tells how well meshes were
+grouped. `DirectionalLight` has a new field.
+
+Then: an example scene, `village.json`, with most of the above.
+
+Then: scenes in overlays. `Renderer::render_live` draws a scene into a `LivePicture`, which overlays show like an image, with a transparent background.
+`Picture::texture` is now `Picture::source`. Renderers keep every environment that the program still has, so scenes with different ones can take turns.
+
+Then: overlays are an option, the feature `overlay` of `rust3d` and `rust3d-render`. `Renderer::frame_quality` tells when a frame left out occlusion, and a
+warning is logged. glTF models keep their vertex colours.

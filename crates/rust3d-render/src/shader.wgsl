@@ -17,8 +17,20 @@ override RELIEF_SAMPLES = 0u;
 override OCCLUSION = false;
 // Whether point lights cast shadows.
 override LAMP_SHADOWS = false;
+// Whether there are hemisphere lights.
+override HEMISPHERE = false;
+// Whether there is fog.
+override FOG = false;
+// Whether the colour is added to what is there.
+override ADDITIVE = false;
 // Whether to draw what the camera sees instead of the shadow map.
 override SEEN = false;
+// For `vertex_extra` and `fragment_extra`: whether joints move the mesh, and whether it has a
+// light map.
+override POSED = false;
+override LIGHT_MAP = false;
+// For `vertex_extra` and `fragment_extra`: whether planes cut off parts of the mesh.
+override CLIPPED = false;
 
 struct Light {
     // xyz: towards the light (w = 0) or its position (w = 1).
@@ -51,6 +63,14 @@ struct Frame {
     // For each row of `lamp_shadows`: between which distances from the light it sees things,
     // and the radius of the light.
     lamps: array<vec4f, MAX_LAMP_SHADOWS>,
+    // How ambient light changes with the normal, for each of its directions: hemisphere lights.
+    hemisphere: array<vec4f, 3>,
+    // rgb
+    fog: vec4f,
+    // A plane: its distance to a point is 0 where the fog starts and 1 where it hides everything.
+    fog_depth: vec4f,
+    // rgb
+    background: vec4f,
 }
 
 struct Object {
@@ -73,8 +93,9 @@ struct Object {
     light_map: vec4f,
     // how often the height map repeats, how deep it is, and 1 if there is a normal map too
     height: vec4f,
-    // Fills up to 256 bytes.
-    padding: vec4f,
+    // rgb: the colour of marked parts, and where its clip planes start in `joint_matrices`,
+    // counted in matrices.
+    tint: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -180,6 +201,58 @@ fn vertex_posed_light_map(
     @location(5) light_uv: vec2f,
 ) -> LightMapVaryings {
     return with_light_uv(place_posed(index, position, normal, uv, joints, weights), light_uv);
+}
+
+// What is drawn with things that few meshes have, such as colours of vertices. Again, others
+// do not pay for them. What a mesh lacks comes from a buffer that is the same for each vertex.
+struct ExtraVaryings {
+    @builtin(position) clip: vec4f,
+    @location(0) world: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
+    @location(3) @interpolate(flat, either) instance: u32,
+    @location(4) light_uv: vec2f,
+    // What the colour of the surface is multiplied with.
+    @location(5) tint: vec3f,
+    // To each clip plane. Below 0, nothing is drawn.
+    @location(6) distances: vec4f,
+}
+
+fn clip_distances(index: u32, world: vec3f) -> vec4f {
+    let first = u32(objects[index].tint.w) * 3u;
+    let width = textureDimensions(joint_matrices).x;
+    var distances = vec4f(0.0);
+    for (var i = 0u; i < 4u; i++) {
+        let at = vec2u((first + i) % width, (first + i) / width);
+        distances[i] = dot(textureLoad(joint_matrices, at, 0), vec4f(world, 1.0));
+    }
+    return distances;
+}
+
+@vertex
+fn vertex_extra(
+    @builtin(instance_index) index: u32,
+    @location(0) position: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) uv: vec2f,
+    @location(3) joints: vec4u,
+    @location(4) weights: vec4f,
+    @location(5) light_uv: vec2f,
+    // rgb, and how much of the object's tint it takes.
+    @location(6) color: vec4f,
+) -> ExtraVaryings {
+    var v: Varyings;
+    if POSED {
+        v = place_posed(index, position, normal, uv, joints, weights);
+    } else {
+        v = place(index, position, normal, uv);
+    }
+    var distances = vec4f(1.0);
+    if CLIPPED {
+        distances = clip_distances(index, v.world);
+    }
+    let tint = color.rgb * mix(vec3f(1.0), objects[index].tint.rgb, color.a);
+    return ExtraVaryings(v.clip, v.world, v.normal, v.uv, v.instance, light_uv, tint, distances);
 }
 
 // The average of the matrices of a vertex's joints.
@@ -296,6 +369,47 @@ fn fragment_shadow_cutout(in: CutoutVaryings) {
     }
 }
 
+struct ClippedVaryings {
+    @builtin(position) clip: vec4f,
+    @location(0) uv: vec2f,
+    @location(1) @interpolate(flat, either) instance: u32,
+    @location(2) distances: vec4f,
+}
+
+@vertex
+fn vertex_shadow_clipped(
+    @builtin(instance_index) index: u32,
+    @location(0) position: vec3f,
+    @location(2) uv: vec2f,
+    @location(3) joints: vec4u,
+    @location(4) weights: vec4f,
+) -> ClippedVaryings {
+    instance = index;
+    var world = vec4f(position, 1.0);
+    if POSED {
+        world = posed(joints, weights) * world;
+    } else {
+        world = objects[index].world_from_local * world;
+    }
+    return ClippedVaryings(depth_clip(world), uv, index, clip_distances(index, world.xyz));
+}
+
+@fragment
+fn fragment_shadow_clipped(in: ClippedVaryings) {
+    if any(in.distances < vec4f(0.0)) {
+        discard;
+    }
+}
+
+@fragment
+fn fragment_shadow_clipped_cutout(in: ClippedVaryings) {
+    instance = in.instance;
+    let alpha = surface_color(Place(in.uv, vec2f(0.0), vec2f(0.0))).a;
+    if any(in.distances < vec4f(0.0)) || alpha < objects[instance].detail.y {
+        discard;
+    }
+}
+
 // Where in an image to look. Texture coordinates start at the bottom left,
 // images at the top left.
 fn map_uv(uv: vec2f, repeat: vec2f) -> vec2f {
@@ -382,8 +496,12 @@ fn relief_of(world: vec3f, n: vec3f, place: Place) -> Relief {
 
 // How far below the geometry the surface is.
 fn depth_at(relief: Relief, place: Place, uv: vec2f) -> f32 {
-    let at = Place(uv, place.right, place.down);
-    return (1.0 - look_up(height_map, height_sampler, at, objects[instance].height.xy).r) * relief.depth;
+    // Only with relief, so always as `look_up` does then. Browsers refuse `textureSample` in
+    // the loops that call this, although it would never run.
+    let repeat = objects[instance].height.xy;
+    let scale = repeat * vec2f(1.0, -1.0);
+    let height = textureSampleGrad(height_map, height_sampler, map_uv(uv, repeat), place.right * scale, place.down * scale).r;
+    return (1.0 - height) * relief.depth;
 }
 
 // How texture coordinates change for each unit of depth, on a way in some direction.
@@ -748,12 +866,12 @@ struct Shaded {
 
 @fragment
 fn fragment(in: Varyings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-    return shade(in, front, false, vec3f(0.0)).color;
+    return shade(in, front, false, vec3f(0.0), vec3f(1.0)).color;
 }
 
 @fragment
 fn fragment_with_light(in: Varyings, @builtin(front_facing) front: bool) -> Shaded {
-    return shade(in, front, false, vec3f(0.0));
+    return shade(in, front, false, vec3f(0.0), vec3f(1.0));
 }
 
 @fragment
@@ -765,7 +883,7 @@ fn fragment_light_map(
     let uv = map_uv(in.light_uv, object.light_map.xy);
     let baked = textureSample(light_map, light_sampler, uv).rgb * object.light_map.z;
     let rest = Varyings(in.clip, in.world, in.normal, in.uv, in.instance);
-    return shade(rest, front, true, baked).color;
+    return shade(rest, front, true, baked, vec3f(1.0)).color;
 }
 
 @fragment
@@ -777,7 +895,51 @@ fn fragment_light_map_with_light(
     let uv = map_uv(in.light_uv, object.light_map.xy);
     let baked = textureSample(light_map, light_sampler, uv).rgb * object.light_map.z;
     let rest = Varyings(in.clip, in.world, in.normal, in.uv, in.instance);
-    return shade(rest, front, true, baked);
+    return shade(rest, front, true, baked, vec3f(1.0));
+}
+
+fn shade_extra(in: ExtraVaryings, front: bool) -> Shaded {
+    let object = &objects[in.instance];
+    var baked = vec3f(0.0);
+    if LIGHT_MAP {
+        let uv = map_uv(in.light_uv, object.light_map.xy);
+        baked = textureSample(light_map, light_sampler, uv).rgb * object.light_map.z;
+    }
+    let rest = Varyings(in.clip, in.world, in.normal, in.uv, in.instance);
+    let shaded = shade(rest, front, LIGHT_MAP, baked, in.tint);
+    // Last, because textures need the neighbours of a pixel to be drawn.
+    if CLIPPED && any(in.distances < vec4f(0.0)) {
+        discard;
+    }
+    return shaded;
+}
+
+@fragment
+fn fragment_extra(in: ExtraVaryings, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    return shade_extra(in, front).color;
+}
+
+@fragment
+fn fragment_extra_with_light(in: ExtraVaryings, @builtin(front_facing) front: bool) -> Shaded {
+    return shade_extra(in, front);
+}
+
+// Clears one of several views: a triangle that covers it, at the far end.
+@vertex
+fn vertex_background(@builtin(vertex_index) index: u32) -> @builtin(position) vec4f {
+    let corner = vec2f(f32((index << 1u) & 2u), f32(index & 2u));
+    return vec4f(corner * 2.0 - 1.0, 1.0, 1.0);
+}
+
+@fragment
+fn fragment_background() -> @location(0) vec4f {
+    return vec4f(frame.background.rgb, 1.0);
+}
+
+@fragment
+fn fragment_background_with_light() -> Shaded {
+    let color = vec4f(frame.background.rgb, 1.0);
+    return Shaded(color, color);
 }
 
 fn distance_of(depth: f32) -> f32 {
@@ -808,8 +970,23 @@ fn open_at(clip: vec4f) -> f32 {
     return open;
 }
 
-// `baked` is the light from a light map, if there is one.
-fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f) -> Shaded {
+// What is left of a surface in the fog.
+fn fogged(clear: Shaded, world: vec3f) -> Shaded {
+    if !FOG {
+        return clear;
+    }
+    let amount = smoothstep(0.0, 1.0, dot(frame.fog_depth, vec4f(world, 1.0)));
+    // What is behind an additive surface has its fog already.
+    let fog = select(frame.fog.rgb, vec3f(0.0), ADDITIVE);
+    return Shaded(
+        vec4f(mix(clear.color.rgb, fog, amount), clear.color.a),
+        vec4f(mix(clear.light.rgb, fog, amount), clear.light.a),
+    );
+}
+
+// `baked` is the light from a light map, if there is one. The surface's colour is multiplied
+// with `tint`.
+fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f, tint: vec3f) -> Shaded {
     instance = in.instance;
     let object = &objects[instance];
     let v = normalize(frame.eye.xyz - in.world * frame.eye.w);
@@ -860,9 +1037,9 @@ fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f) -> Shaded
         }
         alpha = 1.0;
     }
-    let color = surface.rgb;
+    let color = surface.rgb * tint;
     if object.emissive.w > 0.5 {
-        return Shaded(vec4f(color, alpha), vec4f(color, alpha));
+        return fogged(Shaded(vec4f(color, alpha), vec4f(color, alpha)), in.world);
     }
 
     n = select(-n, n, front);
@@ -876,7 +1053,11 @@ fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f) -> Shaded
     let f0 = mix(vec3f(0.04), color, metalness);
 
     // A light map knows better than ambient light how much arrives, also in corners.
-    let even = select(frame.ambient.rgb * occlusion * open, baked, has_light_map);
+    var ambient = frame.ambient.rgb;
+    if HEMISPHERE {
+        ambient += frame.hemisphere[0].rgb * n.x + frame.hemisphere[1].rgb * n.y + frame.hemisphere[2].rgb * n.z;
+    }
+    let even = select(ambient * occlusion * open, baked, has_light_map);
     // What is left for light that is in the map already: shine.
     let shine = select(albedo, vec3f(0.0), has_light_map);
     var radiance = emissive + even * albedo / PI;
@@ -923,5 +1104,5 @@ fn shade(in: Varyings, front: bool, has_light_map: bool, baked: vec3f) -> Shaded
     } else if frame.environment.z > 0.5 {
         radiance = compress_highlights(radiance);
     }
-    return Shaded(vec4f(radiance, alpha), light);
+    return fogged(Shaded(vec4f(radiance, alpha), light), in.world);
 }

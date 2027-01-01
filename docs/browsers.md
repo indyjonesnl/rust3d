@@ -24,7 +24,7 @@ CI publishes the same page at <https://indyjonesnl.github.io/rust3d/> after ever
 | Starting a renderer | `RendererBuilder::build_for_window_async` only, because browsers do not let programs wait |
 | Errors after starting, and panics | In the console and the canvas's `data-error` attribute. An error returned from `main` is not shown anywhere |
 | Files | Programs cannot read files. `Image::decode` and `Gltf::parse` take bytes, and a `Loader` gives scene files theirs. `examples/scenes.rs` builds them into the program |
-| Pictures | `render_image`, `read_image` and `snapshot` do not exist there yet |
+| Pictures | `read_image_async` and `capture_async` instead of `read_image` and `capture`. `render_image` and `snapshot` do not exist there |
 
 On touch screens one finger turns, two fingers move and zoom, and a tap is a click.
 
@@ -50,10 +50,14 @@ simulated fingers, and checks that the asteroids, the fair and the park move. Af
 - Chrome 158, WebGPU, without a visible window: `rotating_cube` and the castle, models and textures scenes. The pictures were read
   from the texture that the program draws to, because Chrome's own screenshots showed no WebGPU there, not even for a page without rust3d.
 
+**On one Mac** with an M1 Pro, in Firefox without a visible window: a scene with an [overlay](overlay.md), with WebGL 2. `capture_async` gave
+exactly the pixels that a native program draws, or up to 1/255 off with live pictures in it, and the canvas looks the same. Firefox's own screenshot of the page showed an empty canvas. WebGPU was asked
+for too, but this Firefox did not offer it.
+
 **On one Android 17 phone**, by its owner: the scenes page works in Chrome and in Firefox 162. Firefox first reported WebGL
 as disabled, until it was closed completely and started again. What had disabled it is unknown.
 
-**Not tested**: iPhones, Safari, Windows, macOS.
+**Not tested**: iPhones, Safari, Windows, macOS beyond the above, overlays with WebGPU in a browser.
 
 ## Which GPU
 

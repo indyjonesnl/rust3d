@@ -11,10 +11,12 @@ use glam::{EulerRot, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AlphaMode, AmbientLight, Animation, BasicMaterial, BoxGeometry, BufferGeometry, Camera,
-    Channel, Color, ConeGeometry, Curve, CurveError, CylinderGeometry, DirectionalLight,
-    Environment, Filter, Geometry, Light, Look, MapSlot, Material, Mesh, Object3D, ObjectId,
-    ObjectKind, OrthographicCamera, PerspectiveCamera, PlaneGeometry, PointLight, Scene,
+    AlphaMode, AmbientLight, Animation, BasicMaterial, Bevel, BoxGeometry, BufferGeometry, Camera,
+    CapsuleGeometry, Channel, CircleGeometry, ClipPlane, Color, ConeGeometry, Curve, CurveError,
+    CylinderGeometry, DirectionalLight, Environment, ExtrudeGeometry, Filter, Fog, Geometry,
+    HemisphereLight, IcosahedronGeometry, LatheGeometry, Light, Look, MapSlot, Material, Mesh,
+    Object3D, ObjectId, ObjectKind, OctahedronGeometry, OrthographicCamera, Outline,
+    PerspectiveCamera, PlaneGeometry, PointLight, RingGeometry, Scene, ShadowArea, ShapeGeometry,
     SphereGeometry, StandardMaterial, Texture, ToneMapping, TorusGeometry, Transform, Wrap,
 };
 
@@ -24,6 +26,9 @@ pub const VERSION: u32 = 1;
 /// Tessellation is quadratic in this, so it is capped to keep a typo from
 /// exhausting memory.
 const MAX_SEGMENTS: u32 = 1024;
+
+/// The same for the `detail` of polyhedra, each of which has up to 20 faces.
+const MAX_DETAIL: u32 = 64;
 
 /// A complete scene and the camera to view it with.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -37,6 +42,9 @@ pub struct SceneFile {
     /// Light from all around.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<EnvironmentSpec>,
+    /// What hides distant objects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fog: Option<Fog>,
     /// How brightness beyond white is shown.
     #[serde(default)]
     pub tone_mapping: ToneMapping,
@@ -265,6 +273,37 @@ pub struct MeshSpec {
     /// Whether it blocks light. See [`Mesh::cast_shadow`].
     #[serde(default = "defaults::yes")]
     pub cast_shadow: bool,
+    /// The colour of its marked parts. See [`Mesh::tint`].
+    #[serde(default = "defaults::white", skip_serializing_if = "is_white")]
+    pub tint: Color,
+    /// What cuts off parts of it. See [`Mesh::clip_planes`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clip_planes: Vec<ClipPlaneSpec>,
+}
+
+/// See [`ClipPlane`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClipPlaneSpec {
+    /// Points to the side that stays.
+    pub normal: [f32; 3],
+    /// Distance from the plane to the origin, if `normal` has length 1.
+    #[serde(default)]
+    pub constant: f32,
+}
+
+fn is_white(color: &Color) -> bool {
+    *color == Color::WHITE
+}
+
+/// See [`ShadowArea`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShadowAreaSpec {
+    /// Its middle, in the coordinates of the world.
+    pub center: [f32; 3],
+    /// From the middle to each side.
+    pub half_size: f32,
 }
 
 /// A shape.
@@ -304,6 +343,67 @@ pub enum GeometrySpec {
         #[serde(default = "defaults::torus_segments")]
         segments: [u32; 2],
     },
+    /// See [`CircleGeometry`].
+    Circle {
+        radius: f32,
+        #[serde(default = "defaults::radial_segments")]
+        segments: u32,
+        #[serde(default = "defaults::circle")]
+        arc: [f32; 2],
+    },
+    /// See [`RingGeometry`].
+    Ring {
+        inner_radius: f32,
+        outer_radius: f32,
+        #[serde(default = "defaults::ring_segments")]
+        segments: [u32; 2],
+        #[serde(default = "defaults::circle")]
+        arc: [f32; 2],
+    },
+    /// See [`CapsuleGeometry`].
+    Capsule {
+        radius: f32,
+        height: f32,
+        #[serde(default = "defaults::capsule_segments")]
+        segments: [u32; 2],
+    },
+    /// See [`OctahedronGeometry`].
+    Octahedron {
+        radius: f32,
+        #[serde(default)]
+        detail: u32,
+    },
+    /// See [`IcosahedronGeometry`].
+    Icosahedron {
+        radius: f32,
+        #[serde(default)]
+        detail: u32,
+    },
+    /// See [`LatheGeometry`].
+    Lathe {
+        points: Vec<[f32; 2]>,
+        #[serde(default = "defaults::lathe_segments")]
+        segments: u32,
+        #[serde(default = "defaults::circle")]
+        arc: [f32; 2],
+    },
+    /// See [`ShapeGeometry`].
+    Shape {
+        points: Vec<[f32; 2]>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        holes: Vec<Vec<[f32; 2]>>,
+    },
+    /// See [`ExtrudeGeometry`].
+    Extrude {
+        points: Vec<[f32; 2]>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        holes: Vec<Vec<[f32; 2]>>,
+        depth: f32,
+        #[serde(default = "defaults::one_step")]
+        steps: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bevel: Option<Bevel>,
+    },
     /// See [`BufferGeometry`].
     Buffer {
         positions: Vec<[f32; 3]>,
@@ -313,6 +413,10 @@ pub enum GeometrySpec {
         uvs: Option<Vec<[f32; 2]>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         light_uvs: Option<Vec<[f32; 2]>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        colors: Option<Vec<Color>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tint_mask: Option<Vec<f32>>,
         #[serde(default)]
         indices: Option<Vec<u32>>,
     },
@@ -338,6 +442,10 @@ pub enum MaterialSpec {
         wireframe: bool,
         #[serde(default)]
         double_sided: bool,
+        #[serde(default = "defaults::yes")]
+        fog: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        depth_write: Option<bool>,
     },
     /// See [`StandardMaterial`].
     Standard {
@@ -382,6 +490,10 @@ pub enum MaterialSpec {
         wireframe: bool,
         #[serde(default)]
         double_sided: bool,
+        #[serde(default = "defaults::yes")]
+        fog: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        depth_write: Option<bool>,
     },
 }
 
@@ -417,6 +529,14 @@ pub enum LightSpec {
         color: Color,
         intensity: f32,
     },
+    /// See [`HemisphereLight`].
+    Hemisphere {
+        #[serde(default = "defaults::white")]
+        color: Color,
+        #[serde(default = "defaults::white")]
+        ground_color: Color,
+        intensity: f32,
+    },
     /// See [`DirectionalLight`].
     Directional {
         #[serde(default = "defaults::white")]
@@ -428,6 +548,8 @@ pub enum LightSpec {
         angular_size: f32,
         #[serde(default)]
         baked: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shadow_area: Option<ShadowAreaSpec>,
     },
     /// See [`PointLight`].
     Point {
@@ -494,6 +616,22 @@ mod defaults {
     pub fn torus_segments() -> [u32; 2] {
         [16, 48]
     }
+    pub fn ring_segments() -> [u32; 2] {
+        [32, 1]
+    }
+    pub fn capsule_segments() -> [u32; 2] {
+        [4, 8]
+    }
+    pub fn lathe_segments() -> u32 {
+        12
+    }
+    pub fn one_step() -> u32 {
+        1
+    }
+    /// All around, in degrees.
+    pub fn circle() -> [f32; 2] {
+        [0.0, 360.0]
+    }
 }
 
 impl Default for MaterialSpec {
@@ -518,6 +656,8 @@ impl Default for MaterialSpec {
             alpha_mode: AlphaMode::Blend,
             wireframe: false,
             double_sided: false,
+            fog: true,
+            depth_write: None,
         }
     }
 }
@@ -688,6 +828,22 @@ impl Checker<'_> {
         if let Some(mesh) = &object.mesh {
             self.geometry(&format!("{path}.mesh.geometry"), &mesh.geometry);
             self.material(&format!("{path}.mesh.material"), &mesh.material);
+            let planes = &mesh.clip_planes;
+            let expected = format!("at most {} planes", ClipPlane::MAX);
+            let few = planes.len() <= ClipPlane::MAX;
+            self.require(few, path, "mesh.clip_planes", &expected, planes.len());
+            for (i, plane) in planes.iter().enumerate() {
+                let path = format!("{path}.mesh.clip_planes[{i}]");
+                self.finite(&path, "normal", plane.normal);
+                self.require(plane.normal != [0.0; 3], &path, "normal", "not 0", plane.normal);
+                self.require(
+                    plane.constant.is_finite(),
+                    &path,
+                    "constant",
+                    "finite",
+                    plane.constant,
+                );
+            }
         }
         if let Some(light) = &object.light {
             self.require(
@@ -698,10 +854,16 @@ impl Checker<'_> {
                 light,
             );
             let (LightSpec::Ambient { intensity, .. }
+            | LightSpec::Hemisphere { intensity, .. }
             | LightSpec::Directional { intensity, .. }
             | LightSpec::Point { intensity, .. }) = *light;
             self.not_negative(&format!("{path}.light"), "intensity", intensity);
-            if let LightSpec::Directional { angular_size, .. } = *light {
+            if let LightSpec::Directional { angular_size, shadow_area, .. } = *light {
+                if let Some(ShadowAreaSpec { center, half_size }) = shadow_area {
+                    let path = format!("{path}.light.shadow_area");
+                    self.finite(&path, "center", center);
+                    self.positive(&path, "half_size", half_size);
+                }
                 self.require(
                     (0.0..=90.0).contains(&angular_size),
                     &format!("{path}.light"),
@@ -781,6 +943,21 @@ impl Checker<'_> {
         }
     }
 
+    fn arc(&mut self, path: &str, [start, length]: [f32; 2]) {
+        self.require(start.is_finite(), path, "arc[0]", "finite", start);
+        let ok = length > 0.0 && length <= 360.0;
+        self.require(ok, path, "arc[1]", "greater than 0, up to 360 degrees", length);
+    }
+
+    /// Tries to build a shape, unless its fields already had problems.
+    fn buildable(&mut self, path: &str, geometry: &GeometrySpec, before: usize) {
+        if self.problems.len() == before
+            && let Err(error) = geometry.build()
+        {
+            self.problems.push(Problem { path: path.to_owned(), message: error.to_string() });
+        }
+    }
+
     fn geometry(&mut self, path: &str, geometry: &GeometrySpec) {
         match *geometry {
             GeometrySpec::Box { size } => {
@@ -818,6 +995,51 @@ impl Checker<'_> {
                 self.segments(path, segments[0], 3);
                 self.segments(path, segments[1], 3);
             }
+            GeometrySpec::Circle { radius, segments, arc } => {
+                self.positive(path, "radius", radius);
+                self.segments(path, segments, 3);
+                self.arc(path, arc);
+            }
+            GeometrySpec::Ring { inner_radius, outer_radius, segments, arc } => {
+                self.not_negative(path, "inner_radius", inner_radius);
+                let ok = outer_radius.is_finite() && outer_radius > inner_radius;
+                self.require(ok, path, "outer_radius", "greater than inner_radius", outer_radius);
+                self.segments(path, segments[0], 3);
+                self.segments(path, segments[1], 1);
+                self.arc(path, arc);
+            }
+            GeometrySpec::Capsule { radius, height, segments } => {
+                self.positive(path, "radius", radius);
+                self.not_negative(path, "height", height);
+                self.segments(path, segments[0], 1);
+                self.segments(path, segments[1], 3);
+            }
+            GeometrySpec::Octahedron { radius, detail }
+            | GeometrySpec::Icosahedron { radius, detail } => {
+                self.positive(path, "radius", radius);
+                let most = format!("at most {MAX_DETAIL}");
+                self.require(detail <= MAX_DETAIL, path, "detail", &most, detail);
+            }
+            GeometrySpec::Lathe { segments, arc, .. } => {
+                let before = self.problems.len();
+                self.segments(path, segments, 3);
+                self.arc(path, arc);
+                self.buildable(path, geometry, before);
+            }
+            GeometrySpec::Extrude { depth, steps, bevel, .. } => {
+                let before = self.problems.len();
+                self.positive(path, "depth", depth);
+                let most = format!("between 1 and {MAX_SEGMENTS}");
+                self.require((1..=MAX_SEGMENTS).contains(&steps), path, "steps", &most, steps);
+                if let Some(Bevel { thickness, size, segments }) = bevel {
+                    let path = format!("{path}.bevel");
+                    self.not_negative(&path, "thickness", thickness);
+                    self.require(size.is_finite(), &path, "size", "finite", size);
+                    self.segments(&path, segments, 1);
+                }
+                self.buildable(path, geometry, before);
+            }
+            GeometrySpec::Shape { .. } => self.buildable(path, geometry, self.problems.len()),
             GeometrySpec::Buffer { .. } => {
                 if let Err(error) = geometry.build() {
                     self.problems
@@ -923,6 +1145,10 @@ impl SceneFile {
         checker.not_negative("look", "bloom", bloom);
         checker.unit("look", "vignette", vignette);
         checker.unit("look", "grain", grain);
+        if let Some(Fog { near, far, .. }) = self.fog {
+            checker.require(near.is_finite(), "fog", "near", "finite", near);
+            checker.require(far.is_finite() && far > near, "fog", "far", "greater than near", far);
+        }
         checker.not_negative("scene", "occlusion_radius", self.occlusion_radius);
         checker.camera(&self.camera);
         for (i, object) in self.objects.iter().enumerate() {
@@ -983,6 +1209,7 @@ impl SceneFile {
         let mut scene = Scene::new();
         scene.background = self.background;
         scene.environment = self.environment.as_ref().map(EnvironmentSpec::build);
+        scene.fog = self.fog;
         scene.tone_mapping = self.tone_mapping;
         scene.look = self.look;
         scene.occlusion_radius = self.occlusion_radius;
@@ -1054,8 +1281,13 @@ impl ObjectSpec {
                         geometry
                     }
                 };
+                let planes = mesh.clip_planes.iter();
+                let planes: Vec<_> =
+                    planes.map(|p| ClipPlane::new(p.normal.into(), p.constant)).collect();
                 let built = Mesh::new(geometry, mesh.material.build(files));
-                ObjectKind::Mesh(built.cast_shadow(mesh.cast_shadow))
+                ObjectKind::Mesh(
+                    built.cast_shadow(mesh.cast_shadow).tint(mesh.tint).clip_planes(planes),
+                )
             }
             (None, Some(light)) => ObjectKind::Light(light.build()),
             (None, None) => ObjectKind::Group,
@@ -1090,7 +1322,35 @@ impl GeometrySpec {
             &Self::Torus { radius, tube, segments: [r, t] } => {
                 TorusGeometry::new(radius, tube).segments(r, t).into()
             }
-            Self::Buffer { positions, normals, uvs, light_uvs, indices } => {
+            &Self::Circle { radius, segments, arc: [start, length] } => {
+                CircleGeometry::new(radius).segments(segments).arc(start, length).into()
+            }
+            &Self::Ring { inner_radius, outer_radius, segments: [t, p], arc: [start, length] } => {
+                let ring = RingGeometry::new(inner_radius, outer_radius);
+                ring.segments(t, p).arc(start, length).into()
+            }
+            &Self::Capsule { radius, height, segments: [c, r] } => {
+                CapsuleGeometry::new(radius, height).segments(c, r).into()
+            }
+            &Self::Octahedron { radius, detail } => {
+                OctahedronGeometry::new(radius).detail(detail).into()
+            }
+            &Self::Icosahedron { radius, detail } => {
+                IcosahedronGeometry::new(radius).detail(detail).into()
+            }
+            Self::Lathe { points, segments, arc: [start, length] } => {
+                let lathe = LatheGeometry::new(points.clone()).segments(*segments);
+                lathe.arc(*start, *length).build()?
+            }
+            Self::Shape { points, holes } => {
+                let outline = Outline { points: points.clone(), holes: holes.clone() };
+                ShapeGeometry::new(outline).build()?
+            }
+            &Self::Extrude { ref points, ref holes, depth, steps, bevel } => {
+                let outline = Outline { points: points.clone(), holes: holes.clone() };
+                ExtrudeGeometry { outline, depth, steps, bevel }.build()?
+            }
+            Self::Buffer { positions, normals, uvs, light_uvs, colors, tint_mask, indices } => {
                 let mut buffer = BufferGeometry::new(positions.clone());
                 if let Some(normals) = normals {
                     buffer = buffer.normals(normals.clone());
@@ -1100,6 +1360,12 @@ impl GeometrySpec {
                 }
                 if let Some(uvs) = light_uvs {
                     buffer = buffer.light_uvs(uvs.clone());
+                }
+                if let Some(colors) = colors {
+                    buffer = buffer.colors(colors.clone());
+                }
+                if let Some(mask) = tint_mask {
+                    buffer = buffer.tint_mask(mask.clone());
                 }
                 if let Some(indices) = indices {
                     buffer = buffer.indices(indices.clone());
@@ -1133,17 +1399,26 @@ impl MaterialSpec {
     fn build(&self, files: &Files) -> Material {
         let map = |slot| self.map(slot).map(|map| map.build(files));
         match *self {
-            Self::Basic { color, opacity, alpha_mode, wireframe, double_sided, .. } => {
-                BasicMaterial {
-                    color,
-                    color_map: map(MapSlot::Color),
-                    opacity,
-                    alpha_mode,
-                    wireframe,
-                    double_sided,
-                }
-                .into()
+            Self::Basic {
+                color,
+                opacity,
+                alpha_mode,
+                wireframe,
+                double_sided,
+                fog,
+                depth_write,
+                ..
+            } => BasicMaterial {
+                color,
+                color_map: map(MapSlot::Color),
+                opacity,
+                alpha_mode,
+                wireframe,
+                double_sided,
+                fog,
+                depth_write,
             }
+            .into(),
             Self::Standard {
                 color,
                 roughness,
@@ -1157,6 +1432,8 @@ impl MaterialSpec {
                 alpha_mode,
                 wireframe,
                 double_sided,
+                fog,
+                depth_write,
                 ..
             } => {
                 let metallic_roughness_map = map(MapSlot::MetallicRoughness);
@@ -1187,6 +1464,8 @@ impl MaterialSpec {
                     alpha_mode,
                     wireframe,
                     double_sided,
+                    fog,
+                    depth_write,
                 }
                 .into()
             }
@@ -1222,8 +1501,23 @@ impl LightSpec {
     fn build(&self) -> Light {
         match *self {
             Self::Ambient { color, intensity } => AmbientLight { color, intensity }.into(),
-            Self::Directional { color, intensity, cast_shadow, angular_size, baked } => {
-                DirectionalLight { color, intensity, cast_shadow, angular_size, baked }.into()
+            Self::Hemisphere { color, ground_color, intensity } => {
+                HemisphereLight { color, ground_color, intensity }.into()
+            }
+            Self::Directional {
+                color,
+                intensity,
+                cast_shadow,
+                angular_size,
+                baked,
+                shadow_area,
+            } => {
+                let shadow_area = shadow_area.map(|area| ShadowArea {
+                    center: area.center.into(),
+                    half_size: area.half_size,
+                });
+                DirectionalLight { color, intensity, cast_shadow, angular_size, baked, shadow_area }
+                    .into()
             }
             Self::Point { color, intensity, cast_shadow, radius, baked } => {
                 PointLight { color, intensity, cast_shadow, radius, baked }.into()
@@ -1500,6 +1794,69 @@ mod tests {
     }
 
     #[test]
+    fn vertex_colors_are_read() {
+        let triangle = |colors: &str| {
+            with_objects(&format!(
+                r##"[{{"mesh": {{"geometry": {{"type": "buffer",
+                    "positions": [[0, 0, 0], [1, 0, 0], [0, 1, 0]], "colors": {colors},
+                    "tint_mask": [0, 1, 0.5]}}, "tint": "#0f0"}}}}]"##
+            ))
+        };
+        let (scene, _) = triangle(r##"["#f00", "#0f0", "#00f"]"##).build().unwrap();
+        let mesh = scene[scene.roots()[0]].mesh().unwrap();
+        assert_eq!(mesh.geometry.colors()[1], Color::linear(0.0, 1.0, 0.0));
+        assert_eq!(mesh.geometry.tint_mask(), [0.0, 1.0, 0.5]);
+        assert_eq!(mesh.tint, Color::linear(0.0, 1.0, 0.0));
+        let problems = triangle(r##"["#f00"]"##).problems();
+        assert_eq!(problems[0].message, "colors has 1 entries, expected one per vertex (3)");
+    }
+
+    #[test]
+    fn all_shapes_are_read() {
+        let shape = |geometry: &str| {
+            with_objects(&format!(r#"[{{"mesh": {{"geometry": {{"type": {geometry}}}}}}}]"#))
+        };
+        let square = r#""points": [[0, 0], [1, 0], [1, 1], [0, 1]]"#;
+        let hole = r#""holes": [[[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]]]"#;
+        for (json, kind, triangles) in [
+            (r#""circle", "radius": 1"#, "circle", 32),
+            (r#""circle", "radius": 1, "segments": 6, "arc": [0, 90]"#, "circle", 6),
+            (r#""ring", "inner_radius": 1, "outer_radius": 2"#, "ring", 64),
+            (r#""capsule", "radius": 1, "height": 2"#, "capsule", 8 * (2 * 9 - 2)),
+            (r#""octahedron", "radius": 1"#, "octahedron", 8),
+            (r#""icosahedron", "radius": 1, "detail": 1"#, "icosahedron", 80),
+            (r#""lathe", "points": [[1, 0], [1, 1]]"#, "lathe", 24),
+            (&format!(r#""shape", {square}"#), "shape", 2),
+            (&format!(r#""shape", {square}, {hole}"#), "shape", 8),
+            (&format!(r#""extrude", {square}, "depth": 1, "steps": 2"#), "extrude", 4 + 16),
+            (
+                &format!(
+                    r#""extrude", {square}, "depth": 1,
+                    "bevel": {{"thickness": 0.1, "size": 0.1, "segments": 1}}"#
+                ),
+                "extrude",
+                4 + 24,
+            ),
+        ] {
+            let (scene, _) = shape(json).build().unwrap();
+            let geometry = &scene[scene.roots()[0]].mesh().unwrap().geometry;
+            assert_eq!((geometry.kind(), geometry.triangle_count()), (kind, triangles), "{json}");
+        }
+        for (json, path) in [
+            (r#""circle", "radius": 1, "arc": [0, 400]"#, ".arc[1]"),
+            (r#""ring", "inner_radius": 2, "outer_radius": 1"#, ".outer_radius"),
+            (r#""icosahedron", "radius": 1, "detail": 1000"#, ".detail"),
+            (r#""lathe", "points": [[1, 0]]"#, ""),
+            (r#""shape", "points": [[0, 0], [1, 1]]"#, ""),
+            (&format!(r#""extrude", {square}, "depth": 0"#), ".depth"),
+        ] {
+            let problems = shape(json).problems();
+            assert_eq!(problems.len(), 1, "{json}: {problems:?}");
+            assert_eq!(problems[0].path, format!("objects[0].mesh.geometry{path}"));
+        }
+    }
+
+    #[test]
     fn relief_and_occlusion_are_read() {
         let wall = |relief: &str| {
             let json = format!(
@@ -1519,6 +1876,59 @@ mod tests {
         let file = SceneFile::parse(&radius("2")).unwrap();
         assert_eq!(file.build().unwrap().0.occlusion_radius, 2.0);
         assert_eq!(SceneFile::parse(&radius("-1")).unwrap().problems().len(), 1);
+    }
+
+    #[test]
+    fn additive_materials_and_depth_are_read() {
+        let file = with_objects(
+            r##"[{"mesh": {"geometry": {"type": "plane", "size": [1, 1]},
+                "material": {"type": "basic", "alpha_mode": "add"}}},
+                {"mesh": {"geometry": {"type": "plane", "size": [1, 1]},
+                "material": {"type": "standard", "opacity": 0.5, "depth_write": true}}}]"##,
+        );
+        let (scene, _) = file.build().unwrap();
+        let material = |i: usize| &scene[scene.roots()[i]].mesh().unwrap().material;
+        assert_eq!(material(0).alpha_mode(), AlphaMode::Add);
+        assert_eq!([material(0), material(1)].map(Material::is_transparent), [true, true]);
+        assert_eq!([material(0), material(1)].map(Material::writes_depth), [false, true]);
+    }
+
+    #[test]
+    fn clip_planes_are_read() {
+        let planes = |planes: &str| {
+            with_objects(&format!(
+                r#"[{{"mesh": {{"geometry": {{"type": "box", "size": [1, 1, 1]}}, "clip_planes": {planes}}}}}]"#
+            ))
+        };
+        let (scene, _) = planes(r#"[{"normal": [0, 1, 0], "constant": 2}]"#).build().unwrap();
+        let mesh = scene[scene.roots()[0]].mesh().unwrap();
+        assert_eq!(mesh.clip_planes, [ClipPlane::new(Vec3::Y, 2.0)]);
+        let plane = r#"{"normal": [1, 0, 0]}"#;
+        let many = planes(&format!("[{}]", [plane; 5].join(",")));
+        assert_eq!(many.problems()[0].path, "objects[0].mesh.clip_planes");
+        let flat = planes(r#"[{"normal": [0, 0, 0]}]"#).problems();
+        assert_eq!(flat[0].path, "objects[0].mesh.clip_planes[0].normal");
+    }
+
+    #[test]
+    fn fog_is_read() {
+        let fog = |fog: &str| {
+            let json = MINIMAL.replacen('{', &format!(r##"{{"fog": {fog}, "##), 1);
+            SceneFile::parse(&json).unwrap()
+        };
+        let (scene, _) = fog(r##"{"color": "#fff", "near": 5, "far": 20}"##).build().unwrap();
+        assert_eq!(scene.fog, Some(Fog::new(Color::WHITE, 5.0, 20.0)));
+        let wrong = fog(r##"{"color": "#fff", "near": 5, "far": 5}"##);
+        assert_eq!(wrong.problems()[0].path, "fog.far");
+
+        let file = with_objects(
+            r##"[{"mesh": {"geometry": {"type": "plane", "size": [1, 1]},
+                "material": {"type": "basic", "fog": false}}},
+                {"mesh": {"geometry": {"type": "plane", "size": [1, 1]}}}]"##,
+        );
+        let (scene, _) = file.build().unwrap();
+        let fog = |i: usize| scene[scene.roots()[i]].mesh().unwrap().material.has_fog();
+        assert_eq!([fog(0), fog(1)], [false, true]);
     }
 
     #[test]
@@ -1560,6 +1970,36 @@ mod tests {
             let problems = size(&format!(r#", "angular_size": {wrong}"#)).problems();
             assert_eq!(problems[0].path, "objects[0].light.angular_size");
         }
+    }
+
+    #[test]
+    fn shadow_areas_are_read() {
+        let file = |half_size: &str| {
+            with_objects(&format!(
+                r#"[{{"light": {{"type": "directional", "intensity": 1, "cast_shadow": true,
+                    "shadow_area": {{"center": [1, 2, 3], "half_size": {half_size}}}}}}}]"#
+            ))
+        };
+        let (scene, _) = file("20").build().unwrap();
+        let Some(Light::Directional(light)) = scene[scene.roots()[0]].light().copied() else {
+            panic!("not a directional light")
+        };
+        let expected = ShadowArea { center: Vec3::new(1.0, 2.0, 3.0), half_size: 20.0 };
+        assert_eq!(light.shadow_area, Some(expected));
+        assert_eq!(file("0").problems()[0].path, "objects[0].light.shadow_area.half_size");
+    }
+
+    #[test]
+    fn hemisphere_lights_are_read() {
+        let file = with_objects(
+            r##"[{"light": {"type": "hemisphere", "color": "#f00", "ground_color": "#0f0", "intensity": 2}},
+                {"light": {"type": "hemisphere", "intensity": -1}}]"##,
+        );
+        let [sky, _] = &file.objects[..] else { panic!("not two objects") };
+        let expected = HemisphereLight::new(0xff0000, 0x00ff00, 2.0);
+        assert_eq!(sky.light.as_ref().unwrap().build(), expected.into());
+        assert_eq!(file.problems()[0].path, "objects[1].light.intensity");
+        assert_eq!(file.problems().len(), 1);
     }
 
     #[test]

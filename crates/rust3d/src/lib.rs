@@ -22,8 +22,8 @@
 //! }
 //! ```
 //!
-//! This crate re-exports the pieces: [`core`] is the scene, [`render`] draws it,
-//! [`assets`] reads files. Each can be used alone.
+//! This crate re-exports the pieces: [`core`] is the scene, [`render`] draws it, [`assets`]
+//! reads files. Each can be used alone.
 //!
 //! # Features
 //!
@@ -31,6 +31,7 @@
 //! - `json`: scene files and reports, in [`core`], and `snapshot`, which writes a
 //!   picture and a report of any scene.
 //! - `gltf`: glTF models, in [`assets`].
+//! - `overlay`: shapes, images and text over scenes or alone, in `overlay`.
 
 /// Compiles the examples in the README.
 #[cfg(doctest)]
@@ -49,6 +50,8 @@ pub mod window;
 
 pub use rust3d_assets as assets;
 pub use rust3d_core as core;
+#[cfg(feature = "overlay")]
+pub use rust3d_overlay as overlay;
 pub use rust3d_render as render;
 #[cfg(all(feature = "json", not(target_family = "wasm")))]
 pub use snapshot::{SnapshotError, snapshot};
@@ -59,14 +62,16 @@ pub mod prelude {
     pub use rust3d_assets::Gltf;
     pub use rust3d_assets::Image;
     pub use rust3d_core::{
-        AlphaMode, AmbientLight, Animation, BasicMaterial, BoxGeometry, BufferGeometry, Camera,
-        Channel, Color, ConeGeometry, Curve, CylinderGeometry, DirectionalLight, Environment,
-        Filter, Geometry, Hit, IntoObject, Look, Mesh, Object3D, ObjectId, OrbitControls,
-        OrthographicCamera, PerspectiveCamera, PlaneGeometry, PointLight, Ray, Scene,
-        SphereGeometry, StandardMaterial, Texture, ToneMapping, TorusGeometry, Transform, Wrap,
-        math::Vec3,
+        AlphaMode, AmbientLight, Animation, BasicMaterial, Bevel, BoxGeometry, BufferGeometry,
+        Camera, CapsuleGeometry, Channel, CircleGeometry, ClipPlane, Color, ConeGeometry, Curve,
+        CylinderGeometry, DirectionalLight, Environment, ExtrudeGeometry, Filter, Fog, Geometry,
+        HemisphereLight, Hit, IcosahedronGeometry, IntoObject, LatheGeometry, Look, Mesh, Object3D,
+        ObjectId, OctahedronGeometry, OrbitControls, OrthographicCamera, Outline,
+        PerspectiveCamera, PlaneGeometry, PointLight, Ray, RingGeometry, Scene, ShadowArea,
+        ShapeGeometry, SphereGeometry, StandardMaterial, Texture, ToneMapping, TorusGeometry,
+        Transform, Wrap, math::Vec3,
     };
-    pub use rust3d_render::{AdapterPreference, Quality, Renderer};
+    pub use rust3d_render::{AdapterPreference, Quality, Renderer, View, Viewport};
 }
 
 /// Any error from this framework, so that programs can use `?` throughout.
@@ -76,6 +81,10 @@ pub enum Error {
     /// Drawing failed.
     #[error(transparent)]
     Render(#[from] rust3d_render::RenderError),
+    /// A font could not be used.
+    #[cfg(feature = "overlay")]
+    #[error(transparent)]
+    Font(#[from] rust3d_overlay::FontError),
     /// Reading or writing an image failed.
     #[error(transparent)]
     Image(#[from] rust3d_assets::ImageError),

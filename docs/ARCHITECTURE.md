@@ -6,7 +6,9 @@
          rust3d                 prelude, one error type, optional window loop
         /       \
  rust3d-assets  rust3d-render   files  |  how a scene becomes pixels
-        \       /   |
+        |      /    |    \
+        |     / rust3d-overlay  what is drawn flat: shapes, images, text
+        \    /   /  |
        rust3d-core  |           what a scene is
                     |
                   wgpu
@@ -20,7 +22,8 @@
 | --- | --- | --- |
 | `rust3d-core` | Scene graph, geometry, materials, lights, cameras, orbit arithmetic, colours. With `json`: scene files and reports | Know about GPUs, windows or files |
 | `rust3d-assets` | Images: PNG, JPEG, comparison. With `gltf`: models. With `json`: loading what scene files mention | Draw |
-| `rust3d-render` | Selecting a driver, drawing a `Scene` with a `Camera`, reading pixels | Change the scene |
+| `rust3d-overlay` | Lists of flat things in pixels; fonts and the layout of text | Know about GPUs |
+| `rust3d-render` | Selecting a driver, drawing a `Scene` with a `Camera`, and an `Overlay`, reading pixels | Change the scene |
 | `rust3d` | What applications depend on: re-exports, `Error`, `window::run`, `snapshot` | Contain logic of its own beyond combining the others |
 | `rust3d-cli` | The `rust3d` command | Do anything the libraries cannot |
 
@@ -74,11 +77,17 @@ sRGB and stored linear. Light intensities have three.js's meaning.
    tangents: the shader derives them from how texture coordinates change between pixels. Height maps are another variant ([ADR 19](decisions/0019-relief.md)). An sRGB target format encodes the output.
 6. **Film**, if the scene has a look that needs it: bloom, vignette and grain, in `film.rs` and `film.wgsl`. The scene is then drawn to a
    texture first and, for bloom, its light before tone mapping to a second one ([ADR 18](decisions/0018-looks.md)).
-7. **Finish.** Present if there is a window. Free geometries and textures the program has dropped.
+7. **Overlay**, with `render_with_overlay`: shapes, images and text, over the finished picture. `render_overlay` does only this, after filling the
+   picture with a colour. Every item is one instance for one shader, in `overlay.rs` and `overlay.wgsl`; `atlas.rs` keeps letters and small images together
+   in textures ([ADR 28](decisions/0028-overlays.md), [ADR 29](decisions/0029-swash-for-text.md)). Pictures in it can show other scenes, which `render_live`
+   draws beforehand with steps 1 to 5, to textures of their own ([ADR 31](decisions/0031-live-pictures.md)).
+8. **Finish.** Present if there is a window. Free geometries and textures the program has dropped.
    Return any error wgpu reported; it never panics.
 
 GPU copies of geometries and textures are found by the address of the shared allocation. Each entry holds
 a `Weak`, which keeps that address from being reused while the entry exists.
+
+Windows can go and come back while a renderer lives, as on Android; see [ADR 30](decisions/0030-windows-come-and-go.md).
 
 `Quality` decides what a renderer spends on all this; see [ADR 15](decisions/0015-quality-belongs-to-the-renderer.md).
 

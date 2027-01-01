@@ -22,6 +22,9 @@ since silently skipped tests prove nothing.
 - **Core** (`rust3d-core`): mathematics and data. Solids are checked against their analytic volume, which also
   proves that they are closed and wound outwards.
 - **Pixels** (`rust3d-render/tests/render.rs`): small scenes whose pixels are compared to values derived by hand.
+- **Overlays** (`rust3d-render/tests/overlay.rs`): the same for flat shapes, images and text. `boxes.ttf`, written by
+  `scripts/make-font.py`, has letters that are rectangles, so that their pixels can be worked out by hand.
+- **WebGL** (`rust3d-render/tests/shaders.rs`): the overlay's shader translates to WebGL 2's language.
 - **Files** (`rust3d-assets/tests/gltf.rs`): small models written by hand, and damaged ones, which must not cause panics.
 - **Command** (`rust3d-cli/tests/cli.rs`): runs the program. Includes the approved pictures below, and a check that the
   report and the renderer agree about where things are on screen.

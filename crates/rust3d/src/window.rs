@@ -3,7 +3,7 @@
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use rust3d_core::{Camera, OrbitControls, Scene, math::Vec2};
-use rust3d_render::{Quality, Renderer};
+use rust3d_render::{Quality, RenderError, Renderer};
 use web_time::Instant;
 use winit::{
     application::ApplicationHandler,
@@ -446,7 +446,13 @@ impl<C: Camera, U: FnMut(&mut Scene, &mut C, &mut Frame)> App<C, U> {
         // Again, in case the camera was replaced.
         self.camera.set_aspect(aspect);
         window.pre_present_notify();
-        renderer.render(&self.scene, &self.camera)?;
+        match renderer.render(&self.scene, &self.camera) {
+            // Skips one frame.
+            Err(RenderError::WindowLost) => {
+                renderer.attach_window(Arc::clone(window), width, height)?;
+            }
+            result => result?,
+        }
         if frame.exit {
             event_loop.exit();
         } else {

@@ -44,6 +44,24 @@ pub enum RenderError {
     /// The camera's matrices contain NaN or infinity.
     #[error("the camera is unusable: check that aspect, fov and near/far are positive and finite")]
     Camera,
+    /// No views, or too many.
+    #[error("cannot draw {count} views in one frame: there must be between 1 and {max}")]
+    Views {
+        /// Views that were asked for.
+        count: usize,
+        /// The limit.
+        max: usize,
+    },
+    /// A view is empty or not entirely on the output.
+    #[error("{viewport:?} does not fit in an output of {width}x{height}")]
+    Viewport {
+        /// What was asked for.
+        viewport: crate::Viewport,
+        /// Width of the output.
+        width: u32,
+        /// Height of the output.
+        height: u32,
+    },
     /// An object's world matrix contains NaN or infinity.
     #[error("object {name:?} has a transform that is not finite")]
     Transform {
@@ -64,6 +82,16 @@ pub enum RenderError {
         /// Joints in the scene.
         count: usize,
         /// Most supported.
+        max: usize,
+    },
+    /// A mesh has more clip planes than supported.
+    #[error("object {name:?} has {count} clip planes, but at most {max} are supported")]
+    TooManyClipPlanes {
+        /// The object's name.
+        name: String,
+        /// Planes it has.
+        count: usize,
+        /// The limit.
         max: usize,
     },
     /// More shadow-casting directional lights than supported.
@@ -97,8 +125,35 @@ pub enum RenderError {
         max: u32,
     },
     /// Pixels can only be read from an offscreen renderer.
-    #[error("this renderer draws to a window, so its pixels cannot be read")]
+    #[error("this renderer draws to a window, so its pixels cannot be read: use `capture`")]
     NotOffscreen,
+    /// The window system took the window's contents away.
+    #[error("the window can no longer be drawn to: pass it to `attach_window` again")]
+    WindowLost,
+    /// Text in an overlay is too large.
+    #[cfg(feature = "overlay")]
+    #[error("cannot draw text of {size} pixels: letters can be at most {max}")]
+    TextSize {
+        /// Size of the text.
+        size: f32,
+        /// Largest width and height of a letter.
+        max: u32,
+    },
+    /// An image in an overlay is larger than the adapter supports.
+    #[cfg(feature = "overlay")]
+    #[error("the overlay has a {width}x{height} image, but each side can be at most {max}")]
+    OverlayImageSize {
+        /// Width of the image.
+        width: u32,
+        /// Height of the image.
+        height: u32,
+        /// Largest side the adapter supports.
+        max: u32,
+    },
+    /// An overlay shows more at once than there is room for.
+    #[cfg(feature = "overlay")]
+    #[error("the overlay has too many different images or sizes of text for one frame")]
+    OverlayFull,
     /// The graphics driver reported a problem.
     #[error("graphics error: {0}")]
     Gpu(String),

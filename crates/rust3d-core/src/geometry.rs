@@ -1,6 +1,8 @@
 use std::{f32::consts::TAU, ops::Deref, sync::Arc};
 
-use glam::{Mat4, Vec3};
+use glam::{EulerRot, Mat4, Quat, Vec3};
+
+use crate::Color;
 
 /// An axis-aligned bounding box.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,7 +61,7 @@ impl Aabb {
 pub struct Geometry(Arc<GeometryData>);
 
 /// The contents of a [`Geometry`], reached through `Deref`.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct GeometryData {
     kind: &'static str,
     positions: Vec<[f32; 3]>,
@@ -67,6 +69,10 @@ pub struct GeometryData {
     uvs: Vec<[f32; 2]>,
     /// If different from `uvs`.
     light_uvs: Option<Vec<[f32; 2]>>,
+    /// Empty if there are none.
+    colors: Vec<Color>,
+    /// Empty if nothing is marked.
+    tint_mask: Vec<f32>,
     indices: Vec<u32>,
     bounds: Aabb,
     influences: Vec<Influences>,
@@ -108,6 +114,17 @@ impl GeometryData {
     /// [`BufferGeometry::light_uvs`], or else the same as [`uvs`](Self::uvs).
     pub fn light_uvs(&self) -> &[[f32; 2]] {
         self.light_uvs.as_deref().unwrap_or(&self.uvs)
+    }
+
+    /// Vertex colours, one per position; empty if there are none.
+    pub fn colors(&self) -> &[Color] {
+        &self.colors
+    }
+
+    /// For each position, how much of the mesh's [`tint`](crate::Mesh::tint) it takes; empty
+    /// if none does.
+    pub fn tint_mask(&self) -> &[f32] {
+        &self.tint_mask
     }
 
     /// Triangle list; counter-clockwise triangles face the viewer.
@@ -174,6 +191,143 @@ impl Geometry {
     pub fn as_arc(&self) -> &Arc<GeometryData> {
         &self.0
     }
+
+    /// A changed copy.
+    fn edited(&self, change: impl FnOnce(&mut GeometryData)) -> Self {
+        let mut data = GeometryData::clone(&self.0);
+        change(&mut data);
+        data.bounds = bounds(&data.positions);
+        data.joint_bounds = joint_bounds(&data.positions, &data.influences);
+        Self(Arc::new(data))
+    }
+
+    /// A copy whose vertices are all moved by a matrix. A matrix that mirrors keeps the
+    /// outside of the surface outside.
+    ///
+    /// This is for making shapes. To move an object, change its [`Transform`](crate::Transform),
+    /// which costs nothing and keeps equal meshes together.
+    #[must_use]
+    pub fn transformed(&self, matrix: Mat4) -> Self {
+        self.edited(|data| {
+            for position in &mut data.positions {
+                *position = matrix.transform_point3((*position).into()).to_array();
+            }
+            // The cofactor matrix keeps normals perpendicular, also if it flattens.
+            let [x, y, z] = [matrix.x_axis, matrix.y_axis, matrix.z_axis].map(|c| c.truncate());
+            let mirrors = x.dot(y.cross(z)) < 0.0;
+            let sign = if mirrors { -1.0 } else { 1.0 };
+            let [x, y, z] = [y.cross(z), z.cross(x), x.cross(y)].map(|c| c * sign);
+            for normal in &mut data.normals {
+                let n = Vec3::from(*normal);
+                *normal = (x * n.x + y * n.y + z * n.z).normalize_or(n).to_array();
+            }
+            if mirrors {
+                for triangle in data.indices.as_chunks_mut::<3>().0 {
+                    triangle.swap(1, 2);
+                }
+            }
+        })
+    }
+
+    /// A copy that is moved. See [`transformed`](Self::transformed).
+    #[must_use]
+    pub fn translated(&self, x: f32, y: f32, z: f32) -> Self {
+        self.transformed(Mat4::from_translation(Vec3::new(x, y, z)))
+    }
+
+    /// A copy that is turned about the origin, by XYZ Euler angles in degrees. See
+    /// [`transformed`](Self::transformed).
+    #[must_use]
+    pub fn rotated(&self, x: f32, y: f32, z: f32) -> Self {
+        let [x, y, z] = [x, y, z].map(f32::to_radians);
+        self.transformed(Mat4::from_quat(Quat::from_euler(EulerRot::XYZ, x, y, z)))
+    }
+
+    /// A copy that is scaled from the origin. See [`transformed`](Self::transformed).
+    #[must_use]
+    pub fn scaled(&self, x: f32, y: f32, z: f32) -> Self {
+        self.transformed(Mat4::from_scale(Vec3::new(x, y, z)))
+    }
+
+    /// A copy with every vertex in one colour, to [`merge`](Self::merge) with others.
+    #[must_use]
+    pub fn colored(&self, color: impl Into<Color>) -> Self {
+        let color = color.into();
+        self.edited(|data| data.colors = vec![color; data.positions.len()])
+    }
+
+    /// A copy that takes the colour of the mesh's [`tint`](crate::Mesh::tint): all of it
+    /// with 1, none with 0. To [`merge`](Self::merge) with parts that do not.
+    #[must_use]
+    pub fn tintable(&self, amount: f32) -> Self {
+        self.edited(|data| data.tint_mask = vec![amount; data.positions.len()])
+    }
+
+    /// Joins shapes into one, so that they are one object and are drawn at once. Where only
+    /// some have vertex colours, the others become white. Those without a tint mask take no
+    /// tint.
+    ///
+    /// ```
+    /// use rust3d_core::{BoxGeometry, ConeGeometry, Geometry};
+    ///
+    /// let trunk = Geometry::from(BoxGeometry::new(0.2, 1.0, 0.2)).colored(0x8a5a30);
+    /// let crown = Geometry::from(ConeGeometry::new(0.6, 1.5)).translated(0.0, 1.2, 0.0);
+    /// let tree = Geometry::merge(&[trunk, crown.colored(0x2f7a3a)])?;
+    /// assert_eq!(tree.colors().len(), tree.positions().len());
+    /// # Ok::<(), rust3d_core::GeometryError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Fails if there are no shapes, or if only some of them follow
+    /// [joints](BufferGeometry::influences).
+    pub fn merge(parts: &[Self]) -> Result<Self, GeometryError> {
+        fn joined<T: Clone>(parts: &[Geometry], list: impl Fn(&Geometry) -> Vec<T>) -> Vec<T> {
+            parts.iter().flat_map(list).collect()
+        }
+        if parts.is_empty() {
+            return Err(GeometryError::Empty);
+        }
+        let posed = parts.iter().filter(|part| !part.influences.is_empty()).count();
+        if posed != 0 && posed != parts.len() {
+            return Err(GeometryError::MixedInfluences);
+        }
+        let mut indices = Vec::with_capacity(parts.iter().map(|part| part.indices.len()).sum());
+        let mut first = 0;
+        for part in parts {
+            indices.extend(part.indices.iter().map(|index| index + first));
+            first += part.positions.len() as u32;
+        }
+        let positions = joined(parts, |part| part.positions.clone());
+        let influences = joined(parts, |part| part.influences.clone());
+        let light_uvs = parts.iter().any(|part| part.light_uvs.is_some());
+        let colors = parts.iter().any(|part| !part.colors.is_empty());
+        Ok(Self(Arc::new(GeometryData {
+            kind: "merged",
+            normals: joined(parts, |part| part.normals.clone()),
+            uvs: joined(parts, |part| part.uvs.clone()),
+            light_uvs: light_uvs.then(|| joined(parts, |part| part.light_uvs().to_vec())),
+            colors: match colors {
+                true => joined(parts, |part| match &part.colors[..] {
+                    [] => vec![Color::WHITE; part.positions.len()],
+                    colors => colors.to_vec(),
+                }),
+                false => Vec::new(),
+            },
+            tint_mask: match parts.iter().any(|part| !part.tint_mask.is_empty()) {
+                true => joined(parts, |part| match &part.tint_mask[..] {
+                    [] => vec![0.0; part.positions.len()],
+                    mask => mask.to_vec(),
+                }),
+                false => Vec::new(),
+            },
+            indices,
+            bounds: bounds(&positions),
+            joint_bounds: joint_bounds(&positions, &influences),
+            influences,
+            positions,
+        })))
+    }
 }
 
 /// Why vertex data was rejected.
@@ -206,6 +360,12 @@ pub enum GeometryError {
         /// Entries needed.
         expected: usize,
     },
+    /// Points do not describe a shape.
+    #[error("outline {0}")]
+    Outline(&'static str),
+    /// Only some of the shapes to merge follow joints.
+    #[error("cannot merge shapes that follow joints with shapes that do not")]
+    MixedInfluences,
     /// An attribute contains NaN or infinity.
     #[error("{attribute}[{at}] is not finite")]
     NotFinite {
@@ -236,6 +396,8 @@ pub struct BufferGeometry {
     normals: Option<Vec<[f32; 3]>>,
     uvs: Option<Vec<[f32; 2]>>,
     light_uvs: Option<Vec<[f32; 2]>>,
+    colors: Option<Vec<Color>>,
+    tint_mask: Option<Vec<f32>>,
     indices: Option<Vec<u32>>,
     joints: Option<Vec<[u16; 4]>>,
     weights: Vec<[f32; 4]>,
@@ -264,6 +426,20 @@ impl BufferGeometry {
     /// do, because each has its own light.
     pub fn light_uvs(mut self, uvs: Vec<[f32; 2]>) -> Self {
         self.light_uvs = Some(uvs);
+        self
+    }
+
+    /// Sets vertex colours, which the material's colour is multiplied with. They blend
+    /// between vertices.
+    pub fn colors(mut self, colors: Vec<Color>) -> Self {
+        self.colors = Some(colors);
+        self
+    }
+
+    /// Marks the parts that take the colour of the mesh's [`tint`](crate::Mesh::tint): 1 for
+    /// all of it, 0 for none.
+    pub fn tint_mask(mut self, amounts: Vec<f32>) -> Self {
+        self.tint_mask = Some(amounts);
         self
     }
 
@@ -319,16 +495,25 @@ impl BufferGeometry {
         if let Some(uvs) = &self.light_uvs {
             check_attribute("light_uvs", uvs, vertices)?;
         }
-        let Some(joints) = self.joints else {
-            return Ok(finish("custom", self.positions, normals, uvs, self.light_uvs, indices));
-        };
-        if joints.len() != vertices {
-            let (attribute, actual) = ("joints", joints.len());
-            return Err(GeometryError::AttributeLength { attribute, actual, expected: vertices });
+        if let Some(colors) = &self.colors {
+            let colors: Vec<_> = colors.iter().map(|c| [c.r, c.g, c.b]).collect();
+            check_attribute("colors", &colors, vertices)?;
         }
-        check_attribute("weights", &self.weights, vertices)?;
-        let influences: Vec<_> =
-            joints.into_iter().zip(self.weights).map(|(j, w)| normalized(j, w)).collect();
+        if let Some(mask) = &self.tint_mask {
+            let mask: Vec<_> = mask.iter().map(|amount| [*amount]).collect();
+            check_attribute("tint_mask", &mask, vertices)?;
+        }
+        let influences: Vec<_> = match self.joints {
+            Some(joints) => {
+                if joints.len() != vertices {
+                    let (attribute, actual, expected) = ("joints", joints.len(), vertices);
+                    return Err(GeometryError::AttributeLength { attribute, actual, expected });
+                }
+                check_attribute("weights", &self.weights, vertices)?;
+                joints.into_iter().zip(self.weights).map(|(j, w)| normalized(j, w)).collect()
+            }
+            None => Vec::new(),
+        };
         let joint_bounds = joint_bounds(&self.positions, &influences);
         let bounds = bounds(&self.positions);
         Ok(Geometry(Arc::new(GeometryData {
@@ -337,6 +522,8 @@ impl BufferGeometry {
             normals,
             uvs,
             light_uvs: self.light_uvs,
+            colors: self.colors.unwrap_or_default(),
+            tint_mask: self.tint_mask.unwrap_or_default(),
             indices,
             bounds,
             influences,
@@ -413,7 +600,6 @@ fn finish(
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
-    light_uvs: Option<Vec<[f32; 2]>>,
     indices: Vec<u32>,
 ) -> Geometry {
     let bounds = bounds(&positions);
@@ -423,7 +609,9 @@ fn finish(
         positions,
         normals,
         uvs,
-        light_uvs,
+        light_uvs: None,
+        colors: Vec::new(),
+        tint_mask: Vec::new(),
         indices,
         bounds,
         influences,
@@ -433,17 +621,22 @@ fn finish(
 
 /// Accumulates patches of a parametric surface.
 #[derive(Default)]
-struct Surface {
-    positions: Vec<[f32; 3]>,
-    normals: Vec<[f32; 3]>,
-    uvs: Vec<[f32; 2]>,
-    indices: Vec<u32>,
+pub(crate) struct Surface {
+    pub(crate) positions: Vec<[f32; 3]>,
+    pub(crate) normals: Vec<[f32; 3]>,
+    pub(crate) uvs: Vec<[f32; 2]>,
+    pub(crate) indices: Vec<u32>,
 }
 
 impl Surface {
     /// Adds a `columns` x `rows` grid. `vertex` maps `(s, t)` in `0.0..=1.0` to a
     /// position and normal, where (d/ds) x (d/dt) must point along the normal.
-    fn grid(&mut self, columns: u32, rows: u32, vertex: impl Fn(f32, f32) -> (Vec3, Vec3)) {
+    pub(crate) fn grid(
+        &mut self,
+        columns: u32,
+        rows: u32,
+        vertex: impl Fn(f32, f32) -> (Vec3, Vec3),
+    ) {
         let base = self.positions.len() as u32;
         for row in 0..=rows {
             for column in 0..=columns {
@@ -473,7 +666,12 @@ impl Surface {
 
     /// Sweeps a `(radius, height, normal)` profile around +Y, listed so that the
     /// outside is on its right-hand side.
-    fn revolve(&mut self, segments: u32, rows: u32, profile: impl Fn(f32) -> (f32, f32, Vec3)) {
+    pub(crate) fn revolve(
+        &mut self,
+        segments: u32,
+        rows: u32,
+        profile: impl Fn(f32) -> (f32, f32, Vec3),
+    ) {
         self.grid(segments, rows, |s, t| {
             let (radius, height, normal) = profile(t);
             // Reuse angle 0 at the seam so that it closes exactly.
@@ -483,8 +681,8 @@ impl Surface {
         });
     }
 
-    fn finish(self, kind: &'static str) -> Geometry {
-        finish(kind, self.positions, self.normals, self.uvs, None, self.indices)
+    pub(crate) fn finish(self, kind: &'static str) -> Geometry {
+        finish(kind, self.positions, self.normals, self.uvs, self.indices)
     }
 }
 
@@ -839,6 +1037,56 @@ mod tests {
             build(BufferGeometry::new(nan)),
             GeometryError::NotFinite { attribute: "positions", at: 1 }
         );
+    }
+
+    #[test]
+    fn shapes_can_be_moved_before_they_are_used() {
+        let g = Geometry::from(BoxGeometry::new(1.0, 2.0, 4.0));
+        let size = |g: &Geometry| (g.bounds().min, g.bounds().max);
+        let moved = g.translated(1.0, 0.0, 0.0);
+        assert_eq!(size(&moved), (Vec3::new(0.5, -1.0, -2.0), Vec3::new(1.5, 1.0, 2.0)));
+        // A quarter turn about Y swaps x and z.
+        let (min, max) = size(&g.rotated(0.0, 90.0, 0.0));
+        assert!(min.abs_diff_eq(Vec3::new(-2.0, -1.0, -0.5), 1e-5), "{min}");
+        assert!(max.abs_diff_eq(Vec3::new(2.0, 1.0, 0.5), 1e-5), "{max}");
+        // Mirrored, it is still closed and its triangles still face outwards.
+        let mirrored = g.scaled(-2.0, 1.0, 1.0);
+        assert!((volume(&mirrored) - 16.0).abs() < 1e-4);
+        for ([a, b, c], normal) in triangles(&mirrored) {
+            assert!((b - a).cross(c - a).dot(normal) > 0.0);
+        }
+        // On a cone that is stretched, normals stay perpendicular to the surface.
+        let cone = Geometry::from(ConeGeometry::new(1.0, 1.0)).scaled(1.0, 3.0, 1.0);
+        // Its side falls 3 for each 1 outwards, so its normals rise 1 for each 3.
+        let n = Vec3::from(cone.normals()[0]);
+        assert!((n.y - 1.0 / 10.0_f32.sqrt()).abs() < 1e-5, "{n}");
+        assert_eq!(g.positions().len(), 24, "the original is unchanged");
+    }
+
+    #[test]
+    fn merging_keeps_every_part_as_it_was() {
+        let red = Geometry::from(BoxGeometry::new(1.0, 1.0, 1.0)).colored(0xff0000);
+        let plain = Geometry::from(BoxGeometry::new(2.0, 2.0, 2.0)).translated(5.0, 0.0, 0.0);
+        let both = Geometry::merge(&[red.clone(), plain.clone()]).unwrap();
+        assert_eq!(both.kind(), "merged");
+        assert!((volume(&both) - 9.0).abs() < 1e-4);
+        assert_eq!(both.bounds().max, Vec3::new(6.0, 1.0, 1.0));
+        assert_eq!(both.positions().len(), 48);
+        assert_eq!((both.colors()[23], both.colors()[24]), (Color::hex(0xff0000), Color::WHITE));
+        assert!(Geometry::merge(&[plain.clone(), plain.clone()]).unwrap().colors().is_empty());
+        let marked = Geometry::merge(&[red.tintable(1.0), plain.clone()]).unwrap();
+        assert_eq!((marked.tint_mask()[23], marked.tint_mask()[24]), (1.0, 0.0));
+
+        assert_eq!(Geometry::merge(&[]).unwrap_err(), GeometryError::Empty);
+        let corners = vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let posed = BufferGeometry::new(corners.clone());
+        let posed = posed.influences(vec![[0; 4]; 3], vec![[1.0; 4]; 3]).build().unwrap();
+        assert_eq!(Geometry::merge(&[plain, posed]).unwrap_err(), GeometryError::MixedInfluences);
+        let short = BufferGeometry::new(corners).colors(vec![Color::WHITE]).build();
+        assert!(matches!(
+            short,
+            Err(GeometryError::AttributeLength { attribute: "colors", actual: 1, expected: 3 })
+        ));
     }
 
     #[test]

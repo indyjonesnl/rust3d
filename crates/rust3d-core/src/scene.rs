@@ -6,7 +6,8 @@ use std::{
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
 use crate::{
-    Aabb, Animation, Color, Environment, Geometry, Light, Look, Material, ToneMapping, Transform,
+    Aabb, Animation, ClipPlane, Color, Environment, Fog, Geometry, Light, Look, Material,
+    ToneMapping, Transform,
 };
 
 /// A shape with a surface.
@@ -22,6 +23,10 @@ pub struct Mesh {
     pub joints: Vec<Joint>,
     /// Whether the mesh blocks light. See [`Self::cast_shadow`].
     pub cast_shadow: bool,
+    /// The colour of its marked parts. See [`Self::tint`].
+    pub tint: Color,
+    /// What cuts off parts of it. See [`Self::clip_planes`].
+    pub clip_planes: Vec<ClipPlane>,
 }
 
 /// Part of a skeleton: an object that vertices of a [`Mesh`] follow.
@@ -42,6 +47,8 @@ impl Mesh {
             material: material.into(),
             joints: Vec::new(),
             cast_shadow: true,
+            tint: Color::WHITE,
+            clip_planes: Vec::new(),
         }
     }
 
@@ -51,6 +58,29 @@ impl Mesh {
     #[must_use]
     pub fn cast_shadow(mut self, cast_shadow: bool) -> Self {
         self.cast_shadow = cast_shadow;
+        self
+    }
+
+    /// Sets the colour of the parts that the geometry marks with
+    /// [`BufferGeometry::tint_mask`](crate::BufferGeometry::tint_mask) or
+    /// [`Geometry::tintable`], such as the roof of a house. It is multiplied with the other
+    /// colours, so those parts are best white. The default is white, which changes nothing.
+    ///
+    /// Meshes that differ only in this are still drawn together.
+    #[must_use]
+    pub fn tint(mut self, tint: impl Into<Color>) -> Self {
+        self.tint = tint.into();
+        self
+    }
+
+    /// Cuts off what is behind any of up to four planes, given in the world: they stay where
+    /// they are when the mesh moves. What is cut off casts no shadow either, unlike in
+    /// three.js. The cut is open, so make the material double-sided if the inside shows.
+    ///
+    /// Meshes that differ only in their planes are still drawn together.
+    #[must_use]
+    pub fn clip_planes(mut self, planes: impl Into<Vec<ClipPlane>>) -> Self {
+        self.clip_planes = planes.into();
         self
     }
 }
@@ -250,6 +280,8 @@ pub struct Scene {
     pub background: Color,
     /// Light from all around, which shiny surfaces reflect.
     pub environment: Option<Environment>,
+    /// What hides distant objects, if anything.
+    pub fog: Option<Fog>,
     /// How brightness beyond white is shown.
     pub tone_mapping: ToneMapping,
     /// Exposure, bloom, vignette and grain.
@@ -270,6 +302,7 @@ impl Default for Scene {
         Self {
             background: Color::default(),
             environment: None,
+            fog: None,
             tone_mapping: ToneMapping::default(),
             look: Look::default(),
             occlusion_radius: 0.5,

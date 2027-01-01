@@ -26,6 +26,9 @@ pub enum AlphaMode {
     Cutoff(f32),
     /// Draws everything solid.
     Opaque,
+    /// Adds the colour to what is behind it, as light does: for glows, beams and fire. Black
+    /// adds nothing, and the order of such surfaces does not matter. In fog they fade away.
+    Add,
 }
 
 /// What a texture is used for.
@@ -94,6 +97,11 @@ pub struct BasicMaterial {
     pub wireframe: bool,
     /// Draw back faces too.
     pub double_sided: bool,
+    /// Whether the scene's [`Fog`](crate::Fog) covers it.
+    pub fog: bool,
+    /// Whether it hides what is drawn behind it later; `None` for the usual. See
+    /// [`Material::writes_depth`].
+    pub depth_write: Option<bool>,
 }
 
 /// A physically based surface: GGX specular over Lambertian diffuse.
@@ -144,6 +152,11 @@ pub struct StandardMaterial {
     pub wireframe: bool,
     /// Draw back faces too.
     pub double_sided: bool,
+    /// Whether the scene's [`Fog`](crate::Fog) covers it.
+    pub fog: bool,
+    /// Whether it hides what is drawn behind it later; `None` for the usual. See
+    /// [`Material::writes_depth`].
+    pub depth_write: Option<bool>,
 }
 
 macro_rules! common_setters {
@@ -183,6 +196,20 @@ macro_rules! common_setters {
             self.double_sided = double_sided;
             self
         }
+
+        /// Sets whether the scene's [`Fog`](crate::Fog) covers it, which is the default.
+        pub fn fog(mut self, fog: bool) -> Self {
+            self.fog = fog;
+            self
+        }
+
+        /// Sets whether it hides what is drawn behind it later. By default opaque surfaces do
+        /// and transparent ones do not. Turn it on for something transparent whose own parts
+        /// should hide each other, and off for flat things that lie on others.
+        pub fn depth_write(mut self, depth_write: bool) -> Self {
+            self.depth_write = Some(depth_write);
+            self
+        }
     };
 }
 
@@ -196,6 +223,8 @@ impl BasicMaterial {
             alpha_mode: AlphaMode::Blend,
             wireframe: false,
             double_sided: false,
+            fog: true,
+            depth_write: None,
         }
     }
 
@@ -224,6 +253,8 @@ impl StandardMaterial {
             alpha_mode: AlphaMode::Blend,
             wireframe: false,
             double_sided: false,
+            fog: true,
+            depth_write: None,
         }
     }
 
@@ -390,8 +421,23 @@ impl Material {
     /// are blended and cast no shadow.
     pub fn is_transparent(&self) -> bool {
         let map = self.map(MapSlot::Color);
-        self.alpha_mode() == AlphaMode::Blend
-            && (self.opacity() < 1.0 || map.is_some_and(|map| !map.data().is_opaque()))
+        match self.alpha_mode() {
+            AlphaMode::Blend => {
+                self.opacity() < 1.0 || map.is_some_and(|map| !map.data().is_opaque())
+            }
+            AlphaMode::Add => true,
+            AlphaMode::Cutoff(_) | AlphaMode::Opaque => false,
+        }
+    }
+
+    /// Whether it hides what is drawn behind it later: as set with `depth_write`, or else
+    /// if it is not [transparent](Self::is_transparent).
+    pub fn writes_depth(&self) -> bool {
+        let choice = match self {
+            Self::Basic(m) => m.depth_write,
+            Self::Standard(m) => m.depth_write,
+        };
+        choice.unwrap_or(!self.is_transparent())
     }
 
     /// The opacity, `1.0` being opaque.
@@ -399,6 +445,14 @@ impl Material {
         match self {
             Self::Basic(m) => m.opacity,
             Self::Standard(m) => m.opacity,
+        }
+    }
+
+    /// Whether the scene's [`Fog`](crate::Fog) covers it.
+    pub fn has_fog(&self) -> bool {
+        match self {
+            Self::Basic(m) => m.fog,
+            Self::Standard(m) => m.fog,
         }
     }
 

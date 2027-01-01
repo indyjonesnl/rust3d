@@ -11,6 +11,8 @@ step() { printf '\n== %s\n' "$*"; "$@"; }
 
 step cargo fmt --all -- --check
 step cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+# What is optional must really be.
+step cargo clippy --locked -p rust3d -p rust3d-render --all-targets -- -D warnings
 
 # Before the tests, so that there are pictures to look at if they fail.
 gallery=0
@@ -35,6 +37,13 @@ if rustup target list --installed 2>/dev/null | grep -qx wasm32-unknown-unknown;
         --lib --example rotating_cube --example scenes -- -D warnings
 else
     printf '\n== skipped: compiling for browsers (rustup target add wasm32-unknown-unknown)\n'
+fi
+
+# Android. Programs for it have their own loop, so without winit.
+if rustup target list --installed 2>/dev/null | grep -qx aarch64-linux-android; then
+    step cargo clippy --locked --target aarch64-linux-android -p rust3d --features json,gltf,overlay -- -D warnings
+else
+    printf '\n== skipped: compiling for Android (rustup target add aarch64-linux-android)\n'
 fi
 
 RUSTDOCFLAGS="-D warnings" step cargo doc --workspace --all-features --no-deps --locked

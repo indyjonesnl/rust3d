@@ -278,7 +278,7 @@ impl Level {
 
 /// For each of `to` pixels, the pixels out of `from` that it covers and the
 /// fraction of it that each makes up.
-fn footprints(from: u32, to: u32) -> Vec<Vec<(usize, f32)>> {
+pub(crate) fn footprints(from: u32, to: u32) -> Vec<Vec<(usize, f32)>> {
     let size = from as f32 / to as f32;
     (0..to)
         .map(|i| {

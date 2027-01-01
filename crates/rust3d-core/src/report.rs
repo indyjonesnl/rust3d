@@ -10,8 +10,8 @@ use glam::{Mat4, Vec3, Vec4};
 use serde::Serialize;
 
 use crate::{
-    Aabb, Animation, Camera, Color, Filter, Light, Look, MapSlot, Material, ObjectKind, Scene,
-    Texture, ToneMapping, Wrap,
+    Aabb, AlphaMode, Animation, Camera, Color, Filter, Fog, Light, Look, MapSlot, Material,
+    ObjectKind, Scene, Texture, ToneMapping, Wrap,
 };
 
 /// A scene as seen by one camera. Serialises to JSON.
@@ -21,6 +21,9 @@ pub struct SceneReport {
     pub background: Color,
     /// Light from all around, if there is any.
     pub environment: Option<EnvironmentReport>,
+    /// What hides distant objects, if anything.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fog: Option<Fog>,
     /// How brightness beyond white is shown.
     pub tone_mapping: ToneMapping,
     /// Exposure, bloom, vignette and grain.
@@ -158,6 +161,15 @@ pub struct MeshReport {
     pub vertices: usize,
     /// Triangle count.
     pub triangles: usize,
+    /// Whether its vertices have colours, which `color` is multiplied with.
+    #[serde(skip_serializing_if = "is_false")]
+    pub vertex_colors: bool,
+    /// The colour of its marked parts, if there are any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tint: Option<Color>,
+    /// Number of planes that cut off parts of it. The bounds are those without them.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub clip_planes: usize,
     /// Number of joints in its skeleton, if it has one.
     #[serde(skip_serializing_if = "is_zero")]
     pub joints: usize,
@@ -170,6 +182,9 @@ pub struct MeshReport {
     pub maps: Vec<TextureReport>,
     /// Opacity.
     pub opacity: f32,
+    /// Whether its colour is added to what is behind it.
+    #[serde(skip_serializing_if = "is_false")]
+    pub additive: bool,
     /// Whether it may block light. Transparent and wireframe meshes do not, whatever this says.
     pub cast_shadow: bool,
     /// World-space bounds.
@@ -182,6 +197,11 @@ pub struct MeshReport {
 #[allow(clippy::trivially_copy_pass_by_ref, reason = "serde wants it like this")]
 fn is_zero(count: &usize) -> bool {
     *count == 0
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "serde wants it like this")]
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 /// A texture.
@@ -235,11 +255,14 @@ pub struct ScreenRect {
 /// A light.
 #[derive(Clone, Debug, Serialize)]
 pub struct LightReport {
-    /// `ambient`, `directional` or `point`.
+    /// `ambient`, `hemisphere`, `directional` or `point`.
     #[serde(rename = "type")]
     pub kind: &'static str,
     /// Colour.
     pub color: Color,
+    /// Colour from below, of a hemisphere light.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ground_color: Option<Color>,
     /// Intensity.
     pub intensity: f32,
     /// World-space unit vector the light travels along, if directional.
@@ -250,6 +273,9 @@ pub struct LightReport {
     /// How wide a directional light looks, in degrees.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub angular_size: Option<f32>,
+    /// The only place where a directional light casts shadows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow_area: Option<crate::scene_file::ShadowAreaSpec>,
     /// How large the bulb of a point light is, in metres from its centre.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub radius: Option<f32>,
@@ -271,7 +297,8 @@ pub struct Warning {
 impl SceneReport {
     /// Examines a scene from a camera's point of view.
     pub fn new(scene: &Scene, camera: &dyn Camera) -> Self {
-        let clip_from_world = camera.projection_matrix() * camera.view_matrix();
+        let view = camera.view_matrix();
+        let clip_from_world = camera.projection_matrix() * view;
         let eye = camera.transform();
         let mut report = Self {
             background: scene.background,
@@ -279,6 +306,7 @@ impl SceneReport {
                 .environment
                 .as_ref()
                 .map(|environment| EnvironmentReport { intensity: environment.intensity }),
+            fog: scene.fog,
             tone_mapping: scene.tone_mapping,
             look: scene.look,
             occlusion_radius: scene.occlusion_radius,
@@ -333,6 +361,15 @@ impl SceneReport {
                                 "mesh is entirely outside the camera's view".to_owned(),
                             );
                         }
+                        if mesh.clip_planes.iter().any(|plane| plane.hides(&bounds)) {
+                            warn("cut-off", "clip planes cut off the whole mesh".to_owned());
+                        }
+                        if let Some(fog) = scene.fog
+                            && mesh.material.has_fog()
+                            && bounds.corners().iter().all(|c| depth_of(view, *c) >= fog.far)
+                        {
+                            warn("in-fog", "mesh is entirely hidden by fog".to_owned());
+                        }
                     }
                     let no_uvs = mesh.material.maps().any(|(slot, _)| {
                         let uvs = match slot {
@@ -349,10 +386,20 @@ impl SceneReport {
                                 .to_owned(),
                         );
                     }
+                    if mesh.tint != Color::WHITE && mesh.geometry.tint_mask().is_empty() {
+                        warn(
+                            "no-tint-mask",
+                            "geometry marks no parts for the tint, so it changes nothing"
+                                .to_owned(),
+                        );
+                    }
                     mesh_report = Some(MeshReport {
                         geometry: mesh.geometry.kind(),
                         vertices: mesh.geometry.positions().len(),
                         triangles: mesh.geometry.triangle_count(),
+                        vertex_colors: !mesh.geometry.colors().is_empty(),
+                        tint: (!mesh.geometry.tint_mask().is_empty()).then_some(mesh.tint),
+                        clip_planes: mesh.clip_planes.len(),
                         joints: mesh.joints.len(),
                         material: match mesh.material {
                             Material::Basic(_) => "basic",
@@ -361,6 +408,7 @@ impl SceneReport {
                         color: mesh.material.color(),
                         maps: mesh.material.maps().map(TextureReport::new).collect(),
                         opacity: mesh.material.opacity(),
+                        additive: mesh.material.alpha_mode() == AlphaMode::Add,
                         cast_shadow: mesh.cast_shadow,
                         world_bounds: bounds.into(),
                         screen,
@@ -370,9 +418,15 @@ impl SceneReport {
                 ObjectKind::Light(light) => {
                     report.totals.lights += 1;
                     let (color, intensity) = light.color_and_intensity();
-                    any_light |= visit.visible && intensity > 0.0 && color != Color::BLACK;
+                    let ground_color = match light {
+                        Light::Hemisphere(l) => Some(l.ground_color),
+                        _ => None,
+                    };
+                    let dark = color == Color::BLACK && ground_color.unwrap_or(color) == color;
+                    any_light |= visit.visible && intensity > 0.0 && !dark;
                     let (kind, direction) = match light {
                         Light::Ambient(_) => ("ambient", None),
+                        Light::Hemisphere(_) => ("hemisphere", None),
                         Light::Directional(_) => {
                             let direction = visit.world.transform_vector3(Vec3::NEG_Z);
                             ("directional", Some(direction.normalize_or_zero().to_array()))
@@ -387,13 +441,23 @@ impl SceneReport {
                         Light::Directional(l) => Some(l.angular_size),
                         _ => None,
                     };
+                    let shadow_area = match light {
+                        Light::Directional(l) => l.shadow_area,
+                        _ => None,
+                    };
+                    let shadow_area = shadow_area.map(|area| crate::scene_file::ShadowAreaSpec {
+                        center: area.center.into(),
+                        half_size: area.half_size,
+                    });
                     light_report = Some(LightReport {
                         kind,
                         color,
+                        ground_color,
                         intensity,
                         direction,
                         cast_shadow: light.casts_shadow(),
                         angular_size,
+                        shadow_area,
                         radius,
                         baked: light.is_baked(),
                     });
@@ -431,6 +495,11 @@ impl SceneReport {
         }
         report
     }
+}
+
+/// How far in front of the camera a point is.
+fn depth_of(view: Mat4, point: Vec3) -> f32 {
+    -view.transform_point3(point).z
 }
 
 /// The part of the screen a box covers. Clips the box's edges against the near
@@ -522,6 +591,42 @@ mod tests {
         let corners = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
         scene.add(Mesh::new(BufferGeometry::new(corners).build().unwrap(), material));
         assert_eq!(codes(&scene), ["no-uvs"]);
+    }
+
+    #[test]
+    fn what_fog_hides_is_reported() {
+        let mut scene = Scene::new();
+        scene.add(cube(BasicMaterial::new()));
+        // From 4.5 to 5.5 in front of the camera.
+        scene.fog = Some(Fog::new(Color::WHITE, 1.0, 5.0));
+        assert!(codes(&scene).is_empty());
+        scene.fog = Some(Fog::new(Color::WHITE, 1.0, 4.4));
+        assert_eq!(codes(&scene), ["in-fog"]);
+        let id = scene.roots()[0];
+        scene[id].mesh_mut().unwrap().material = BasicMaterial::new().fog(false).into();
+        assert!(codes(&scene).is_empty());
+    }
+
+    #[test]
+    fn a_mesh_that_is_cut_off_is_reported() {
+        let mut scene = Scene::new();
+        let plane = |constant| ClipPlane::new(Vec3::X, constant);
+        let id = scene.add(cube(BasicMaterial::new()).clip_planes([plane(0.4)]));
+        assert!(codes(&scene).is_empty());
+        scene[id].mesh_mut().unwrap().clip_planes = vec![plane(-0.6)];
+        assert_eq!(codes(&scene), ["cut-off"]);
+    }
+
+    #[test]
+    fn a_tint_needs_marked_parts() {
+        let mut scene = Scene::new();
+        let id = scene.add(cube(BasicMaterial::new()).tint(0xff0000));
+        assert_eq!(codes(&scene), ["no-tint-mask"]);
+        let mesh = scene[id].mesh_mut().unwrap();
+        mesh.geometry = mesh.geometry.tintable(1.0);
+        assert!(codes(&scene).is_empty());
+        let report = SceneReport::new(&scene, &camera());
+        assert_eq!(report.objects[0].mesh.as_ref().unwrap().tint, Some(Color::hex(0xff0000)));
     }
 
     #[test]

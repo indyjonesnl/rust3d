@@ -39,6 +39,7 @@ const FILES: &[(&str, &[u8])] = files![
     "room.json",
     "shapes.json",
     "streetlamp.json",
+    "village.json",
     "table.json",
     "textures.json",
     "textures/bricks.png",

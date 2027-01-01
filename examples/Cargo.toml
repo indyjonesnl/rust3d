@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+default = []
+overlay = ["rust3d/overlay"]
+
 [dependencies]
 rust3d = { workspace = true, features = ["gltf", "json", "window"] }
 
@@ -27,6 +31,11 @@ path = "headless.rs"
 [[example]]
 name = "lighting"
 path = "lighting.rs"
+
+[[example]]
+name = "overlay"
+path = "overlay.rs"
+required-features = ["overlay"]
 
 [[example]]
 name = "procedural_geometry"
